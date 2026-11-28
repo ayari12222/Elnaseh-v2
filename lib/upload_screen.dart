@@ -1,350 +1,138 @@
-import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_colorpicker/flutter_colorpicker.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'radar_screen.dart';
+import '../upload_screen.dart'; // ✅ المسار الصحيح
 
-class UploadScreen extends StatefulWidget {
-  const UploadScreen({super.key});
+class HomeScreenV9 extends StatefulWidget {
+  const HomeScreenV9({super.key});
 
   @override
-  State<UploadScreen> createState() => _UploadScreenState();
+  State<HomeScreenV9> createState() => _HomeScreenV9State();
 }
 
-class _UploadScreenState extends State<UploadScreen> {
-  final ImagePicker _picker = ImagePicker();
-  File? _imageFile;
-  final TextEditingController _textController = TextEditingController();
-  bool _isUploading = false;
-
-  // إعدادات النص
-  Color _textColor = Colors.white;
-  Color _textBgColor = Colors.transparent;
-  double _fontSize = 24.0;
-  String _fontFamily = 'Cairo';
-  bool _isBold = true;
-  bool _hasShadow = true;
-  bool _hasGlow = false;
-  TextAlign _textAlign = TextAlign.center;
-  Offset _textPosition = const Offset(100, 250);
-
-  // قائمة الأنماط
-  final List<Map<String, dynamic>> _styles = [
-    {'name': 'Classic', 'font': 'Cairo', 'color': Colors.white, 'bg': Colors.transparent, 'shadow': true},
-    {'name': 'Elegance', 'font': 'Tajawal', 'color': Colors.amber, 'bg': Colors.transparent, 'shadow': true},
-    {'name': 'Neon', 'font': 'Almarai', 'color': Colors.cyanAccent, 'bg': Colors.transparent, 'shadow': false, 'glow': true},
-    {'name': 'Retro', 'font': 'Changa', 'color': Colors.redAccent, 'bg': Colors.yellow, 'shadow': false},
-    {'name': 'Bold', 'font': 'Amiri', 'color': Colors.white, 'bg': Colors.black, 'shadow': false},
-    {'name': 'Elegant', 'font': 'Lalezar', 'color': Colors.black, 'bg': Colors.white, 'shadow': false},
-  ];
+class _HomeScreenV9State extends State<HomeScreenV9> {
+  List<Map<String, dynamic>> _allPosts = [];
+  bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
-    _loadDraft();
+    _fetchPosts();
   }
 
-  Future<void> _pickImage(ImageSource source) async {
-    final XFile? pickedFile = await _picker.pickImage(source: source, imageQuality: 80);
-    if (pickedFile != null) {
-      setState(() => _imageFile = File(pickedFile.path));
-    }
-  }
-
-  Future<void> _saveDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('draft_text', _textController.text);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✅ تم حفظ المسودة'), backgroundColor: Colors.green),
-      );
-    }
-  }
-
-  Future<void> _loadDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    final draft = prefs.getString('draft_text');
-    if (draft != null && draft.isNotEmpty) {
-      _textController.text = draft;
-      setState(() {});
-    }
-  }
-
-  Future<String> _imageToBase64(File imageFile) async {
-    final bytes = await imageFile.readAsBytes();
-    return base64Encode(bytes);
-  }
-
-  Future<void> _publishPost() async {
-    if (_imageFile == null) {
-      _showError('الرجاء اختيار صورة أولاً');
-      return;
-    }
-    if (_textController.text.trim().isEmpty) {
-      _showError('الرجاء كتابة نص المنشور');
-      return;
-    }
-
-    setState(() => _isUploading = true);
-
+  Future<void> _fetchPosts() async {
     try {
-      final String base64Image = await _imageToBase64(_imageFile!);
+      final snapshot = await FirebaseFirestore.instance
+          .collection('announcements')
+          .orderBy('createdAt', descending: true)
+          .get();
 
-      await FirebaseFirestore.instance.collection('announcements').add({
-        'title': 'الناصح الرسمي',
-        'content': _textController.text.trim(),
-        'image_base64': base64Image,
-        'likes': 0,
-        'comments': 0,
-        'createdAt': FieldValue.serverTimestamp(),
-        'type': 'image',
-        'text_color': _textColor.value,
-        'text_bg_color': _textBgColor.value,
-        'font_size': _fontSize,
-        'font_family': _fontFamily,
-        'is_bold': _isBold,
-        'has_shadow': _hasShadow,
-        'has_glow': _hasGlow,
-        'text_align': _textAlign.index,
-        'text_dx': _textPosition.dx,
-        'text_dy': _textPosition.dy,
-      });
+      final fetchedPosts = snapshot.docs.map((doc) {
+        final data = doc.data();
+        return {
+          'id': doc.id,
+          'image': data['image_base64'],
+          'content': data['content'] ?? '',
+          'likes': data['likes'] ?? 0,
+          'comments': data['comments'] ?? 0,
+          'text_color': data['text_color'],
+          'font_size': data['font_size'],
+          'text_dx': data['text_dx'],
+          'text_dy': data['text_dy'],
+        };
+      }).toList();
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم النشر بنجاح'), backgroundColor: Colors.green),
-        );
-        Navigator.pop(context);
+        setState(() {
+          _allPosts = fetchedPosts;
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      _showError('فشل النشر: $e');
-    } finally {
-      if (mounted) setState(() => _isUploading = false);
+      debugPrint('Error: $e');
+      if (mounted) setState(() => _isLoading = false);
     }
-  }
-
-  void _showError(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.red),
-    );
-  }
-
-  void _showColorPicker({required bool isBackground}) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: Text(isBackground ? 'لون الخلفية' : 'لون النص', style: const TextStyle(color: Colors.white)),
-        content: SingleChildScrollView(
-          child: ColorPicker(
-            pickerColor: isBackground ? _textBgColor : _textColor,
-            onColorChanged: (color) => setState(() {
-              if (isBackground) {
-                _textBgColor = color;
-              } else {
-                _textColor = color;
-              }
-            }),
-            pickerAreaHeightPercent: 0.7,
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent))),
-        ],
-      ),
-    );
-  }
-
-  void _applyStyle(Map<String, dynamic> style) {
-    setState(() {
-      _fontFamily = style['font'];
-      _textColor = style['color'];
-      _textBgColor = style['bg'];
-      _hasShadow = style['shadow'] ?? false;
-      _hasGlow = style['glow'] ?? false;
-    });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          // 1. الصورة
-          if (_imageFile != null)
-            Positioned.fill(
-              child: Image.file(_imageFile!, fit: BoxFit.cover),
-            )
-          else
-            const Center(child: Text('Choisissez une image', style: TextStyle(color: Colors.white))),
-
-          // 2. النص
-          if (_imageFile != null)
-            Positioned(
-              left: _textPosition.dx,
-              top: _textPosition.dy,
-              child: GestureDetector(
-                onPanUpdate: (details) => setState(() {
-                  _textPosition = Offset(_textPosition.dx + details.delta.dx, _textPosition.dy + details.delta.dy);
-                }),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: _textBgColor,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    _textController.text.isEmpty ? 'Écrivez ici...' : _textController.text,
-                    textAlign: _textAlign,
-                    style: GoogleFonts.getFont(
-                      _fontFamily,
-                      color: _textColor,
-                      fontSize: _fontSize,
-                      fontWeight: _isBold ? FontWeight.bold : FontWeight.normal,
-                      shadows: _hasGlow
-                          ? [Shadow(color: _textColor, blurRadius: 20)]
-                          : (_hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : []),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-          // 3. شريط الأدوات العلوي (بدون زر النشر)
-          Positioned(
-            top: 40, left: 20, right: 20,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
-                Row(
-                  children: [
-                    IconButton(icon: const Icon(Icons.color_lens, color: Colors.white), onPressed: () => _showColorPicker(isBackground: false)),
-                    IconButton(icon: const Icon(Icons.format_color_fill, color: Colors.white), onPressed: () => _showColorPicker(isBackground: true)),
-                    IconButton(icon: const Icon(Icons.save, color: Colors.white), onPressed: _saveDraft),
-                    IconButton(icon: const Icon(Icons.format_align_center, color: Colors.white), onPressed: () {
-                      setState(() {
-                        if (_textAlign == TextAlign.center) _textAlign = TextAlign.right;
-                        else if (_textAlign == TextAlign.right) _textAlign = TextAlign.left;
-                        else _textAlign = TextAlign.center;
-                      });
-                    }),
-                  ],
-                ),
-                const SizedBox(width: 48), // مساحة فارغة بدلاً من زر النشر
-              ],
-            ),
+      appBar: AppBar(
+        title: const Text('المنصة الإعلامية'),
+        actions: [
+          // زر الرادار
+          IconButton(
+            icon: const Icon(Icons.radar),
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
+            },
           ),
-
-          // 4. شريط الأدوات العمودي (يمين)
-          Positioned(
-            right: 10, top: 150,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildToolButton(icon: Icons.text_fields, color: Colors.white, onPressed: () => setState(() {})),
-                const SizedBox(height: 10),
-                _buildToolButton(icon: Icons.image, color: Colors.white, onPressed: () => _pickImage(ImageSource.gallery)),
-                const SizedBox(height: 10),
-                _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () => setState(() => _fontSize += 2)),
-                const SizedBox(height: 10),
-                _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () => setState(() => _fontSize = _fontSize > 10 ? _fontSize - 2 : 10)),
-              ],
-            ),
-          ),
-
-          // 5. شريط الأنماط السفلي
-          Positioned(
-            bottom: 80,
-            left: 10,
-            right: 10,
-            child: SizedBox(
-              height: 50,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: _styles.length,
-                itemBuilder: (context, index) {
-                  final style = _styles[index];
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    child: InkWell(
-                      onTap: () => _applyStyle(style),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: _fontFamily == style['font'] ? Colors.cyanAccent : Colors.white24,
-                            width: 2,
-                          ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            style['name'],
-                            style: TextStyle(
-                              color: _fontFamily == style['font'] ? Colors.cyanAccent : Colors.white,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-
-          // 6. حقل الكتابة
-          Positioned(
-            bottom: 20, left: 16, right: 90, // ترك مساحة لزر النشر
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-              child: TextField(
-                controller: _textController,
-                maxLines: null,
-                keyboardType: TextInputType.multiline,
-                style: const TextStyle(color: Colors.white),
-                textAlign: TextAlign.center,
-                onChanged: (val) => setState(() {}),
-                decoration: const InputDecoration(
-                  hintText: 'Écrivez votre texte ici...',
-                  hintStyle: TextStyle(color: Colors.grey),
-                  border: InputBorder.none,
-                ),
-              ),
-            ),
-          ),
-
-          // ✅ 7. زر النشر العائم (أسفل يمين)
-          Positioned(
-            bottom: 20,
-            right: 20,
-            child: FloatingActionButton(
-              backgroundColor: Colors.cyanAccent,
-              onPressed: _isUploading ? null : _publishPost,
-              child: _isUploading
-                  ? const CircularProgressIndicator(color: Colors.black, strokeWidth: 2)
-                  : const Icon(Icons.check, color: Colors.black, size: 28),
-            ),
+          // زر النشر (+)
+          IconButton(
+            icon: const Icon(Icons.add, color: Colors.cyanAccent),
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen())).then((_) => _fetchPosts());
+            },
           ),
         ],
       ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : PageView.builder(
+              scrollDirection: Axis.vertical,
+              itemCount: _allPosts.length,
+              itemBuilder: (context, index) {
+                final post = _allPosts[index];
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 1. عرض الصورة
+                    Image.memory(
+                      base64Decode(post['image']),
+                      fit: BoxFit.cover,
+                    ),
+                    // 2. عرض النص فوق الصورة
+                    Positioned(
+                      left: post['text_dx'] ?? 100,
+                      top: post['text_dy'] ?? 200,
+                      child: Text(
+                        post['content'],
+                        style: GoogleFonts.cairo(
+                          color: post['text_color'] != null ? Color(post['text_color']) : Colors.white,
+                          fontSize: (post['font_size'] ?? 24.0).toDouble(),
+                          fontWeight: FontWeight.bold,
+                          shadows: const [Shadow(color: Colors.black, blurRadius: 10)],
+                        ),
+                      ),
+                    ),
+                    // 3. أزرار التفاعل
+                    Positioned(
+                      bottom: 20, right: 16,
+                      child: Column(
+                        children: [
+                          _buildActionButton(Icons.favorite, post['likes'].toString()),
+                          const SizedBox(height: 16),
+                          _buildActionButton(Icons.comment, post['comments'].toString()),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
     );
   }
 
-  Widget _buildToolButton({required IconData icon, required Color color, required VoidCallback onPressed}) {
-    return FloatingActionButton(
-      mini: true,
-      backgroundColor: Colors.black54,
-      onPressed: onPressed,
-      child: Icon(icon, color: color, size: 24),
+  Widget _buildActionButton(IconData icon, String label) {
+    return Column(
+      children: [
+        Icon(icon, color: Colors.white, size: 35, shadows: const [Shadow(color: Colors.black, blurRadius: 5)]),
+        const SizedBox(height: 4),
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+      ],
     );
   }
 }
