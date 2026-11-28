@@ -199,7 +199,7 @@ class _UploadScreenState extends State<UploadScreen> {
                     IconButton(icon: const Icon(Icons.color_lens, color: Colors.white), onPressed: () => _showColorPicker(isBackground: false)),
                     IconButton(icon: const Icon(Icons.format_color_fill, color: Colors.white), onPressed: () => _showColorPicker(isBackground: true)),
                     IconButton(icon: const Icon(Icons.auto_awesome, color: Colors.white), onPressed: () => setState(() => _hasGlow = !_hasGlow)),
-                    IconButton(icon: const Icon(Icons.text_align, color: Colors.white), onPressed: () {
+                    IconButton(icon: const Icon(Icons.format_align_center, color: Colors.white), onPressed: () { // ✅ تم الإصلاح
                       setState(() {
                         if (_textAlign == TextAlign.center) {
                           _textAlign = TextAlign.right;
