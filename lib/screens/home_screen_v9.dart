@@ -1,3 +1,4 @@
+import 'dart:convert'; // ✅ ضروري لعمل base64Decode
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -6,9 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:google_fonts/google_fonts.dart'; // ✅ لقراءة الخطوط من التصميم
+import 'package:google_fonts/google_fonts.dart';
 import 'radar_screen.dart'; 
-import 'upload_screen.dart'; // ✅ شاشة النشر الخاصة بك
+import '../upload_screen.dart'; // ✅ تم تصحيح المسار (لأن الملف في lib)
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -42,7 +43,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       final snapshot = await FirebaseFirestore.instance
           .collection('announcements')
-          .orderBy('createdAt', descending: true) // تأكد من استخدام createdAt
+          .orderBy('createdAt', descending: true)
           .get();
 
       final fetchedPosts = snapshot.docs.map((doc) {
@@ -51,12 +52,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           'id': doc.id,
           'image': data['image_base64'] != null 
               ? 'data:image/jpeg;base64,${data['image_base64']}' 
-              : (data['image_url'] ?? ''), // دعم الصور القديمة والجديدة
+              : (data['image_url'] ?? ''),
           'content': data['content'] ?? '',
           'likes': data['likes'] ?? 0,
           'comments': data['comments'] ?? 0,
           'tag': data['tag'] ?? 'الكل',
-          // إعدادات التصميم الجديدة
           'text_color': data['text_color'],
           'text_bg_color': data['text_bg_color'],
           'font_size': data['font_size'],
@@ -290,7 +290,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. عرض الصورة (سواء كانت Base64 أو رابط إنترنت)
           if (post['image'] != null && post['image'].toString().isNotEmpty)
             post['image'].toString().startsWith('data:image')
                 ? Image.memory(
@@ -308,7 +307,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           else
             Container(color: Colors.black),
 
-          // 2. عرض النص الذي تم تصميمه (فوق الصورة)
           if (post['content'] != null && post['content'].toString().isNotEmpty)
             Positioned(
               left: post['text_dx'] ?? 100,
@@ -339,7 +337,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               ),
             ),
 
-          // 3. أزرار التفاعل
           Positioned(
             bottom: 20, 
             right: 16,
