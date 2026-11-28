@@ -24,59 +24,21 @@ class _UploadScreenState extends State<UploadScreen> {
   Color _textColor = Colors.white;
   Color _textBgColor = Colors.transparent;
   double _fontSize = 24.0;
-  String _fontFamily = 'Cairo'; // الخط الافتراضي
+  String _fontFamily = 'Cairo';
   bool _isBold = true;
   bool _hasShadow = true;
   bool _hasGlow = false;
   TextAlign _textAlign = TextAlign.center;
   Offset _textPosition = const Offset(100, 250);
 
-  // ✅ قائمة الأنماط (كل نمط يحتوي على خط، لون، وظل)
+  // قائمة الأنماط
   final List<Map<String, dynamic>> _styles = [
-    {
-      'name': 'Classic',
-      'font': 'Cairo',
-      'color': Colors.white,
-      'bg': Colors.transparent,
-      'shadow': true,
-    },
-    {
-      'name': 'Elegance',
-      'font': 'Tajawal',
-      'color': Colors.amber,
-      'bg': Colors.transparent,
-      'shadow': true,
-    },
-    {
-      'name': 'Neon',
-      'font': 'Almarai',
-      'color': Colors.cyanAccent,
-      'bg': Colors.transparent,
-      'shadow': false,
-      'glow': true,
-    },
-    {
-      'name': 'Retro',
-      'font': 'Changa',
-      'color': Colors.redAccent,
-      'bg': Colors.yellow,
-      'shadow': false,
-    },
-    // ✅ إضافة أنماط جديدة
-    {
-      'name': 'Bold',
-      'font': 'Amiri',
-      'color': Colors.white,
-      'bg': Colors.black,
-      'shadow': false,
-    },
-    {
-      'name': 'Elegant',
-      'font': 'Lalezar',
-      'color': Colors.black,
-      'bg': Colors.white,
-      'shadow': false,
-    },
+    {'name': 'Classic', 'font': 'Cairo', 'color': Colors.white, 'bg': Colors.transparent, 'shadow': true},
+    {'name': 'Elegance', 'font': 'Tajawal', 'color': Colors.amber, 'bg': Colors.transparent, 'shadow': true},
+    {'name': 'Neon', 'font': 'Almarai', 'color': Colors.cyanAccent, 'bg': Colors.transparent, 'shadow': false, 'glow': true},
+    {'name': 'Retro', 'font': 'Changa', 'color': Colors.redAccent, 'bg': Colors.yellow, 'shadow': false},
+    {'name': 'Bold', 'font': 'Amiri', 'color': Colors.white, 'bg': Colors.black, 'shadow': false},
+    {'name': 'Elegant', 'font': 'Lalezar', 'color': Colors.black, 'bg': Colors.white, 'shadow': false},
   ];
 
   @override
@@ -196,7 +158,6 @@ class _UploadScreenState extends State<UploadScreen> {
     );
   }
 
-  // ✅ دالة تغيير النمط (تغير الخط، اللون، والظل)
   void _applyStyle(Map<String, dynamic> style) {
     setState(() {
       _fontFamily = style['font'];
@@ -221,7 +182,7 @@ class _UploadScreenState extends State<UploadScreen> {
           else
             const Center(child: Text('Choisissez une image', style: TextStyle(color: Colors.white))),
 
-          // 2. النص (قابل للسحب)
+          // 2. النص
           if (_imageFile != null)
             Positioned(
               left: _textPosition.dx,
@@ -253,7 +214,7 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
             ),
 
-          // 3. شريط الأدوات العلوي
+          // 3. شريط الأدوات العلوي (بدون زر النشر)
           Positioned(
             top: 40, left: 20, right: 20,
             child: Row(
@@ -274,17 +235,12 @@ class _UploadScreenState extends State<UploadScreen> {
                     }),
                   ],
                 ),
-                TextButton(
-                  onPressed: _isUploading ? null : _publishPost,
-                  child: _isUploading
-                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const Text('Terminé', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                ),
+                const SizedBox(width: 48), // مساحة فارغة بدلاً من زر النشر
               ],
             ),
           ),
 
-          // 4. شريط الأدوات العمودي
+          // 4. شريط الأدوات العمودي (يمين)
           Positioned(
             right: 10, top: 150,
             child: Column(
@@ -301,9 +257,9 @@ class _UploadScreenState extends State<UploadScreen> {
             ),
           ),
 
-          // 5. شريط الأنماط في الأسفل (يعمل الآن)
+          // 5. شريط الأنماط السفلي
           Positioned(
-            bottom: 80, // رفعناه قليلاً فوق حقل الكتابة
+            bottom: 80,
             left: 10,
             right: 10,
             child: SizedBox(
@@ -316,7 +272,7 @@ class _UploadScreenState extends State<UploadScreen> {
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: InkWell(
-                      onTap: () => _applyStyle(style), // ✅ عند الضغط يتم تطبيق النمط
+                      onTap: () => _applyStyle(style),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         decoration: BoxDecoration(
@@ -346,7 +302,7 @@ class _UploadScreenState extends State<UploadScreen> {
 
           // 6. حقل الكتابة
           Positioned(
-            bottom: 20, left: 16, right: 16,
+            bottom: 20, left: 16, right: 90, // ترك مساحة لزر النشر
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
@@ -363,6 +319,19 @@ class _UploadScreenState extends State<UploadScreen> {
                   border: InputBorder.none,
                 ),
               ),
+            ),
+          ),
+
+          // ✅ 7. زر النشر العائم (أسفل يمين)
+          Positioned(
+            bottom: 20,
+            right: 20,
+            child: FloatingActionButton(
+              backgroundColor: Colors.cyanAccent,
+              onPressed: _isUploading ? null : _publishPost,
+              child: _isUploading
+                  ? const CircularProgressIndicator(color: Colors.black, strokeWidth: 2)
+                  : const Icon(Icons.check, color: Colors.black, size: 28),
             ),
           ),
         ],
