@@ -1,3 +1,4 @@
+import 'dart:convert'; // ضروري لفك تشفير Base64
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -8,7 +9,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'radar_screen.dart';
-import '../upload_screen.dart'; // ✅ تم تصحيح المسار هنا
+import '../upload_screen.dart';
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -40,7 +41,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       DocumentSnapshot doc = await _firestore.collection('users').doc(user.uid).get();
       if (doc.exists && doc.get('role') == 'admin') setState(() => _isAdmin = true);
     } else {
-      // للتجربة، اجعل المستخدم غير المسجل admin مؤقتاً (يمكنك إزالته لاحقاً)
       setState(() => _isAdmin = true);
     }
   }
@@ -189,11 +189,22 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  // ✅ دالة عرض المنشور (تستخدم Base64)
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
+        // 1. الصورة (من Base64 أو من الرابط)
+        if (post['image_base64'] != null && post['image_base64'].toString().isNotEmpty)
+          Image.memory(
+            base64Decode(post['image_base64']),
+            fit: BoxFit.cover,
+            errorBuilder: (context, error, stackTrace) => Container(
+              color: Colors.black,
+              child: const Center(child: Icon(Icons.image, size: 80, color: Colors.grey)),
+            ),
+          )
+        else if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
           Image.network(
             post['image_url'],
             fit: BoxFit.cover,
@@ -204,6 +215,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           )
         else
           Container(color: Colors.black),
+
+        // 2. التدرج اللوني
         Container(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -213,6 +226,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ),
           ),
         ),
+
+        // 3. النصوص
         Positioned(
           bottom: 20,
           left: 16,
@@ -241,6 +256,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ],
           ),
         ),
+
+        // 4. الأزرار الجانبية
         Positioned(
           bottom: 20,
           right: 16,
