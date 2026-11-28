@@ -1,8 +1,8 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 
 class UploadScreen extends StatefulWidget {
   const UploadScreen({super.key});
@@ -22,10 +22,15 @@ class _UploadScreenState extends State<UploadScreen> {
   final List<String> _availableCategories = ['عاجل', 'معلومات', 'تحذير'];
 
   Future<void> _pickImage(ImageSource source) async {
-    final XFile? pickedFile = await _picker.pickImage(source: source, imageQuality: 80);
+    final XFile? pickedFile = await _picker.pickImage(source: source, imageQuality: 50);
     if (pickedFile != null) {
       setState(() => _imageFile = File(pickedFile.path));
     }
+  }
+
+  Future<String> _imageToBase64(File imageFile) async {
+    final bytes = await imageFile.readAsBytes();
+    return base64Encode(bytes);
   }
 
   Future<void> _publishPost() async {
@@ -41,20 +46,12 @@ class _UploadScreenState extends State<UploadScreen> {
     setState(() => _isUploading = true);
 
     try {
-      // 1. رفع الصورة إلى Firebase Storage
-      final ref = FirebaseStorage.instance
-          .ref()
-          .child('announcements')
-          .child('${DateTime.now().millisecondsSinceEpoch}.jpg');
-      
-      await ref.putFile(_imageFile!);
-      final imageUrl = await ref.getDownloadURL();
+      final String base64Image = await _imageToBase64(_imageFile!);
 
-      // 2. حفظ المنشور في Firestore
       await FirebaseFirestore.instance.collection('announcements').add({
         'title': _titleController.text.trim(),
         'content': _contentController.text.trim(),
-        'image_url': imageUrl,
+        'image_base64': base64Image,
         'tag': _selectedCategory,
         'likes': 0,
         'comments': 0,
@@ -95,7 +92,6 @@ class _UploadScreenState extends State<UploadScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // اختيار الصورة
             GestureDetector(
               onTap: () {
                 showModalBottomSheet(
@@ -142,8 +138,6 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
             ),
             const SizedBox(height: 20),
-
-            // حقل العنوان
             TextField(
               controller: _titleController,
               style: const TextStyle(color: Colors.white),
@@ -156,8 +150,6 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
             ),
             const SizedBox(height: 16),
-
-            // حقل المحتوى
             TextField(
               controller: _contentController,
               maxLines: 4,
@@ -171,8 +163,6 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
             ),
             const SizedBox(height: 20),
-
-            // اختيار التصنيف
             const Text('اختر التصنيف:', style: TextStyle(color: Colors.white70, fontSize: 16)),
             const SizedBox(height: 8),
             Wrap(
@@ -190,8 +180,6 @@ class _UploadScreenState extends State<UploadScreen> {
               }).toList(),
             ),
             const SizedBox(height: 30),
-
-            // زر النشر
             ElevatedButton(
               onPressed: _isUploading ? null : _publishPost,
               style: ElevatedButton.styleFrom(
