@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -6,9 +7,7 @@ import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:screenshot/screenshot.dart';
-import 'package:image_gallery_saver_plus/image_gallery_saver_plus.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class PostStudioScreen extends StatefulWidget {
@@ -90,7 +89,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Future<void> _saveDraft() async {
     if (_selectedImage == null) return;
     await _autoSaveDraft();
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Brouillon enregistré'), backgroundColor: Colors.green));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم حفظ المسودة'), backgroundColor: Colors.green));
   }
 
   Future<void> _clearDraft() async {
@@ -104,7 +103,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final XFile? image = await picker.pickImage(source: ImageSource.gallery);
     if (image != null) {
       setState(() { _selectedImage = File(image.path); if (_textLayers.isEmpty) _addNewText(); });
-      await _autoSaveDraft(); // حفظ تلقائي بعد اختيار الصورة
+      await _autoSaveDraft();
     }
   }
 
@@ -115,31 +114,17 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _textController.text = '';
       _textFocusNode.requestFocus();
     });
-    _autoSaveDraft(); // حفظ تلقائي بعد إضافة نص
+    _autoSaveDraft();
   }
 
   void _updateActiveText() {
     if (_activeTextIndex >= 0 && _activeTextIndex < _textLayers.length) {
       setState(() => _textLayers[_activeTextIndex].text = _textController.text);
-      _autoSaveDraft(); // حفظ تلقائي عند تغيير النص
+      _autoSaveDraft();
     }
   }
 
-  Future<void> _saveToGallery() async {
-    try {
-      FocusScope.of(context).unfocus();
-      setState(() => _activeTextIndex = -1);
-      await Future.delayed(const Duration(milliseconds: 300));
-      final Uint8List? imageBytes = await _screenshotController.capture();
-      if (imageBytes != null) {
-        await ImageGallerySaverPlus.saveImage(imageBytes, name: 'elnaseh_post');
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Enregistré dans la galerie'), backgroundColor: Colors.green));
-      }
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Échec de l\'enregistrement: $e'), backgroundColor: Colors.red));
-    }
-  }
-
+  // ✅ النشر كـ Base64 (بدون الحاجة لـ Firebase Storage)
   Future<void> _publishPost() async {
     if (_selectedImage == null) return;
     FocusScope.of(context).unfocus();
@@ -148,31 +133,27 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     setState(() => _isUploading = true);
     try {
       final Uint8List? imageBytes = await _screenshotController.capture();
-      if (imageBytes == null) throw Exception("Échec de la capture d'image");
-      final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
-      final Reference storageRef = FirebaseStorage.instance.ref().child('posts/$fileName');
-      final UploadTask uploadTask = storageRef.putData(imageBytes);
-      final TaskSnapshot taskSnapshot = await uploadTask;
-      if (taskSnapshot.state != TaskState.success) throw Exception("Échec du téléchargement de l'image");
-      final String downloadUrl = await storageRef.getDownloadURL();
+      if (imageBytes == null) throw Exception("فشل التقاط الصورة");
+      
+      String base64Image = base64Encode(imageBytes);
       String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
+
       await FirebaseFirestore.instance.collection('announcements').add({
-        'title': allText.isEmpty ? 'Nouveau post' : allText,
-        'content': allText.isEmpty ? 'Nouveau design' : allText,
-        'image_url': downloadUrl,
-        'tag': 'معلومات',
-        'sender': 'الدفاع المدني',
+        'image_base64': base64Image,
+        'content': allText.isEmpty ? 'تصميم جديد' : allText,
         'likes': 0,
         'comments': 0,
         'created_at': FieldValue.serverTimestamp(),
+        'sender': 'الدفاع المدني',
       });
+      
       await _clearDraft();
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Publié avec succès!'), backgroundColor: Colors.green));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم النشر بنجاح!'), backgroundColor: Colors.green));
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Échec de la publication: $e'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل النشر: $e'), backgroundColor: Colors.red));
     } finally {
       if (mounted) setState(() => _isUploading = false);
     }
@@ -185,9 +166,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
-        title: Text(isBackground ? 'Couleur de fond' : 'Couleur du texte', style: const TextStyle(color: Colors.white)),
+        title: Text(isBackground ? 'لون الخلفية' : 'لون النص', style: const TextStyle(color: Colors.white)),
         content: SingleChildScrollView(child: ColorPicker(pickerColor: isBackground ? layer.backgroundColor : layer.color, onColorChanged: (color) => setState(() { if (isBackground) _textLayers[_activeTextIndex].backgroundColor = color; else _textLayers[_activeTextIndex].color = color; }), pickerAreaHeightPercent: 0.7)),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer', style: TextStyle(color: Colors.cyanAccent)))],
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent)))],
       ),
     );
   }
@@ -197,7 +178,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF0A0E17),
       appBar: AppBar(
-        title: const Text('Studio de publication', style: TextStyle(color: Colors.cyanAccent)),
+        title: const Text('استوديو النشر', style: TextStyle(color: Colors.cyanAccent)),
         backgroundColor: Colors.transparent,
         iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
@@ -216,9 +197,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         children: [
           const Icon(Icons.add_photo_alternate, size: 100, color: Colors.cyanAccent),
           const SizedBox(height: 20),
-          const Text('Choisissez une image pour commencer', style: TextStyle(color: Colors.white, fontSize: 18)),
+          const Text('اختر صورة للبدء', style: TextStyle(color: Colors.white, fontSize: 18)),
           const SizedBox(height: 20),
-          ElevatedButton.icon(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)), onPressed: _pickImage, icon: const Icon(Icons.photo_library, color: Colors.black), label: const Text('Choisir dans la galerie', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
+          ElevatedButton.icon(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)), onPressed: _pickImage, icon: const Icon(Icons.photo_library, color: Colors.black), label: const Text('اختيار من المعرض', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
         ],
       ),
     );
@@ -249,14 +230,14 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                             setState(() {
                               _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
                             });
-                            _autoSaveDraft(); // حفظ تلقائي عند تحريك النص
+                            _autoSaveDraft();
                           },
                           onTap: () { setState(() { _activeTextIndex = index; _textController.text = layer.text; _textFocusNode.requestFocus(); }); },
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                             decoration: BoxDecoration(color: layer.backgroundColor, borderRadius: BorderRadius.circular(4), border: isActive ? Border.all(color: Colors.white, width: 1) : null),
                             child: Text(
-                              layer.text.isEmpty ? 'Écrivez ici...' : layer.text,
+                              layer.text.isEmpty ? 'اكتب هنا...' : layer.text,
                               textAlign: layer.textAlign,
                               style: GoogleFonts.getFont(layer.font, color: layer.color, fontSize: layer.fontSize, fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal, shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : [])),
                             ),
@@ -270,54 +251,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
-        // ✅ شريط الأدوات العمودي على اليمين (بالفرنسية)
-        Positioned(
-          right: 10,
-          top: 100,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildToolButton(
-                icon: Icons.text_fields,
-                color: Colors.cyanAccent,
-                tooltip: 'Ajouter du texte',
-                onPressed: _addNewText,
-              ),
-              const SizedBox(height: 10),
-              _buildToolButton(
-                icon: Icons.image,
-                color: Colors.orangeAccent,
-                tooltip: 'Changer l\'image',
-                onPressed: _pickImage,
-              ),
-              const SizedBox(height: 10),
-              _buildToolButton(
-                icon: Icons.emoji_emotions,
-                color: Colors.amberAccent,
-                tooltip: 'Ajouter un emoji',
-                onPressed: () {
-                  if (_activeTextIndex < 0) return;
-                  showModalBottomSheet(context: context, backgroundColor: const Color(0xFF1E1E1E), builder: (ctx) => Wrap(children: _emojis.map((emoji) => IconButton(icon: Text(emoji, style: const TextStyle(fontSize: 30)), onPressed: () { setState(() { _textLayers[_activeTextIndex].text += emoji; _textController.text = _textLayers[_activeTextIndex].text; }); Navigator.pop(ctx); })).toList()));
-                },
-              ),
-              const SizedBox(height: 10),
-              _buildToolButton(
-                icon: Icons.save_alt,
-                color: Colors.greenAccent,
-                tooltip: 'Enregistrer dans la galerie',
-                onPressed: _saveToGallery,
-              ),
-              const SizedBox(height: 10),
-              _buildToolButton(
-                icon: Icons.send,
-                color: Colors.cyanAccent,
-                tooltip: 'Publier',
-                onPressed: _isUploading ? null : _publishPost,
-              ),
-            ],
-          ),
-        ),
-        // ✅ شريط التعديل النصي (يظهر فقط عند تحرير نص)
+        // ✅ شريط التعديل النصي
         if (_isEditingText && _activeTextIndex >= 0)
           Container(
             color: const Color(0xFF1E1E1E),
@@ -343,6 +277,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                       IconButton(icon: const Icon(Icons.remove_circle_outline, color: Colors.white), onPressed: () => setState(() => _textLayers[_activeTextIndex].fontSize -= 2)),
                       IconButton(icon: const Icon(Icons.format_align_center, color: Colors.white), onPressed: () => setState(() { _textLayers[_activeTextIndex].textAlign = _textLayers[_activeTextIndex].textAlign == TextAlign.center ? TextAlign.right : (_textLayers[_activeTextIndex].textAlign == TextAlign.right ? TextAlign.left : TextAlign.center); })),
                       IconButton(icon: Icon(Icons.auto_awesome, color: _textLayers[_activeTextIndex].hasGlow ? Colors.cyanAccent : Colors.white), onPressed: () => setState(() => _textLayers[_activeTextIndex].hasGlow = !_textLayers[_activeTextIndex].hasGlow)),
+                      IconButton(icon: const Icon(Icons.emoji_emotions, color: Colors.amberAccent), onPressed: () { showModalBottomSheet(context: context, backgroundColor: const Color(0xFF1E1E1E), builder: (ctx) => Wrap(children: _emojis.map((emoji) => IconButton(icon: Text(emoji, style: const TextStyle(fontSize: 30)), onPressed: () { setState(() { _textLayers[_activeTextIndex].text += emoji; _textController.text = _textLayers[_activeTextIndex].text; }); Navigator.pop(ctx); })).toList())); }),
                       IconButton(icon: const Icon(Icons.check, color: Colors.greenAccent), onPressed: () { FocusScope.of(context).unfocus(); setState(() => _activeTextIndex = -1); }),
                     ],
                   ),
@@ -372,42 +307,32 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                   textAlign: TextAlign.center,
                   onChanged: (val) => _updateActiveText(),
                   decoration: InputDecoration(
-                    hintText: 'Écrivez ou collez le texte...',
+                    hintText: 'اكتب النص أو الصقه...',
                     hintStyle: const TextStyle(color: Colors.grey),
                     filled: true,
                     fillColor: const Color(0xFF0A0E17),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: Colors.cyanAccent, width: 1),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: Colors.cyanAccent, width: 2),
-                    ),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.cyanAccent, width: 1)),
+                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.cyanAccent, width: 2)),
                   ),
                 ),
               ],
             ),
           ),
+        if (!_isEditingText)
+          Container(
+            color: const Color(0xFF1E1E1E),
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                TextButton.icon(onPressed: _addNewText, icon: const Icon(Icons.text_fields, color: Colors.cyanAccent), label: const Text('إضافة نص', style: TextStyle(color: Colors.cyanAccent))),
+                TextButton.icon(onPressed: _pickImage, icon: const Icon(Icons.image, color: Colors.orangeAccent), label: const Text('تغيير الصورة', style: TextStyle(color: Colors.orangeAccent))),
+              ],
+            ),
+          ),
       ],
-    );
-  }
-
-  // دالة مساعدة لبناء أزرار الأدوات العمودية
-  Widget _buildToolButton({required IconData icon, required Color color, required String tooltip, required VoidCallback? onPressed}) {
-    return Tooltip(
-      message: tooltip,
-      child: FloatingActionButton(
-        mini: true,
-        backgroundColor: color.withOpacity(0.2),
-        onPressed: onPressed,
-        child: Icon(icon, color: color, size: 24),
-      ),
     );
   }
 }
