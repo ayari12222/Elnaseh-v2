@@ -1,138 +1,115 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'radar_screen.dart';
-import '../upload_screen.dart'; // ✅ المسار الصحيح
+import 'package:image_picker/image_picker.dart';
+import 'screens/radar_screen.dart'; // ✅ المسار الصحيح للرادار
 
-class HomeScreenV9 extends StatefulWidget {
-  const HomeScreenV9({super.key});
-
+class UploadScreen extends StatefulWidget {
+  const UploadScreen({super.key});
   @override
-  State<HomeScreenV9> createState() => _HomeScreenV9State();
+  State<UploadScreen> createState() => _UploadScreenState();
 }
 
-class _HomeScreenV9State extends State<HomeScreenV9> {
-  List<Map<String, dynamic>> _allPosts = [];
-  bool _isLoading = true;
+class _UploadScreenState extends State<UploadScreen> {
+  Uint8List? _imageBytes;
+  final TextEditingController _textController = TextEditingController();
+  bool _isUploading = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _fetchPosts();
+  Future<void> _pickImage() async {
+    final picker = ImagePicker();
+    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
+    if (image != null) {
+      final bytes = await image.readAsBytes();
+      setState(() => _imageBytes = bytes);
+    }
   }
 
-  Future<void> _fetchPosts() async {
+  Future<void> _publish() async {
+    if (_imageBytes == null) return;
+    setState(() => _isUploading = true);
     try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection('announcements')
-          .orderBy('createdAt', descending: true)
-          .get();
-
-      final fetchedPosts = snapshot.docs.map((doc) {
-        final data = doc.data();
-        return {
-          'id': doc.id,
-          'image': data['image_base64'],
-          'content': data['content'] ?? '',
-          'likes': data['likes'] ?? 0,
-          'comments': data['comments'] ?? 0,
-          'text_color': data['text_color'],
-          'font_size': data['font_size'],
-          'text_dx': data['text_dx'],
-          'text_dy': data['text_dy'],
-        };
-      }).toList();
-
+      String base64Image = base64Encode(_imageBytes!);
+      await FirebaseFirestore.instance.collection('announcements').add({
+        'image_base64': base64Image,
+        'content': _textController.text,
+        'likes': 0,
+        'comments': 0,
+        'created_at': FieldValue.serverTimestamp(),
+        'sender': 'الدفاع المدني',
+      });
       if (mounted) {
-        setState(() {
-          _allPosts = fetchedPosts;
-          _isLoading = false;
-        });
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم النشر بنجاح!'), backgroundColor: Colors.green));
       }
     } catch (e) {
-      debugPrint('Error: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل النشر: $e'), backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _isUploading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF0A0E17),
       appBar: AppBar(
-        title: const Text('المنصة الإعلامية'),
+        title: const Text('استوديو النشر', style: TextStyle(color: Colors.cyanAccent)),
+        backgroundColor: Colors.transparent,
+        iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
-          // زر الرادار
+          // ✅ زر الرادار
           IconButton(
-            icon: const Icon(Icons.radar),
-            onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
-            },
+            icon: const Icon(Icons.radar, color: Colors.white),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen())),
           ),
-          // زر النشر (+)
+          // ✅ زر النشر
           IconButton(
-            icon: const Icon(Icons.add, color: Colors.cyanAccent),
-            onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen())).then((_) => _fetchPosts());
-            },
+            icon: _isUploading ? const CircularProgressIndicator(color: Colors.cyanAccent) : const Icon(Icons.send, color: Colors.cyanAccent),
+            onPressed: _isUploading ? null : _publish,
           ),
         ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : PageView.builder(
-              scrollDirection: Axis.vertical,
-              itemCount: _allPosts.length,
-              itemBuilder: (context, index) {
-                final post = _allPosts[index];
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // 1. عرض الصورة
-                    Image.memory(
-                      base64Decode(post['image']),
-                      fit: BoxFit.cover,
-                    ),
-                    // 2. عرض النص فوق الصورة
-                    Positioned(
-                      left: post['text_dx'] ?? 100,
-                      top: post['text_dy'] ?? 200,
-                      child: Text(
-                        post['content'],
-                        style: GoogleFonts.cairo(
-                          color: post['text_color'] != null ? Color(post['text_color']) : Colors.white,
-                          fontSize: (post['font_size'] ?? 24.0).toDouble(),
-                          fontWeight: FontWeight.bold,
-                          shadows: const [Shadow(color: Colors.black, blurRadius: 10)],
-                        ),
-                      ),
-                    ),
-                    // 3. أزرار التفاعل
-                    Positioned(
-                      bottom: 20, right: 16,
-                      child: Column(
-                        children: [
-                          _buildActionButton(Icons.favorite, post['likes'].toString()),
-                          const SizedBox(height: 16),
-                          _buildActionButton(Icons.comment, post['comments'].toString()),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            if (_imageBytes != null)
+              Container(
+                height: 300,
+                width: double.infinity,
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), image: DecorationImage(image: MemoryImage(_imageBytes!), fit: BoxFit.cover)),
+              )
+            else
+              Container(
+                height: 300,
+                width: double.infinity,
+                decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(12)),
+                child: const Center(child: Icon(Icons.image, size: 80, color: Colors.grey)),
+              ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)),
+              onPressed: _pickImage,
+              icon: const Icon(Icons.photo_library, color: Colors.black),
+              label: const Text('اختيار صورة', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
             ),
-    );
-  }
-
-  Widget _buildActionButton(IconData icon, String label) {
-    return Column(
-      children: [
-        Icon(icon, color: Colors.white, size: 35, shadows: const [Shadow(color: Colors.black, blurRadius: 5)]),
-        const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-      ],
+            const SizedBox(height: 16),
+            TextField(
+              controller: _textController,
+              style: const TextStyle(color: Colors.white),
+              maxLines: 3,
+              decoration: InputDecoration(
+                hintText: 'اكتب النص هنا...',
+                hintStyle: const TextStyle(color: Colors.grey),
+                filled: true,
+                fillColor: const Color(0xFF1E1E1E),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
