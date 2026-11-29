@@ -62,7 +62,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     super.dispose();
   }
 
-  // ✅ حفظ تلقائي عند أي تغيير
   Future<void> _autoSaveDraft() async {
     if (_selectedImage == null) return;
     final prefs = await SharedPreferences.getInstance();
@@ -124,7 +123,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     }
   }
 
-  // ✅ النشر كـ Base64 (بدون الحاجة لـ Firebase Storage)
   Future<void> _publishPost() async {
     if (_selectedImage == null) return;
     FocusScope.of(context).unfocus();
@@ -251,7 +249,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
-        // ✅ شريط التعديل النصي
         if (_isEditingText && _activeTextIndex >= 0)
           Container(
             color: const Color(0xFF1E1E1E),
