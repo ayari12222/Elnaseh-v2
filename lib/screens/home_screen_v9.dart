@@ -50,7 +50,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         final data = doc.data();
         return {
           'id': doc.id,
-          'image': data['image'] ?? '', // ✅ تم التعديل ليقرأ 'image'
+          'image': data['image'] ?? '', // ✅ يقرأ حقل 'image' الجديد
           'content': data['content'] ?? '',
           'likes': data['likes'] ?? 0,
           'comments': data['comments'] ?? 0,
