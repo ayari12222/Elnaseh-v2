@@ -8,8 +8,8 @@ import 'package:torch_light/torch_light.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'radar_screen.dart';
-import '../upload_screen.dart'; // ✅ المسار الصحيح لملفك
+import 'radar_screen.dart'; // ✅ مسار الرادار الصحيح (في نفس المجلد)
+import '../upload_screen.dart'; // ✅ مسار الاستوديو الصحيح (في المجلد الرئيسي)
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -20,8 +20,6 @@ class HomeScreenV9 extends StatefulWidget {
 class _HomeScreenV9State extends State<HomeScreenV9> {
   List<Map<String, dynamic>> _allPosts = [];
   bool _isLoading = true;
-  
-  // ✅ متغيرات SOS والأزرار
   bool _isSosActive = false;
   final AudioPlayer _audioPlayer = AudioPlayer();
   int _currentIndex = 0;
@@ -29,12 +27,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final String _adminCode = "ELNASEH2026";
 
   @override
-  void initState() {
-    super.initState();
-    _fetchPosts();
-  }
+  void initState() { super.initState(); _fetchPosts(); }
 
-  // ✅ جلب المنشورات (طريقة Base64)
   Future<void> _fetchPosts() async {
     try {
       final snapshot = await FirebaseFirestore.instance
@@ -58,19 +52,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         };
       }).toList();
 
-      if (mounted) {
-        setState(() {
-          _allPosts = fetchedPosts;
-          _isLoading = false;
-        });
-      }
+      if (mounted) setState(() { _allPosts = fetchedPosts; _isLoading = false; });
     } catch (e) {
       debugPrint('Error: $e');
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  // ✅ دوال SOS
   Future<void> _toggleSos() async {
     try { HapticFeedback.vibrate(); } catch (e) {}
     if (!_isSosActive) {
@@ -109,7 +97,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     ) ?? false;
   }
 
-  // ✅ دخول الأدمن
   void _showAdminLoginDialog() {
     final controller = TextEditingController();
     showDialog(
@@ -184,12 +171,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               return Stack(
                 fit: StackFit.expand,
                 children: [
-                  // 1. الصورة (Base64)
                   if (post['image'] != null && post['image'].toString().isNotEmpty)
                     Image.memory(base64Decode(post['image']), fit: BoxFit.cover)
                   else
                     Container(color: Colors.black),
-                  // 2. النص
                   Positioned(
                     left: (post['text_dx'] ?? 100).toDouble(),
                     top: (post['text_dy'] ?? 200).toDouble(),
@@ -203,7 +188,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                       ),
                     ),
                   ),
-                  // 3. الأزرار الجانبية
                   Positioned(
                     bottom: 100, right: 12,
                     child: Column(
@@ -228,7 +212,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               );
             },
           ),
-          // ✅ زر SOS العائم
           Positioned(
             left: 20, top: 0, bottom: 0,
             child: Center(
@@ -248,7 +231,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               ),
             ),
           ),
-          // ✅ زر النشر (+)
           if (_isAdmin)
             Positioned(
               bottom: 30, right: 20,
