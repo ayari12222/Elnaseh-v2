@@ -8,8 +8,10 @@ import 'package:torch_light/torch_light.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'radar_screen.dart'; // ✅ مسار الرادار الصحيح (في نفس المجلد)
-import '../upload_screen.dart'; // ✅ مسار الاستوديو الصحيح (في المجلد الرئيسي)
+
+// ✅ المسارات الصحيحة
+import 'radar_screen.dart';       // لأن الرادار في نفس المجلد screens/
+import '../upload_screen.dart';   // لأن الاستوديو في المجلد lib/
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -44,10 +46,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           'content': data['content'] ?? '',
           'likes': data['likes'] ?? 0,
           'comments': data['comments'] ?? 0,
-          'text_color': data['text_color'],
-          'font_size': data['font_size'],
-          'text_dx': data['text_dx'],
-          'text_dy': data['text_dy'],
           'sender': data['sender'] ?? 'الدفاع المدني',
         };
       }).toList();
@@ -175,19 +173,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     Image.memory(base64Decode(post['image']), fit: BoxFit.cover)
                   else
                     Container(color: Colors.black),
-                  Positioned(
-                    left: (post['text_dx'] ?? 100).toDouble(),
-                    top: (post['text_dy'] ?? 200).toDouble(),
-                    child: Text(
-                      post['content'],
-                      style: GoogleFonts.cairo(
-                        color: post['text_color'] != null ? Color(post['text_color']) : Colors.white,
-                        fontSize: (post['font_size'] ?? 24.0).toDouble(),
-                        fontWeight: FontWeight.bold,
-                        shadows: const [Shadow(color: Colors.black, blurRadius: 10)],
-                      ),
-                    ),
-                  ),
                   Positioned(
                     bottom: 100, right: 12,
                     child: Column(
