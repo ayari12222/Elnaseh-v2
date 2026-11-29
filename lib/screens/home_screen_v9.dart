@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -7,9 +5,10 @@ import 'package:torch_light/torch_light.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'radar_screen.dart';
-import 'upload_screen.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import '../radar_screen.dart'; // تصحيح المسار إذا لزم الأمر
+import '../upload_screen.dart'; // 🔴 تصحيح المسار (النقطتان تعنيان الرجوع للمجلد الأعلى)
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -23,22 +22,32 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final PageController _pageController = PageController();
   bool _isSosActive = false;
   final AudioPlayer _audioPlayer = AudioPlayer();
-  List<Map<String, dynamic>> _localPosts = [];
-  List<String> _categories = ['الكل', 'عاجل', 'معلومات', 'تحذير'];
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  List<String> _dynamicCategories = ['الكل'];
+  bool _isAdmin = false;
 
   @override
   void initState() {
     super.initState();
-    _loadLocalPosts();
+    _fetchCategories();
+    _checkAdminStatus();
   }
 
-  Future<void> _loadLocalPosts() async {
-    final prefs = await SharedPreferences.getInstance();
-    final List<String> savedPosts = prefs.getStringList('local_posts') ?? [];
-    setState(() {
-      _localPosts = savedPosts.map((e) => jsonDecode(e) as Map<String, dynamic>).toList();
-      _localPosts.sort((a, b) => b['createdAt'].compareTo(a['createdAt']));
-    });
+  Future<void> _checkAdminStatus() async {
+    User? user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      DocumentSnapshot doc = await _firestore.collection('users').doc(user.uid).get();
+      if (doc.exists && doc.get('role') == 'admin') setState(() => _isAdmin = true);
+    }
+  }
+
+  Future<void> _fetchCategories() async {
+    try {
+      QuerySnapshot snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
+      List<String> fetchedCats = ['الكل'];
+      for (var doc in snapshot.docs) fetchedCats.add(doc['name']);
+      setState(() => _dynamicCategories = fetchedCats);
+    } catch (e) { print("Error: $e"); }
   }
 
   Future<void> _toggleSos() async {
@@ -62,7 +71,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         leading: PopupMenuButton<String>(
           icon: const Icon(Icons.menu, color: Colors.white),
           onSelected: (value) => setState(() => _selectedCategory = value),
-          itemBuilder: (context) => _categories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
+          itemBuilder: (context) => _dynamicCategories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
         ),
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -75,11 +84,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           ],
         ),
         actions: [
-          IconButton(
+          if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
-            onPressed: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen()));
-              _loadLocalPosts(); // إعادة تحميل المنشورات بعد النشر
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen()));
             },
           ),
         ],
@@ -98,17 +106,22 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       ),
       body: Stack(
         children: [
-          _localPosts.isEmpty
-              ? const Center(child: Text('لا توجد منشورات. اضغط + للإضافة.', style: TextStyle(color: Colors.white)))
-              : PageView.builder(
-                  controller: _pageController,
-                  scrollDirection: Axis.vertical,
-                  itemCount: _localPosts.length,
-                  itemBuilder: (context, index) {
-                    final post = _localPosts[index];
-                    return _buildPost(post);
-                  },
-                ),
+          StreamBuilder<QuerySnapshot>(
+            stream: _selectedCategory == 'الكل'
+                ? _firestore.collection('announcements').orderBy('createdAt', descending: true).snapshots()
+                : _firestore.collection('announcements').where('tag', isEqualTo: _selectedCategory).orderBy('createdAt', descending: true).snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
+              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white)));
+              var posts = snapshot.data!.docs;
+              return PageView.builder(
+                controller: _pageController,
+                scrollDirection: Axis.vertical,
+                itemCount: posts.length,
+                itemBuilder: (context, index) => _buildPost(posts[index].data() as Map<String, dynamic>),
+              );
+            },
+          ),
           Positioned(
             left: 20,
             top: 0,
@@ -145,58 +158,33 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // عرض الصورة
-        if (post['imagePath'] != null)
-          Image.file(File(post['imagePath']), fit: BoxFit.cover)
+        if (post['image_url'] != null && post['image_url'] != '')
+          Image.network(post['image_url'], fit: BoxFit.cover)
         else
           Container(color: Colors.black),
-
-        // التدرج اللوني (لتحسين قراءة النص)
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.center,
-              colors: [Colors.black.withOpacity(0.8), Colors.transparent],
-            ),
-          ),
-        ),
-
-        // النص
+        Container(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.center, colors: [Colors.black.withOpacity(0.8), Colors.transparent]))),
         Positioned(
-          bottom: 20,
-          left: 16,
-          right: 80,
+          bottom: 20, left: 16, right: 80,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(4)),
-                child: Text(post['tag'] ?? 'عام', style: const TextStyle(color: Colors.white, fontSize: 12)),
-              ),
+              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(4)), child: Text(post['tag'] ?? 'عام', style: const TextStyle(color: Colors.white, fontSize: 12))),
               const SizedBox(height: 8),
-              Text('الناصح الرسمي', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+              Text(post['title'] ?? 'الناصح الرسمي', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
               const SizedBox(height: 8),
-              Text(post['text'] ?? '', style: const TextStyle(color: Colors.white, fontSize: 16)),
+              Text(post['content'] ?? '', style: const TextStyle(color: Colors.white, fontSize: 16)),
             ],
           ),
         ),
-
-        // أزرار التفاعل
         Positioned(
-          bottom: 20,
-          right: 16,
+          bottom: 20, right: 16,
           child: Column(
             children: [
-              _buildActionButton(Icons.favorite, '0', Colors.red),
+              _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
               const SizedBox(height: 16),
-              _buildActionButton(Icons.comment, '0', Colors.white),
+              _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
               const SizedBox(height: 16),
-              GestureDetector(
-                onTap: () => Share.share(post['text'] ?? ''),
-                child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
-              ),
+              GestureDetector(onTap: () => Share.share(post['content'] ?? ''), child: _buildActionButton(Icons.share, 'مشاركة', Colors.white)),
             ],
           ),
         ),
@@ -205,12 +193,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Widget _buildActionButton(IconData icon, String label, Color color) {
-    return Column(
-      children: [
-        Icon(icon, color: color, size: 32),
-        const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
-      ],
-    );
+    return Column(children: [Icon(icon, color: color, size: 32), const SizedBox(height: 4), Text(label, style: const TextStyle(color: Colors.white, fontSize: 12))]);
   }
 }
