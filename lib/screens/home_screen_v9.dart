@@ -50,7 +50,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         final data = doc.data();
         return {
           'id': doc.id,
-          'image': data['image_base64'] ?? '',
+          'image': data['image'] ?? '', // ✅ تم التعديل ليقرأ 'image'
           'content': data['content'] ?? '',
           'likes': data['likes'] ?? 0,
           'comments': data['comments'] ?? 0,
@@ -278,7 +278,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. الصورة (تظهر النص المدمج فيها)
           if (post['image'] != null && post['image'].toString().isNotEmpty)
             Image.memory(
               base64Decode(post['image']),
@@ -287,7 +286,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           else
             Container(color: Colors.black),
 
-          // 2. أزرار التفاعل
           Positioned(
             bottom: 20, 
             right: 16,
