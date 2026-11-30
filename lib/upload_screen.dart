@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:screenshot/screenshot.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:cloudinary_public/cloudinary_public.dart';
 
 class PostStudioScreen extends StatefulWidget {
   const PostStudioScreen({super.key});
@@ -27,7 +27,18 @@ class TextLayer {
   TextAlign textAlign;
   bool hasShadow;
   bool hasGlow;
-  TextLayer({required this.text, this.color = Colors.white, this.backgroundColor = Colors.transparent, this.fontSize = 24.0, this.font = 'Cairo', this.isBold = true, required this.position, this.textAlign = TextAlign.center, this.hasShadow = true, this.hasGlow = false});
+  TextLayer({
+    required this.text,
+    this.color = Colors.white,
+    this.backgroundColor = Colors.transparent,
+    this.fontSize = 24.0,
+    this.font = 'Cairo',
+    this.isBold = true,
+    required this.position,
+    this.textAlign = TextAlign.center,
+    this.hasShadow = true,
+    this.hasGlow = false,
+  });
 }
 
 class _PostStudioScreenState extends State<PostStudioScreen> {
@@ -40,14 +51,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   final List<String> _fonts = ['Cairo', 'Tajawal', 'Almarai', 'Changa', 'Amiri'];
   bool _isUploading = false;
   bool _isEditingText = false;
-  
-  // ✅ الأدوات التي ستظهر على اليمين
-  final List<Map<String, dynamic>> _styles = [
-    {'name': 'Classique', 'color': Colors.white, 'bg': Colors.transparent, 'shadow': true},
-    {'name': 'Élégance', 'color': Colors.amber, 'bg': Colors.transparent, 'shadow': true},
-    {'name': 'Néon', 'color': Colors.cyanAccent, 'bg': Colors.transparent, 'shadow': false, 'glow': true},
-    {'name': 'Rétro', 'color': Colors.redAccent, 'bg': Colors.yellow, 'shadow': false},
-  ];
 
   @override
   void initState() {
@@ -134,12 +137,22 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("Échec de la capture");
       
-      String base64Image = base64Encode(imageBytes);
+      final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
+      final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
+      final CloudinaryResponse response = await cloudinary.uploadFile(
+        CloudinaryFile.fromBytes(
+          imageBytes,
+          identifier: fileName,
+          folder: 'posts',
+        ),
+      );
+
+      final String downloadUrl = response.secureUrl;
+
       String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
 
-      // ✅ استخدام اسم الحقل 'image' بدلاً من 'image_base64' لحل الخطأ
       await FirebaseFirestore.instance.collection('announcements').add({
-        'image': base64Image,
+        'image_url': downloadUrl,
         'content': allText.isEmpty ? 'Nouveau design' : allText,
         'likes': 0,
         'comments': 0,
@@ -208,7 +221,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Widget _buildStudioView() {
     return Stack(
       children: [
-        // 1. الصورة (تملأ الشاشة)
+        // 1. الصورة كخلفية والنصوص فوقها
         Positioned.fill(
           child: Screenshot(
             controller: _screenshotController,
@@ -250,7 +263,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
 
-        // 2. الأدوات العمودية على اليمين (مثل تيك توك)
+        // 2. الأدوات على اليمين
         Positioned(
           right: 10,
           top: 150,
@@ -274,13 +287,13 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
 
-        // 3. حقل الكتابة السفلي (يظهر فقط عند التحرير)
+        // 3. حقل النص السفلي (شفاف)
         if (_isEditingText && _activeTextIndex >= 0)
           Positioned(
             bottom: 20, left: 20, right: 80, 
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(8)),
+              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
               child: TextField(
                 controller: _textController,
                 focusNode: _textFocusNode,
