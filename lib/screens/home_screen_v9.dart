@@ -7,7 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'radar_screen.dart'; 
-import '../post_studio_screen.dart'; // ✅ المسار الصحيح: صعدنا مجلداً للوصول إلى lib
+import '../post_studio_screen.dart'; // ✅ استدعاء الاستوديو الجديد فقط
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
