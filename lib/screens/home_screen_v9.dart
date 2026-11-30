@@ -7,8 +7,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../radar_screen.dart'; // تصحيح المسار إذا لزم الأمر
-import '../upload_screen.dart'; // 🔴 تصحيح المسار (النقطتان تعنيان الرجوع للمجلد الأعلى)
+
+// ✅ المسارات الصحيحة بناءً على هيكل المجلدات
+import 'radar_screen.dart';       // في نفس المجلد
+import '../upload_screen.dart';   // في المجلد الأعلى (lib)
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -158,6 +160,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Stack(
       fit: StackFit.expand,
       children: [
+        // ملاحظة: هنا الكود يقرأ من 'image_url' (إذا كنت تستخدم Base64 يجب تغييرها إلى image_base64)
         if (post['image_url'] != null && post['image_url'] != '')
           Image.network(post['image_url'], fit: BoxFit.cover)
         else
