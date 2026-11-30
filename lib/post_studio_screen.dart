@@ -139,12 +139,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       
-      // 1. حفظ الصورة مؤقتاً
       final tempDir = Directory.systemTemp;
       final File file = File('${tempDir.path}/post_${DateTime.now().millisecondsSinceEpoch}.png');
       await file.writeAsBytes(imageBytes);
 
-      // 2. رفع الصورة باستخدام المسار
       final CloudinaryResponse response = await cloudinary.uploadFile(
         CloudinaryFile.fromFile(
           file.path,
@@ -153,7 +151,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         ),
       );
 
-      // 3. حذف الملف المؤقت
       await file.delete();
 
       final String downloadUrl = response.secureUrl;
@@ -230,6 +227,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Widget _buildStudioView() {
     return Stack(
       children: [
+        // 1. الصورة كخلفية والنصوص فوقها
         Positioned.fill(
           child: Screenshot(
             controller: _screenshotController,
@@ -237,7 +235,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               color: Colors.black,
               child: Stack(
                 children: [
-                  Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
+                  // ✅ إضافة التحقق هنا لضمان ظهور الصورة
+                  if (_selectedImage != null)
+                    Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
+                  
                   ..._textLayers.asMap().entries.map((entry) {
                     final index = entry.key;
                     final layer = entry.value;
@@ -271,6 +272,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
 
+        // 2. الأدوات على اليمين
         Positioned(
           right: 10,
           top: 150,
@@ -294,6 +296,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
 
+        // 3. حقل النص السفلي
         if (_isEditingText && _activeTextIndex >= 0)
           Positioned(
             bottom: 20, left: 20, right: 80, 
