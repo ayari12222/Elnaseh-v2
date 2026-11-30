@@ -10,7 +10,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 // ✅ المسارات الصحيحة
 import 'radar_screen.dart';       
-import '../post_studio_screen.dart'; // ✅ تم تغيير الاستيراد للاستوديو الاحترافي
+import '../upload_screen.dart'; // ✅ استخدام UploadScreen الذي يحتوي على Cloudinary
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -89,8 +89,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
             onPressed: () {
-              // ✅ فتح استوديو النشر
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
+              // ✅ فتح استوديو النشر (الذي يحتوي على Cloudinary)
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen()));
             },
           ),
         ],
