@@ -50,12 +50,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   final FocusNode _textFocusNode = FocusNode();
   final List<String> _fonts = ['Cairo', 'Tajawal', 'Almarai', 'Changa', 'Amiri'];
   bool _isUploading = false;
-  bool _isEditingText = false;
 
   @override
   void initState() {
     super.initState();
-    _textFocusNode.addListener(() => setState(() => _isEditingText = _textFocusNode.hasFocus));
     _checkDraft();
   }
 
@@ -105,14 +103,21 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final ImagePicker picker = ImagePicker();
     final XFile? image = await picker.pickImage(source: ImageSource.gallery);
     if (image != null) {
-      setState(() { _selectedImage = File(image.path); if (_textLayers.isEmpty) _addNewText(); });
+      setState(() { 
+        _selectedImage = File(image.path); 
+        // إضافة نص افتراضي فقط إذا لم يكن هناك نصوص
+        if (_textLayers.isEmpty) {
+          _textLayers.add(TextLayer(text: '', position: const Offset(50, 200)));
+          _activeTextIndex = 0;
+        }
+      });
       await _autoSaveDraft();
     }
   }
 
   void _addNewText() {
     setState(() {
-      _textLayers.add(TextLayer(text: '', position: const Offset(100, 250)));
+      _textLayers.add(TextLayer(text: '', position: const Offset(50, 200)));
       _activeTextIndex = _textLayers.length - 1;
       _textController.text = '';
       _textFocusNode.requestFocus();
@@ -225,100 +230,120 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   }
 
   Widget _buildStudioView() {
-    return Stack(
+    return Column(
       children: [
-        // 1. الصورة كخلفية والنصوص فوقها
-        Positioned.fill(
-          child: Screenshot(
-            controller: _screenshotController,
-            child: Container(
-              color: Colors.black,
-              child: Stack(
-                children: [
-                  // ✅ إضافة التحقق هنا لضمان ظهور الصورة
-                  if (_selectedImage != null)
-                    Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
-                  
-                  ..._textLayers.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final layer = entry.value;
-                    final isActive = index == _activeTextIndex;
-                    return Positioned(
-                      left: layer.position.dx,
-                      top: layer.position.dy,
-                      child: GestureDetector(
-                        onPanUpdate: (details) {
-                          setState(() {
-                            _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
-                          });
-                          _autoSaveDraft();
-                        },
-                        onTap: () { setState(() { _activeTextIndex = index; _textController.text = layer.text; _textFocusNode.requestFocus(); }); },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          decoration: BoxDecoration(color: layer.backgroundColor, borderRadius: BorderRadius.circular(4), border: isActive ? Border.all(color: Colors.white, width: 1) : null),
-                          child: Text(
-                            layer.text.isEmpty ? 'Écrivez ici...' : layer.text,
-                            textAlign: layer.textAlign,
-                            style: GoogleFonts.getFont(layer.font, color: layer.color, fontSize: layer.fontSize, fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal, shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : [])),
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ],
-              ),
-            ),
-          ),
-        ),
-
-        // 2. الأدوات على اليمين
-        Positioned(
-          right: 10,
-          top: 150,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+        // منطقة الصورة والنصوص
+        Expanded(
+          child: Stack(
             children: [
-              _buildToolButton(icon: Icons.text_fields, color: Colors.white, onPressed: _addNewText),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.image, color: Colors.white, onPressed: _pickImage),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.color_lens, color: Colors.white, onPressed: () => _showColorPicker(isBackground: false)),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.format_color_fill, color: Colors.white, onPressed: () => _showColorPicker(isBackground: true)),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.auto_awesome, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].hasGlow = !_textLayers[_activeTextIndex].hasGlow); }),
+              Positioned.fill(
+                child: Screenshot(
+                  controller: _screenshotController,
+                  child: Container(
+                    color: Colors.black,
+                    child: Stack(
+                      children: [
+                        // عرض الصورة
+                        if (_selectedImage != null)
+                          Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
+                        
+                        // عرض النصوص
+                        ..._textLayers.asMap().entries.map((entry) {
+                          final index = entry.key;
+                          final layer = entry.value;
+                          final isActive = index == _activeTextIndex;
+                          return Positioned(
+                            left: layer.position.dx,
+                            top: layer.position.dy,
+                            child: GestureDetector(
+                              onPanUpdate: (details) {
+                                setState(() {
+                                  _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
+                                });
+                                _autoSaveDraft();
+                              },
+                              onTap: () { 
+                                setState(() { 
+                                  _activeTextIndex = index; 
+                                  _textController.text = layer.text; 
+                                  _textFocusNode.requestFocus(); 
+                                }); 
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: layer.backgroundColor, 
+                                  borderRadius: BorderRadius.circular(4), 
+                                  border: isActive ? Border.all(color: Colors.white, width: 1) : null
+                                ),
+                                child: Text(
+                                  layer.text.isEmpty ? 'Écrivez ici...' : layer.text,
+                                  textAlign: layer.textAlign,
+                                  style: GoogleFonts.getFont(
+                                    layer.font, 
+                                    color: layer.color, 
+                                    fontSize: layer.fontSize, 
+                                    fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal, 
+                                    shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : [])
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              
+              // أدوات التحكم على اليمين
+              Positioned(
+                right: 10,
+                top: 100,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildToolButton(icon: Icons.text_fields, color: Colors.white, onPressed: _addNewText),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.image, color: Colors.white, onPressed: _pickImage),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.color_lens, color: Colors.white, onPressed: () => _showColorPicker(isBackground: false)),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.format_color_fill, color: Colors.white, onPressed: () => _showColorPicker(isBackground: true)),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
+                    const SizedBox(height: 10),
+                    _buildToolButton(icon: Icons.auto_awesome, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].hasGlow = !_textLayers[_activeTextIndex].hasGlow); }),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
 
-        // 3. حقل النص السفلي
-        if (_isEditingText && _activeTextIndex >= 0)
-          Positioned(
-            bottom: 20, left: 20, right: 80, 
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-              child: TextField(
-                controller: _textController,
-                focusNode: _textFocusNode,
-                autofocus: true,
-                style: const TextStyle(color: Colors.white),
-                maxLines: 2,
-                textAlign: TextAlign.center,
-                onChanged: (val) => _updateActiveText(),
-                decoration: InputDecoration(
-                  hintText: 'Écrivez votre texte...',
-                  hintStyle: const TextStyle(color: Colors.grey),
-                  border: InputBorder.none,
-                ),
-              ),
+        // حقل النص السفلي
+        Container(
+          padding: const EdgeInsets.all(8.0),
+          color: const Color(0xFF1E1E1E),
+          child: TextField(
+            controller: _textController,
+            focusNode: _textFocusNode,
+            style: const TextStyle(color: Colors.white),
+            textAlign: TextAlign.center,
+            onChanged: (val) => _updateActiveText(),
+            decoration: InputDecoration(
+              hintText: 'Écrivez votre texte ici...',
+              hintStyle: const TextStyle(color: Colors.grey),
+              filled: true,
+              fillColor: const Color(0xFF0A0E17),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             ),
           ),
+        ),
       ],
     );
   }
