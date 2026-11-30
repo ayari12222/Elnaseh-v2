@@ -8,9 +8,9 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-// ✅ المسارات الصحيحة بناءً على هيكل المجلدات
-import 'radar_screen.dart';       // في نفس المجلد
-import '../upload_screen.dart';   // في المجلد الأعلى (lib)
+// ✅ المسارات الصحيحة
+import 'radar_screen.dart';       
+import '../post_studio_screen.dart'; // ✅ تم تغيير الاستيراد للاستوديو الاحترافي
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -89,7 +89,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
             onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen()));
+              // ✅ فتح استوديو النشر
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
             },
           ),
         ],
@@ -110,8 +111,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         children: [
           StreamBuilder<QuerySnapshot>(
             stream: _selectedCategory == 'الكل'
-                ? _firestore.collection('announcements').orderBy('createdAt', descending: true).snapshots()
-                : _firestore.collection('announcements').where('tag', isEqualTo: _selectedCategory).orderBy('createdAt', descending: true).snapshots(),
+                ? _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots()
+                : _firestore.collection('announcements').where('tag', isEqualTo: _selectedCategory).orderBy('created_at', descending: true).snapshots(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
               if (!snapshot.hasData || snapshot.data!.docs.isEmpty) return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white)));
@@ -120,7 +121,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
                 itemCount: posts.length,
-                itemBuilder: (context, index) => _buildPost(posts[index].data() as Map<String, dynamic>),
+                itemBuilder: (context, index) {
+                  var post = posts[index].data() as Map<String, dynamic>;
+                  post['id'] = posts[index].id; // ✅ إضافة ID للتفاعل
+                  return _buildPost(post);
+                },
               );
             },
           ),
@@ -156,12 +161,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  // ✅ عرض المنشور من رابط Cloudinary
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // ملاحظة: هنا الكود يقرأ من 'image_url' (إذا كنت تستخدم Base64 يجب تغييرها إلى image_base64)
-        if (post['image_url'] != null && post['image_url'] != '')
+        if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
           Image.network(post['image_url'], fit: BoxFit.cover)
         else
           Container(color: Colors.black),
@@ -183,7 +188,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           bottom: 20, right: 16,
           child: Column(
             children: [
-              _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
+              GestureDetector(
+                onTap: () async {
+                  await FirebaseFirestore.instance.collection('announcements').doc(post['id']).update({'likes': (post['likes'] ?? 0) + 1});
+                  setState(() {});
+                },
+                child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
+              ),
               const SizedBox(height: 16),
               _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
               const SizedBox(height: 16),
@@ -196,6 +207,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Widget _buildActionButton(IconData icon, String label, Color color) {
-    return Column(children: [Icon(icon, color: color, size: 32), const SizedBox(height: 4), Text(label, style: const TextStyle(color: Colors.white, fontSize: 12))]);
+    return Column(
+      children: [
+        Container(
+          decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 10, spreadRadius: 2, offset: const Offset(0, 4))]),
+          child: Icon(icon, color: color, size: 35, shadows: [Shadow(color: Colors.black.withOpacity(0.8), blurRadius: 5)]),
+        ),
+        const SizedBox(height: 4),
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 5)])),
+      ],
+    );
   }
 }
