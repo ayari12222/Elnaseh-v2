@@ -9,6 +9,7 @@ import 'package:screenshot/screenshot.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloudinary_public/cloudinary_public.dart';
+import 'package:permission_handler/permission_handler.dart'; // ✅ إضافة إذن المعرض
 
 class PostStudioScreen extends StatefulWidget {
   const PostStudioScreen({super.key});
@@ -100,18 +101,31 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   }
 
   Future<void> _pickImage() async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
-    if (image != null) {
-      setState(() { 
-        _selectedImage = File(image.path); 
-        // إضافة نص افتراضي فقط إذا لم يكن هناك نصوص
-        if (_textLayers.isEmpty) {
-          _textLayers.add(TextLayer(text: '', position: const Offset(50, 200)));
-          _activeTextIndex = 0;
-        }
-      });
-      await _autoSaveDraft();
+    // ✅ طلب إذن الوصول للمعرض
+    var status = await Permission.photos.status;
+    if (!status.isGranted) {
+      status = await Permission.photos.request();
+    }
+    
+    if (status.isGranted) {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(source: ImageSource.gallery);
+      if (image != null) {
+        setState(() { 
+          _selectedImage = File(image.path); 
+          if (_textLayers.isEmpty) {
+            _textLayers.add(TextLayer(text: '', position: const Offset(50, 200)));
+            _activeTextIndex = 0;
+          }
+        });
+        await _autoSaveDraft();
+      }
+    } else {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('❌ يجب السماح بالوصول للمعرض لاختيار صورة'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -232,7 +246,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Widget _buildStudioView() {
     return Column(
       children: [
-        // منطقة الصورة والنصوص
         Expanded(
           child: Stack(
             children: [
@@ -243,11 +256,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                     color: Colors.black,
                     child: Stack(
                       children: [
-                        // عرض الصورة
                         if (_selectedImage != null)
                           Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
                         
-                        // عرض النصوص
                         ..._textLayers.asMap().entries.map((entry) {
                           final index = entry.key;
                           final layer = entry.value;
@@ -297,7 +308,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                 ),
               ),
               
-              // أدوات التحكم على اليمين
               Positioned(
                 right: 10,
                 top: 100,
@@ -324,7 +334,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
 
-        // حقل النص السفلي
         Container(
           padding: const EdgeInsets.all(8.0),
           color: const Color(0xFF1E1E1E),
