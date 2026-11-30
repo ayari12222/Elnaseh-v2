@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:screenshot/screenshot.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:cloudinary_public/cloudinary_public.dart';
 
 class PostStudioScreen extends StatefulWidget {
   const PostStudioScreen({super.key});
@@ -27,7 +27,18 @@ class TextLayer {
   TextAlign textAlign;
   bool hasShadow;
   bool hasGlow;
-  TextLayer({required this.text, this.color = Colors.white, this.backgroundColor = Colors.transparent, this.fontSize = 24.0, this.font = 'Cairo', this.isBold = true, required this.position, this.textAlign = TextAlign.center, this.hasShadow = true, this.hasGlow = false});
+  TextLayer({
+    required this.text,
+    this.color = Colors.white,
+    this.backgroundColor = Colors.transparent,
+    this.fontSize = 24.0,
+    this.font = 'Cairo',
+    this.isBold = true,
+    required this.position,
+    this.textAlign = TextAlign.center,
+    this.hasShadow = true,
+    this.hasGlow = false,
+  });
 }
 
 class _PostStudioScreenState extends State<PostStudioScreen> {
@@ -45,6 +56,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   void initState() {
     super.initState();
     _textFocusNode.addListener(() => setState(() => _isEditingText = _textFocusNode.hasFocus));
+    _checkDraft();
   }
 
   @override
@@ -54,11 +66,47 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     super.dispose();
   }
 
+  Future<void> _autoSaveDraft() async {
+    if (_selectedImage == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('studio_draft_image', _selectedImage!.path);
+    await prefs.setString('studio_draft_text', _textController.text);
+  }
+
+  Future<void> _checkDraft() async {
+    final prefs = await SharedPreferences.getInstance();
+    final String? path = prefs.getString('studio_draft_image');
+    final String? text = prefs.getString('studio_draft_text');
+    if (path != null && File(path).existsSync()) {
+      setState(() {
+        _selectedImage = File(path);
+        _textController.text = text ?? '';
+        if (_textController.text.isNotEmpty) {
+          _textLayers.add(TextLayer(text: _textController.text, position: const Offset(100, 250)));
+          _activeTextIndex = 0;
+        }
+      });
+    }
+  }
+
+  Future<void> _saveDraft() async {
+    if (_selectedImage == null) return;
+    await _autoSaveDraft();
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Brouillon enregistré'), backgroundColor: Colors.green));
+  }
+
+  Future<void> _clearDraft() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('studio_draft_image');
+    await prefs.remove('studio_draft_text');
+  }
+
   Future<void> _pickImage() async {
     final ImagePicker picker = ImagePicker();
     final XFile? image = await picker.pickImage(source: ImageSource.gallery);
     if (image != null) {
       setState(() { _selectedImage = File(image.path); if (_textLayers.isEmpty) _addNewText(); });
+      await _autoSaveDraft();
     }
   }
 
@@ -69,11 +117,13 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _textController.text = '';
       _textFocusNode.requestFocus();
     });
+    _autoSaveDraft();
   }
 
   void _updateActiveText() {
     if (_activeTextIndex >= 0 && _activeTextIndex < _textLayers.length) {
       setState(() => _textLayers[_activeTextIndex].text = _textController.text);
+      _autoSaveDraft();
     }
   }
 
@@ -87,12 +137,22 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("Échec de la capture");
       
-      String base64Image = base64Encode(imageBytes);
+      final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
+      final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
+      final CloudinaryResponse response = await cloudinary.uploadFile(
+        CloudinaryFile.fromBytes(
+          imageBytes,
+          identifier: fileName,
+          folder: 'posts',
+        ),
+      );
+
+      final String downloadUrl = response.secureUrl;
+
       String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
 
-      // ✅ هذا هو السطر المهم (تم تغيير image_base64 إلى image)
       await FirebaseFirestore.instance.collection('announcements').add({
-        'image': base64Image, 
+        'image_url': downloadUrl,
         'content': allText.isEmpty ? 'Nouveau design' : allText,
         'likes': 0,
         'comments': 0,
@@ -100,6 +160,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         'sender': 'Protection Civile',
       });
       
+      await _clearDraft();
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Publié avec succès!'), backgroundColor: Colors.green));
@@ -134,6 +195,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         backgroundColor: Colors.transparent,
         iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
+          IconButton(icon: const Icon(Icons.save, color: Colors.amberAccent), onPressed: _selectedImage != null ? _saveDraft : null),
           IconButton(icon: _isUploading ? const CircularProgressIndicator(color: Colors.cyanAccent) : const Icon(Icons.send, color: Colors.cyanAccent), onPressed: _isUploading ? null : _publishPost),
         ],
       ),
@@ -179,6 +241,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                           setState(() {
                             _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
                           });
+                          _autoSaveDraft();
                         },
                         onTap: () { setState(() { _activeTextIndex = index; _textController.text = layer.text; _textFocusNode.requestFocus(); }); },
                         child: Container(
@@ -198,6 +261,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
+
         Positioned(
           right: 10,
           top: 150,
@@ -215,15 +279,18 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
               const SizedBox(height: 10),
               _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.auto_awesome, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].hasGlow = !_textLayers[_activeTextIndex].hasGlow); }),
             ],
           ),
         ),
+
         if (_isEditingText && _activeTextIndex >= 0)
           Positioned(
-            bottom: 20, left: 20, right: 80,
+            bottom: 20, left: 20, right: 80, 
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(8)),
+              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
               child: TextField(
                 controller: _textController,
                 focusNode: _textFocusNode,
