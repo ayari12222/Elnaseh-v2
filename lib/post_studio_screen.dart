@@ -138,14 +138,23 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       if (imageBytes == null) throw Exception("Échec de la capture");
       
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
-      final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
+      
+      // 1. حفظ الصورة مؤقتاً
+      final tempDir = Directory.systemTemp;
+      final File file = File('${tempDir.path}/post_${DateTime.now().millisecondsSinceEpoch}.png');
+      await file.writeAsBytes(imageBytes);
+
+      // 2. رفع الصورة باستخدام المسار
       final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromBytes(
-          imageBytes,
-          identifier: fileName,
+        CloudinaryFile.fromFile(
+          file.path,
+          resourceType: CloudinaryResourceType.Image,
           folder: 'posts',
         ),
       );
+
+      // 3. حذف الملف المؤقت
+      await file.delete();
 
       final String downloadUrl = response.secureUrl;
 
