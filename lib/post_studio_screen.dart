@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
@@ -29,14 +30,14 @@ class TextLayer {
 
   TextLayer({
     required this.text,
-    this.color = Colors.black,
-    this.backgroundColor = Colors.white,
-    this.fontSize = 22.0,
+    this.color = Colors.white,
+    this.backgroundColor = Colors.transparent,
+    this.fontSize = 24.0,
     this.font = 'Cairo',
     this.isBold = true,
     required this.position,
     this.textAlign = TextAlign.center,
-    this.hasShadow = false,
+    this.hasShadow = true,
     this.hasGlow = false,
   });
 
@@ -86,21 +87,29 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     'Changa',
   ];
 
+  final List<Color> _visibleTextColors = const [
+    Colors.white,
+    Colors.black,
+    Color(0xFF00E5FF),
+    Color(0xFFFFD600),
+    Color(0xFFFF5252),
+    Color(0xFFFF9100),
+    Color(0xFF69F0AE),
+  ];
+
   final List<Color> _quickBgColors = const [
+    Colors.transparent,
     Colors.white,
     Color(0xFFD87A2B),
     Color(0xE6000000),
-    Colors.transparent,
   ];
 
   @override
   void initState() {
     super.initState();
     _textFocusNode.addListener(() {
-      if (mounted) {
-        setState(() {
-          _isEditingText = _textFocusNode.hasFocus;
-        });
+      if (mounted && _textFocusNode.hasFocus) {
+        setState(() => _isEditingText = true);
       }
     });
   }
@@ -112,10 +121,23 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     super.dispose();
   }
 
+  void _forceFocusAndKeyboard() {
+    setState(() => _isEditingText = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      FocusScope.of(context).requestFocus(_textFocusNode);
+      _textFocusNode.requestFocus();
+      Future.delayed(const Duration(milliseconds: 120), () {
+        if (!mounted) return;
+        SystemChannels.textInput.invokeMethod('TextInput.show');
+      });
+    });
+  }
+
   Offset _defaultCenterPosition() {
     final Size size = MediaQuery.of(context).size;
     final double centerX = ((size.width * 0.5) - 70).clamp(16.0, 220.0);
-    final double centerY = ((size.height * 0.42) + (_textLayers.length * 42.0))
+    final double centerY = ((size.height * 0.42) + (_textLayers.length * 44.0))
         .clamp(110.0, 420.0);
     return Offset(centerX, centerY);
   }
@@ -125,10 +147,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _addNewText(requestFocus: true);
       return;
     }
-    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) {
-      _activeTextIndex = _textLayers.length - 1;
-    }
-    _selectLayerByIndex(_activeTextIndex);
+    final int targetIndex =
+        (_activeTextIndex >= 0 && _activeTextIndex < _textLayers.length)
+            ? _activeTextIndex
+            : _textLayers.length - 1;
+    _selectLayerByIndex(targetIndex);
   }
 
   Future<void> _pickImage() async {
@@ -154,20 +177,20 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _textLayers.add(
         TextLayer(
           text: '',
-          color: Colors.black,
-          backgroundColor: Colors.white,
-          fontSize: 22.0,
+          color: Colors.white,
+          backgroundColor: Colors.transparent,
+          fontSize: 24.0,
+          hasShadow: true,
           position: centerPos,
         ),
       );
       _activeTextIndex = _textLayers.length - 1;
       _textController.text = '';
-      if (requestFocus) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _textFocusNode.requestFocus();
-        });
-      }
+      _textController.selection = const TextSelection.collapsed(offset: 0);
     });
+    if (requestFocus) {
+      _forceFocusAndKeyboard();
+    }
   }
 
   void _selectLayerByIndex(int index) {
@@ -179,7 +202,36 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         offset: _textController.text.length,
       );
     });
-    _textFocusNode.requestFocus();
+    _forceFocusAndKeyboard();
+  }
+
+  void _setQuickTextColor(Color color) {
+    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
+    setState(() {
+      _textLayers[_activeTextIndex].color = color;
+      _textLayers[_activeTextIndex].hasShadow = true;
+    });
+  }
+
+  void _cycleQuickBackground() {
+    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
+    final layer = _textLayers[_activeTextIndex];
+    final int currentIdx = _quickBgColors.indexWhere(
+      (c) => c.value == layer.backgroundColor.value,
+    );
+    final int nextIdx = (currentIdx + 1) % _quickBgColors.length;
+    final Color nextBg = _quickBgColors[nextIdx];
+
+    setState(() {
+      layer.backgroundColor = nextBg;
+      if (nextBg == Colors.white) {
+        layer.color = Colors.black;
+        layer.hasShadow = false;
+      } else {
+        layer.color = Colors.white;
+        layer.hasShadow = true;
+      }
+    });
   }
 
   void _duplicateActiveText() {
@@ -203,6 +255,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       if (_textLayers.isEmpty) {
         _activeTextIndex = -1;
         _textController.clear();
+        _isEditingText = false;
         _textFocusNode.unfocus();
       } else {
         _activeTextIndex = _textLayers.length - 1;
@@ -218,27 +271,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         (_availableFonts.indexOf(currentFont) + 1) % _availableFonts.length;
     setState(() {
       _textLayers[_activeTextIndex].font = _availableFonts[nextIndex];
-    });
-  }
-
-  void _cycleQuickBackground() {
-    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
-    final layer = _textLayers[_activeTextIndex];
-    final int currentIdx = _quickBgColors.indexWhere(
-      (c) => c.value == layer.backgroundColor.value,
-    );
-    final int nextIdx = (currentIdx + 1) % _quickBgColors.length;
-    final Color nextBg = _quickBgColors[nextIdx];
-
-    setState(() {
-      layer.backgroundColor = nextBg;
-      if (nextBg == Colors.white) {
-        layer.color = Colors.black;
-        layer.hasShadow = false;
-      } else {
-        layer.color = Colors.white;
-        layer.hasShadow = true;
-      }
     });
   }
 
@@ -281,6 +313,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     FocusScope.of(context).unfocus();
     setState(() {
       _activeTextIndex = -1;
+      _isEditingText = false;
       _isCapturing = true;
       _isUploading = true;
     });
@@ -528,6 +561,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                       left: layer.position.dx,
                       top: layer.position.dy,
                       child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
                         onPanUpdate: (details) {
                           setState(() {
                             _textLayers[index].position = Offset(
@@ -540,12 +574,12 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                         child: Container(
                           constraints: BoxConstraints(
                             maxWidth: maxLayerWidth,
-                            minWidth: 44,
+                            minWidth: 48,
                             minHeight: 34,
                           ),
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
+                            horizontal: 10,
+                            vertical: 5,
                           ),
                           decoration: BoxDecoration(
                             color: layer.backgroundColor,
@@ -560,7 +594,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                                   ]
                                 : null,
                             border: isActive
-                                ? Border.all(color: Colors.cyanAccent, width: 2)
+                                ? Border.all(
+                                    color: Colors.cyanAccent.withValues(alpha: 0.85),
+                                    width: 1.5,
+                                  )
                                 : null,
                           ),
                           child: Text(
@@ -577,7 +614,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
-
         if (!_isCapturing)
           Positioned(
             top: 8,
@@ -605,14 +641,14 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                       onPressed: () => _addNewText(requestFocus: true),
                     ),
                     _buildTopChip(
-                      icon: Icons.copy,
-                      label: 'تكرار',
-                      onPressed: hasActiveLayer ? _duplicateActiveText : null,
-                    ),
-                    _buildTopChip(
                       icon: Icons.format_color_fill,
                       label: 'خلفية سريعة',
                       onPressed: hasActiveLayer ? _cycleQuickBackground : null,
+                    ),
+                    _buildTopChip(
+                      icon: Icons.copy,
+                      label: 'تكرار',
+                      onPressed: hasActiveLayer ? _duplicateActiveText : null,
                     ),
                     _buildTopChip(
                       icon: Icons.font_download,
@@ -658,7 +694,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
-
         if (!_isCapturing)
           Positioned(
             right: 10,
@@ -679,18 +714,47 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                     iconColor: Colors.cyanAccent,
                     onPressed: _openDirectWriting,
                   ),
+                  const SizedBox(height: 4),
+                  ..._visibleTextColors.map((swatchColor) {
+                    final bool isSelectedColor = hasActiveLayer &&
+                        _textLayers[_activeTextIndex].color.value ==
+                            swatchColor.value;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: GestureDetector(
+                        onTap: hasActiveLayer
+                            ? () => _setQuickTextColor(swatchColor)
+                            : null,
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: swatchColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: isSelectedColor
+                                  ? Colors.cyanAccent
+                                  : Colors.white54,
+                              width: isSelectedColor ? 2.5 : 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 4),
                   _buildVerticalTool(
-                    icon: Icons.palette,
-                    label: 'لون الخلفية',
+                    icon: Icons.color_lens,
+                    label: 'ألوان',
                     onPressed: hasActiveLayer
-                        ? () => _showColorPicker(isBackground: true)
+                        ? () => _showColorPicker(isBackground: false)
                         : null,
                   ),
                   _buildVerticalTool(
-                    icon: Icons.color_lens,
-                    label: 'لون النص',
+                    icon: Icons.palette,
+                    label: 'خلفية',
                     onPressed: hasActiveLayer
-                        ? () => _showColorPicker(isBackground: false)
+                        ? () => _showColorPicker(isBackground: true)
                         : null,
                   ),
                   _buildVerticalTool(
@@ -724,7 +788,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
-
         if (_isEditingText && hasActiveLayer && !_isCapturing)
           Positioned(
             bottom: 12,
@@ -829,16 +892,16 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       onTap: onPressed,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 20,
+              size: 19,
               color: enabled ? iconColor : Colors.white30,
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 1),
             Text(
               label,
               maxLines: 1,
