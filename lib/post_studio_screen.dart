@@ -25,18 +25,7 @@ class TextLayer {
   TextAlign textAlign;
   bool hasShadow;
   bool hasGlow;
-  TextLayer({
-    required this.text,
-    this.color = Colors.white,
-    this.backgroundColor = Colors.transparent,
-    this.fontSize = 24.0,
-    this.font = 'Cairo',
-    this.isBold = true,
-    required this.position,
-    this.textAlign = TextAlign.center,
-    this.hasShadow = true,
-    this.hasGlow = false,
-  });
+  TextLayer({required this.text, this.color = Colors.white, this.backgroundColor = Colors.transparent, this.fontSize = 24.0, this.font = 'Cairo', this.isBold = true, required this.position, this.textAlign = TextAlign.center, this.hasShadow = true, this.hasGlow = false});
 }
 
 class _PostStudioScreenState extends State<PostStudioScreen> {
@@ -69,6 +58,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       setState(() {
         _selectedImage = File(image.path);
         if (_textLayers.isEmpty) _addNewText();
+        _isEditingText = true;
       });
     }
   }
@@ -97,18 +87,18 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     try {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("فشل التقاط الصورة");
-
+      
       String base64Image = base64Encode(imageBytes);
       String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
 
       await FirebaseFirestore.instance.collection('announcements').add({
-        'image': base64Image,
+        'image': base64Image, 
         'content': allText.isEmpty ? 'تصميم جديد' : allText,
         'likes': 0,
         'comments': 0,
         'created_at': FieldValue.serverTimestamp(),
       });
-
+      
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم النشر بنجاح!'), backgroundColor: Colors.green));
@@ -226,7 +216,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                             border: isActive ? Border.all(color: Colors.white, width: 1) : null,
                           ),
                           child: Text(
-                            layer.text.isEmpty ? 'اكتب هنا...' : layer.text,
+                            layer.text, // ✅ بدون نص افتراضي
                             textAlign: layer.textAlign,
                             style: GoogleFonts.getFont(
                               layer.font,
