@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:convert'; // ✅ مهم لـ base64Encode
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
@@ -138,11 +137,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("Échec de la capture");
       
-      // ✅ استخدام Cloudinary
+      // ✅ استخدام Cloudinary بالطريقة الصحيحة
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
       final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromBytes(
+        CloudinaryFile.fromBytesData(
           imageBytes,
           identifier: fileName,
           folder: 'posts',
@@ -157,7 +156,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         'content': allText.isEmpty ? 'Nouveau design' : allText,
         'likes': 0,
         'comments': 0,
-        'comments_list': [], // ✅ إضافة قائمة التعليقات
+        'comments_list': [], 
         'created_at': FieldValue.serverTimestamp(),
         'sender': 'Protection Civile',
         'tag': 'عام',
@@ -224,6 +223,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Widget _buildStudioView() {
     return Stack(
       children: [
+        // 1. الصورة كخلفية والنصوص فوقها
         Positioned.fill(
           child: Screenshot(
             controller: _screenshotController,
@@ -264,6 +264,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
+
+        // 2. الأدوات على اليمين
         Positioned(
           right: 10,
           top: 150,
@@ -286,6 +288,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ],
           ),
         ),
+
+        // 3. حقل النص السفلي (شفاف)
         if (_isEditingText && _activeTextIndex >= 0)
           Positioned(
             bottom: 20, left: 20, right: 80, 
@@ -300,9 +304,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                 maxLines: 2,
                 textAlign: TextAlign.center,
                 onChanged: (val) => _updateActiveText(),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'Écrivez votre texte...',
-                  hintStyle: TextStyle(color: Colors.grey),
+                  hintStyle: const TextStyle(color: Colors.grey),
                   border: InputBorder.none,
                 ),
               ),
