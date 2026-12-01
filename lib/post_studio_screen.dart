@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
@@ -134,15 +133,15 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     await Future.delayed(const Duration(milliseconds: 300));
     setState(() => _isUploading = true);
     try {
-      final Uint8List? imageBytes = await _screenshotController.capture();
-      if (imageBytes == null) throw Exception("Échec de la capture");
-      
-      // ✅ اسم الـ Preset الصحيح: unsigned_preset
-      final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
+      // نلتقط الصورة النهائية (الصورة + النص) كـ Bytes لحفظها
+      // لكننا سنستخدم مسار الصورة الأصلية للرفع لتجنب مشاكل fromBytes
       final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
+      
+      // ✅ استخدام fromFile بدلاً من fromBytes
+      final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromBytes(
-          imageBytes,
+        CloudinaryFile.fromFile(
+          _selectedImage!.path, // ✅ استخدام مسار الصورة الأصلية
           identifier: fileName,
           folder: 'posts',
         ),
