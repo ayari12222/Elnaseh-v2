@@ -25,13 +25,24 @@ class TextLayer {
   TextAlign textAlign;
   bool hasShadow;
   bool hasGlow;
-  TextLayer({required this.text, this.color = Colors.white, this.backgroundColor = Colors.transparent, this.fontSize = 24.0, this.font = 'Cairo', this.isBold = true, required this.position, this.textAlign = TextAlign.center, this.hasShadow = true, this.hasGlow = false});
+  TextLayer({
+    required this.text,
+    this.color = Colors.white,
+    this.backgroundColor = Colors.transparent,
+    this.fontSize = 24.0,
+    this.font = 'Cairo',
+    this.isBold = true,
+    required this.position,
+    this.textAlign = TextAlign.center,
+    this.hasShadow = true,
+    this.hasGlow = false,
+  });
 }
 
 class _PostStudioScreenState extends State<PostStudioScreen> {
   File? _selectedImage;
   final ScreenshotController _screenshotController = ScreenshotController();
-  List<TextLayer> _textLayers = [];
+  final List<TextLayer> _textLayers = [];
   int _activeTextIndex = -1;
   final TextEditingController _textController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode();
@@ -41,7 +52,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   @override
   void initState() {
     super.initState();
-    _textFocusNode.addListener(() => setState(() => _isEditingText = _textFocusNode.hasFocus));
+    _textFocusNode.addListener(
+      () => setState(() => _isEditingText = _textFocusNode.hasFocus),
+    );
   }
 
   @override
@@ -53,7 +66,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
 
   Future<void> _pickImage() async {
     final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
+    final XFile? image = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1080,
+      imageQuality: 80,
+    );
     if (image != null) {
       setState(() {
         _selectedImage = File(image.path);
@@ -85,26 +102,49 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     await Future.delayed(const Duration(milliseconds: 300));
     setState(() => _isUploading = true);
     try {
-      final Uint8List? imageBytes = await _screenshotController.capture();
+      final Uint8List? imageBytes = await _screenshotController.capture(
+        pixelRatio: 0.6,
+      );
       if (imageBytes == null) throw Exception("فشل التقاط الصورة");
-      
-      String base64Image = base64Encode(imageBytes);
-      String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
+
+      final String base64Image = base64Encode(imageBytes);
+
+      // حماية إضافية من تجاوز حد 1 MB في مستند Firestore
+      if (base64Image.length > 900000) {
+        throw Exception("حجم الصورة كبير جدًا للنشر المباشر في قاعدة البيانات");
+      }
+
+      final String allText = _textLayers
+          .map((t) => t.text.trim())
+          .where((t) => t.isNotEmpty)
+          .join(' ');
 
       await FirebaseFirestore.instance.collection('announcements').add({
-        'image': base64Image, 
+        'image': base64Image,
         'content': allText.isEmpty ? 'تصميم جديد' : allText,
         'likes': 0,
         'comments': 0,
         'created_at': FieldValue.serverTimestamp(),
       });
-      
+
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم النشر بنجاح!'), backgroundColor: Colors.green));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('✅ تم النشر بنجاح!'),
+            backgroundColor: Colors.green,
+          ),
+        );
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل النشر: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('فشل النشر: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isUploading = false);
     }
@@ -117,7 +157,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
-        title: Text(isBackground ? 'لون الخلفية' : 'لون النص', style: const TextStyle(color: Colors.white)),
+        title: Text(
+          isBackground ? 'لون الخلفية' : 'لون النص',
+          style: const TextStyle(color: Colors.white),
+        ),
         content: SingleChildScrollView(
           child: ColorPicker(
             pickerColor: isBackground ? layer.backgroundColor : layer.color,
@@ -132,7 +175,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent)),
+          ),
         ],
       ),
     );
@@ -148,7 +194,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
           IconButton(
-            icon: _isUploading ? const CircularProgressIndicator(color: Colors.cyanAccent) : const Icon(Icons.send, color: Colors.cyanAccent),
+            icon: _isUploading
+                ? const CircularProgressIndicator(color: Colors.cyanAccent)
+                : const Icon(Icons.send, color: Colors.cyanAccent),
             onPressed: _isUploading ? null : _publishPost,
           ),
         ],
@@ -164,13 +212,22 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         children: [
           const Icon(Icons.add_photo_alternate, size: 100, color: Colors.cyanAccent),
           const SizedBox(height: 20),
-          const Text('اختر صورة للبدء', style: TextStyle(color: Colors.white, fontSize: 18)),
+          const Text(
+            'اختر صورة للبدء',
+            style: TextStyle(color: Colors.white, fontSize: 18),
+          ),
           const SizedBox(height: 20),
           ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.cyanAccent,
+              padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15),
+            ),
             onPressed: _pickImage,
             icon: const Icon(Icons.photo_library, color: Colors.black),
-            label: const Text('اختيار من المعرض', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+            label: const Text(
+              'اختيار من المعرض',
+              style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -198,7 +255,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                       child: GestureDetector(
                         onPanUpdate: (details) {
                           setState(() {
-                            _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
+                            _textLayers[index].position = Offset(
+                              _textLayers[index].position.dx + details.delta.dx,
+                              _textLayers[index].position.dy + details.delta.dy,
+                            );
                           });
                         },
                         onTap: () {
@@ -213,17 +273,23 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                           decoration: BoxDecoration(
                             color: layer.backgroundColor,
                             borderRadius: BorderRadius.circular(4),
-                            border: isActive ? Border.all(color: Colors.white, width: 1) : null,
+                            border: isActive
+                                ? Border.all(color: Colors.white, width: 1)
+                                : null,
                           ),
                           child: Text(
-                            layer.text, // ✅ بدون نص افتراضي
+                            layer.text,
                             textAlign: layer.textAlign,
                             style: GoogleFonts.getFont(
                               layer.font,
                               color: layer.color,
                               fontSize: layer.fontSize,
                               fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal,
-                              shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : []),
+                              shadows: layer.hasGlow
+                                  ? [Shadow(color: layer.color, blurRadius: 20)]
+                                  : (layer.hasShadow
+                                      ? [const Shadow(color: Colors.black, blurRadius: 10)]
+                                      : []),
                             ),
                           ),
                         ),
@@ -249,18 +315,31 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               const SizedBox(height: 10),
               _buildToolButton(icon: Icons.format_color_fill, color: Colors.white, onPressed: () => _showColorPicker(isBackground: true)),
               const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
+              _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () {
+                if (_activeTextIndex >= 0) {
+                  setState(() => _textLayers[_activeTextIndex].fontSize += 2);
+                }
+              }),
               const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
+              _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () {
+                if (_activeTextIndex >= 0) {
+                  setState(() => _textLayers[_activeTextIndex].fontSize -= 2);
+                }
+              }),
             ],
           ),
         ),
         if (_isEditingText && _activeTextIndex >= 0)
           Positioned(
-            bottom: 20, left: 20, right: 80,
+            bottom: 20,
+            left: 20,
+            right: 80,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(8)),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E1E),
+                borderRadius: BorderRadius.circular(8),
+              ),
               child: TextField(
                 controller: _textController,
                 focusNode: _textFocusNode,
