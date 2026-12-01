@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
@@ -133,15 +134,15 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     await Future.delayed(const Duration(milliseconds: 300));
     setState(() => _isUploading = true);
     try {
-      // نلتقط الصورة النهائية (الصورة + النص) كـ Bytes لحفظها
-      // لكننا سنستخدم مسار الصورة الأصلية للرفع لتجنب مشاكل fromBytes
+      final Uint8List? imageBytes = await _screenshotController.capture();
+      if (imageBytes == null) throw Exception("فشل التقاط الصورة");
+
       final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
       
-      // ✅ استخدام fromFile بدلاً من fromBytes
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromFile(
-          _selectedImage!.path, // ✅ استخدام مسار الصورة الأصلية
+        CloudinaryFile.fromBytes(
+          imageBytes,
           identifier: fileName,
           folder: 'posts',
         ),
@@ -155,7 +156,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         'content': allText.isEmpty ? 'Nouveau design' : allText,
         'likes': 0,
         'comments': 0,
-        'created_at': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
         'sender': 'Protection Civile',
         'tag': 'عام',
       });
@@ -261,6 +262,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
+        // شريط الأدوات العمودي على اليمين
         Positioned(
           right: 10,
           top: 150,
