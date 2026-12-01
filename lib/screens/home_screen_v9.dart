@@ -1,3 +1,4 @@
+import 'dart:convert'; // ✅ ضروري لعمل base64Decode
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -8,9 +9,8 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-// ✅ المسارات الصحيحة
 import 'radar_screen.dart';       
-import '../post_studio_screen.dart'; // ✅ استوديو النشر (Cloudinary)
+import '../post_studio_screen.dart'; 
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -89,7 +89,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
             onPressed: () {
-              // ✅ فتح استوديو النشر (PostStudioScreen)
               Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
             },
           ),
@@ -161,14 +160,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  // ✅ هنا التعديل الوحيد: قراءة حقل 'image' بدلاً من 'image_url'
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
-          Image.network(post['image_url'], fit: BoxFit.cover)
+        if (post['image'] != null && post['image'].toString().isNotEmpty)
+          Image.memory(
+            base64Decode(post['image']),
+            fit: BoxFit.cover,
+          )
         else
           Container(color: Colors.black),
+        
         Positioned(
           bottom: 20, right: 16,
           child: Column(
