@@ -1,14 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:screenshot/screenshot.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:cloudinary_public/cloudinary_public.dart';
 
 class PostStudioScreen extends StatefulWidget {
   const PostStudioScreen({super.key});
@@ -44,11 +42,10 @@ class TextLayer {
 class _PostStudioScreenState extends State<PostStudioScreen> {
   File? _selectedImage;
   final ScreenshotController _screenshotController = ScreenshotController();
-  final List<TextLayer> _textLayers = [];
+  List<TextLayer> _textLayers = [];
   int _activeTextIndex = -1;
   final TextEditingController _textController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode();
-  final List<String> _fonts = ['Cairo', 'Tajawal', 'Almarai', 'Changa', 'Amiri'];
   bool _isUploading = false;
   bool _isEditingText = false;
 
@@ -56,7 +53,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   void initState() {
     super.initState();
     _textFocusNode.addListener(() => setState(() => _isEditingText = _textFocusNode.hasFocus));
-    _checkDraft();
   }
 
   @override
@@ -64,45 +60,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     _textController.dispose();
     _textFocusNode.dispose();
     super.dispose();
-  }
-
-  Future<void> _autoSaveDraft() async {
-    if (_selectedImage == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('studio_draft_image', _selectedImage!.path);
-    await prefs.setString('studio_draft_text', _textController.text);
-  }
-
-  Future<void> _checkDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    final String? path = prefs.getString('studio_draft_image');
-    final String? text = prefs.getString('studio_draft_text');
-    if (path != null && File(path).existsSync()) {
-      setState(() {
-        _selectedImage = File(path);
-        _textController.text = text ?? '';
-        if (_textController.text.isNotEmpty) {
-          _textLayers.add(TextLayer(text: _textController.text, position: const Offset(100, 250)));
-          _activeTextIndex = 0;
-        }
-      });
-    }
-  }
-
-  Future<void> _saveDraft() async {
-    if (_selectedImage == null) return;
-    await _autoSaveDraft();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✅ Brouillon enregistré'), backgroundColor: Colors.green),
-      );
-    }
-  }
-
-  Future<void> _clearDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('studio_draft_image');
-    await prefs.remove('studio_draft_text');
   }
 
   Future<void> _pickImage() async {
@@ -113,7 +70,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         _selectedImage = File(image.path);
         if (_textLayers.isEmpty) _addNewText();
       });
-      await _autoSaveDraft();
     }
   }
 
@@ -124,13 +80,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _textController.text = '';
       _textFocusNode.requestFocus();
     });
-    _autoSaveDraft();
   }
 
   void _updateActiveText() {
     if (_activeTextIndex >= 0 && _activeTextIndex < _textLayers.length) {
       setState(() => _textLayers[_activeTextIndex].text = _textController.text);
-      _autoSaveDraft();
     }
   }
 
@@ -140,135 +94,209 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     setState(() => _activeTextIndex = -1);
     await Future.delayed(const Duration(milliseconds: 300));
     setState(() => _isUploading = true);
-
     try {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("فشل التقاط الصورة");
 
-      final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
+      String base64Image = base64Encode(imageBytes);
+      String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
 
-      // تحويل Uint8List إلى ByteData لتتوافق مع مكتبة cloudinary_public
-      final ByteData byteData = ByteData.sublistView(imageBytes);
-
-      final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
-      final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromByteData(
-          byteData,
-          identifier: fileName,
-          folder: 'posts',
-        ),
-      );
-
-      final String downloadUrl = response.secureUrl;
-      final String allText = _textLayers.map((layer) => layer.text).where((t) => t.trim().isNotEmpty).join('\n');
-
-      // حفظ المنشور في قاعدة بيانات Firestore
-      await FirebaseFirestore.instance.collection('posts').add({
-        'imageUrl': downloadUrl,
-        'text': allText,
-        'createdAt': FieldValue.serverTimestamp(),
+      await FirebaseFirestore.instance.collection('announcements').add({
+        'image': base64Image,
+        'content': allText.isEmpty ? 'تصميم جديد' : allText,
+        'likes': 0,
+        'comments': 0,
+        'created_at': FieldValue.serverTimestamp(),
       });
 
-      await _clearDraft();
-
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ تم نشر المنشور بنجاح!'), backgroundColor: Colors.green),
-        );
         Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تم النشر بنجاح!'), backgroundColor: Colors.green));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('❌ حدث خطأ أثناء النشر: $e'), backgroundColor: Colors.red),
-        );
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل النشر: $e'), backgroundColor: Colors.red));
     } finally {
-      if (mounted) {
-        setState(() => _isUploading = false);
-      }
+      if (mounted) setState(() => _isUploading = false);
     }
+  }
+
+  void _showColorPicker({required bool isBackground}) {
+    if (_activeTextIndex < 0) return;
+    final layer = _textLayers[_activeTextIndex];
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: Text(isBackground ? 'لون الخلفية' : 'لون النص', style: const TextStyle(color: Colors.white)),
+        content: SingleChildScrollView(
+          child: ColorPicker(
+            pickerColor: isBackground ? layer.backgroundColor : layer.color,
+            onColorChanged: (color) => setState(() {
+              if (isBackground) {
+                _textLayers[_activeTextIndex].backgroundColor = color;
+              } else {
+                _textLayers[_activeTextIndex].color = color;
+              }
+            }),
+            pickerAreaHeightPercent: 0.7,
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent))),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF0A0E17),
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text('استوديو النشر', style: TextStyle(color: Colors.white)),
+        title: const Text('استوديو النشر', style: TextStyle(color: Colors.cyanAccent)),
+        backgroundColor: Colors.transparent,
+        iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
-          if (_selectedImage != null) ...[
-            IconButton(
-              icon: const Icon(Icons.save_outlined),
-              tooltip: 'حفظ كمسودة',
-              onPressed: _isUploading ? null : _saveDraft,
-            ),
-            IconButton(
-              icon: const Icon(Icons.text_fields),
-              tooltip: 'إضافة نص',
-              onPressed: _isUploading ? null : _addNewText,
-            ),
-            TextButton(
-              onPressed: _isUploading ? null : _publishPost,
-              child: _isUploading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                    )
-                  : const Text('نشر', style: TextStyle(color: Colors.blueAccent, fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-          ],
+          IconButton(
+            icon: _isUploading ? const CircularProgressIndicator(color: Colors.cyanAccent) : const Icon(Icons.send, color: Colors.cyanAccent),
+            onPressed: _isUploading ? null : _publishPost,
+          ),
         ],
       ),
-      body: Column(
+      body: _selectedImage == null ? _buildImagePickerView() : _buildStudioView(),
+    );
+  }
+
+  Widget _buildImagePickerView() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Expanded(
-            child: Center(
-              child: _selectedImage == null
-                  ? ElevatedButton.icon(
-                      onPressed: _pickImage,
-                      icon: const Icon(Icons.add_photo_alternate),
-                      label: const Text('اختر صورة من المعرض'),
-                    )
-                  : Screenshot(
-                      controller: _screenshotController,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Image.file(_selectedImage!, fit: BoxFit.contain),
-                          ...List.generate(_textLayers.length, (index) {
-                            final layer = _textLayers[index];
-                            final bool isSelected = index == _activeTextIndex;
-                            return Positioned(
-                              left: layer.position.dx,
-                              top: layer.position.dy,
-                              child: GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    _activeTextIndex = index;
-                                    _textController.text = layer.text;
-                                    _textFocusNode.requestFocus();
-                                  });
-                                },
-                                onPanUpdate: (details) {
-                                  setState(() {
-                                    layer.position += details.delta;
-                                  });
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: layer.backgroundColor,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: isSelected ? Border.all(color: Colors.blueAccent, width: 1.5) : null,
-                                  ),
-                                  child: Text(
-                                    layer.text.isEmpty ? 'اكتب هنا...' : layer.text,
-                                    textAlign: layer.textAlign,
-                                    style: GoogleFonts.getFont(
-                                      layer.font,
-                                      color: layer.color,
-                                      fontSize: layer.fontSize,
+          const Icon(Icons.add_photo_alternate, size: 100, color: Colors.cyanAccent),
+          const SizedBox(height: 20),
+          const Text('اختر صورة للبدء', style: TextStyle(color: Colors.white, fontSize: 18)),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)),
+            onPressed: _pickImage,
+            icon: const Icon(Icons.photo_library, color: Colors.black),
+            label: const Text('اختيار من المعرض', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStudioView() {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Screenshot(
+            controller: _screenshotController,
+            child: Container(
+              color: Colors.black,
+              child: Stack(
+                children: [
+                  Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
+                  ..._textLayers.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final layer = entry.value;
+                    final isActive = index == _activeTextIndex;
+                    return Positioned(
+                      left: layer.position.dx,
+                      top: layer.position.dy,
+                      child: GestureDetector(
+                        onPanUpdate: (details) {
+                          setState(() {
+                            _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
+                          });
+                        },
+                        onTap: () {
+                          setState(() {
+                            _activeTextIndex = index;
+                            _textController.text = layer.text;
+                            _textFocusNode.requestFocus();
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: layer.backgroundColor,
+                            borderRadius: BorderRadius.circular(4),
+                            border: isActive ? Border.all(color: Colors.white, width: 1) : null,
+                          ),
+                          child: Text(
+                            layer.text.isEmpty ? 'اكتب هنا...' : layer.text,
+                            textAlign: layer.textAlign,
+                            style: GoogleFonts.getFont(
+                              layer.font,
+                              color: layer.color,
+                              fontSize: layer.fontSize,
+                              fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal,
+                              shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : []),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 10,
+          top: 150,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildToolButton(icon: Icons.text_fields, color: Colors.white, onPressed: _addNewText),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.image, color: Colors.white, onPressed: _pickImage),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.color_lens, color: Colors.white, onPressed: () => _showColorPicker(isBackground: false)),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.format_color_fill, color: Colors.white, onPressed: () => _showColorPicker(isBackground: true)),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
+              const SizedBox(height: 10),
+              _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
+            ],
+          ),
+        ),
+        if (_isEditingText && _activeTextIndex >= 0)
+          Positioned(
+            bottom: 20, left: 20, right: 80,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(8)),
+              child: TextField(
+                controller: _textController,
+                focusNode: _textFocusNode,
+                autofocus: true,
+                style: const TextStyle(color: Colors.white),
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                onChanged: (val) => _updateActiveText(),
+                decoration: const InputDecoration(
+                  hintText: 'اكتب النص هنا...',
+                  hintStyle: TextStyle(color: Colors.grey),
+                  border: InputBorder.none,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildToolButton({required IconData icon, required Color color, required VoidCallback onPressed}) {
+    return FloatingActionButton(
+      mini: true,
+      backgroundColor: Colors.black54,
+      onPressed: onPressed,
+      child: Icon(icon, color: color, size: 24),
+    );
+  }
+}
