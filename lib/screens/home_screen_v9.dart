@@ -6,10 +6,8 @@ import 'package:torch_light/torch_light.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-// ✅ المسارات الصحيحة
 import 'radar_screen.dart';       
 import '../post_studio_screen.dart'; 
 
@@ -28,7 +26,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   List<String> _dynamicCategories = ['الكل'];
   
-  // ✅ متغيرات الرمز السري
   bool _isAdmin = false;
   final String _adminCode = "ELNASEH2026";
 
@@ -47,7 +44,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } catch (e) { print("Error: $e"); }
   }
 
-  // ✅ دالة إظهار نافذة الرمز السري
   void _showAdminLoginDialog() {
     final controller = TextEditingController();
     showDialog(
@@ -96,6 +92,83 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  void _showComments(Map<String, dynamic> post) {
+    final TextEditingController _commentController = TextEditingController();
+    List<dynamic> comments = post['comments_list'] ?? [];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: Container(
+                height: MediaQuery.of(context).size.height * 0.6,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    const Divider(color: Colors.grey),
+                    Expanded(
+                      child: comments.isEmpty
+                          ? const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.grey)))
+                          : ListView.builder(
+                              itemCount: comments.length,
+                              itemBuilder: (context, index) {
+                                return ListTile(
+                                  leading: const Icon(Icons.person, color: Colors.cyanAccent),
+                                  title: Text(comments[index], style: const TextStyle(color: Colors.white)),
+                                );
+                              },
+                            ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _commentController,
+                            style: const TextStyle(color: Colors.white),
+                            decoration: const InputDecoration(
+                              hintText: 'أضف تعليقاً...',
+                              hintStyle: TextStyle(color: Colors.grey),
+                              border: OutlineInputBorder(),
+                              filled: true,
+                              fillColor: Color(0xFF121212),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.send, color: Colors.cyanAccent),
+                          onPressed: () async {
+                            if (_commentController.text.trim().isNotEmpty) {
+                              await FirebaseFirestore.instance.collection('announcements').doc(post['id']).update({
+                                'comments_list': FieldValue.arrayUnion([_commentController.text.trim()]),
+                                'comments': FieldValue.increment(1),
+                              });
+                              setState(() {
+                                comments.add(_commentController.text.trim());
+                                _commentController.clear();
+                              });
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -107,7 +180,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           onSelected: (value) => setState(() => _selectedCategory = value),
           itemBuilder: (context) => _dynamicCategories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
         ),
-        // ✅ الضغط المطول على الشعار لفتح نافذة الرمز السري
         title: GestureDetector(
           onLongPress: _showAdminLoginDialog,
           child: Row(
@@ -122,7 +194,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           ),
         ),
         actions: [
-          // ✅ يظهر زر (+) فقط إذا تم إدخال الرمز السري بنجاح
           if (_isAdmin) 
             IconButton(
               icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
@@ -202,10 +273,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // ✅ قراءة حقل 'image' لعرض الصورة المدمجة
-        if (post['image'] != null && post['image'].toString().isNotEmpty)
-          Image.memory(
-            base64Decode(post['image']),
+        if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
+          Image.network(
+            post['image_url'],
             fit: BoxFit.cover,
           )
         else
@@ -223,7 +293,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
               ),
               const SizedBox(height: 16),
-              _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
+              GestureDetector(
+                onTap: () => _showComments(post),
+                child: _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
+              ),
               const SizedBox(height: 16),
               GestureDetector(onTap: () => Share.share(post['content'] ?? ''), child: _buildActionButton(Icons.share, 'مشاركة', Colors.white)),
             ],
