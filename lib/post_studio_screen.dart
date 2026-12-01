@@ -100,9 +100,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       if (mounted) {
         setState(() {
           _isEditingText = _textFocusNode.hasFocus;
-          if (_isEditingText) {
-            _ensureActiveLayerVisibleAboveEditor();
-          }
         });
       }
     });
@@ -115,16 +112,23 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     super.dispose();
   }
 
-  void _ensureActiveLayerVisibleAboveEditor() {
-    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
-    final double screenHeight = MediaQuery.of(context).size.height;
-    final double safeMaxTop = (screenHeight * 0.42).clamp(130.0, 320.0);
-    if (_textLayers[_activeTextIndex].position.dy > safeMaxTop) {
-      _textLayers[_activeTextIndex].position = Offset(
-        _textLayers[_activeTextIndex].position.dx,
-        safeMaxTop,
-      );
+  Offset _defaultCenterPosition() {
+    final Size size = MediaQuery.of(context).size;
+    final double centerX = ((size.width * 0.5) - 70).clamp(16.0, 220.0);
+    final double centerY = ((size.height * 0.42) + (_textLayers.length * 42.0))
+        .clamp(110.0, 420.0);
+    return Offset(centerX, centerY);
+  }
+
+  void _openDirectWriting() {
+    if (_textLayers.isEmpty) {
+      _addNewText(requestFocus: true);
+      return;
     }
+    if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) {
+      _activeTextIndex = _textLayers.length - 1;
+    }
+    _selectLayerByIndex(_activeTextIndex);
   }
 
   Future<void> _pickImage() async {
@@ -145,16 +149,15 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   }
 
   void _addNewText({bool requestFocus = true}) {
+    final Offset centerPos = _defaultCenterPosition();
     setState(() {
-      final int idx = _textLayers.length;
-      final double topPos = (95.0 + (idx * 75.0)).clamp(70.0, 310.0);
       _textLayers.add(
         TextLayer(
           text: '',
           color: Colors.black,
           backgroundColor: Colors.white,
           fontSize: 22.0,
-          position: Offset(24, topPos),
+          position: centerPos,
         ),
       );
       _activeTextIndex = _textLayers.length - 1;
@@ -175,7 +178,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       _textController.selection = TextSelection.collapsed(
         offset: _textController.text.length,
       );
-      _ensureActiveLayerVisibleAboveEditor();
     });
     _textFocusNode.requestFocus();
   }
@@ -184,9 +186,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
     final current = _textLayers[_activeTextIndex];
     setState(() {
-      final double nextTop = (current.position.dy + 65.0).clamp(70.0, 320.0);
-      final double nextLeft = (current.position.dx + 10.0).clamp(16.0, 110.0);
-      _textLayers.add(current.copyWith(position: Offset(nextLeft, nextTop)));
+      _textLayers.add(
+        current.copyWith(
+          position: Offset(current.position.dx + 12, current.position.dy + 48),
+        ),
+      );
       _activeTextIndex = _textLayers.length - 1;
       _textController.text = _textLayers[_activeTextIndex].text;
     });
@@ -251,13 +255,12 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       setState(() {
         currentLayer.text = beforeEnter;
 
-        final double newTop =
-            (currentLayer.position.dy + currentLayer.fontSize + 24.0)
-                .clamp(70.0, 320.0);
-
         final TextLayer nextLayer = currentLayer.copyWith(
           text: afterEnter,
-          position: Offset(currentLayer.position.dx, newTop),
+          position: Offset(
+            currentLayer.position.dx,
+            currentLayer.position.dy + currentLayer.fontSize + 24.0,
+          ),
         );
 
         _textLayers.insert(_activeTextIndex + 1, nextLayer);
@@ -497,10 +500,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   }
 
   Widget _buildStudioView(bool hasActiveLayer, String activeFontName) {
-    final Size screenSize = MediaQuery.of(context).size;
-    final double maxLayerWidth = (screenSize.width - 96).clamp(150.0, 320.0);
-    final double maxLeft = (screenSize.width - 140).clamp(80.0, 250.0);
-    final double maxTop = (screenSize.height - 235).clamp(160.0, 500.0);
+    final double maxLayerWidth =
+        (MediaQuery.of(context).size.width - 110).clamp(140.0, 300.0);
 
     return Stack(
       children: [
@@ -523,31 +524,25 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                     final layer = entry.value;
                     final isActive = index == _activeTextIndex && !_isCapturing;
 
-                    final double safeLeft =
-                        layer.position.dx.clamp(12.0, maxLeft);
-                    final double safeTop =
-                        layer.position.dy.clamp(68.0, maxTop);
-
                     return Positioned(
-                      left: safeLeft,
-                      top: safeTop,
+                      left: layer.position.dx,
+                      top: layer.position.dy,
                       child: GestureDetector(
                         onPanUpdate: (details) {
                           setState(() {
-                            final double nextX =
-                                (_textLayers[index].position.dx +
-                                        details.delta.dx)
-                                    .clamp(12.0, maxLeft);
-                            final double nextY =
-                                (_textLayers[index].position.dy +
-                                        details.delta.dy)
-                                    .clamp(68.0, maxTop);
-                            _textLayers[index].position = Offset(nextX, nextY);
+                            _textLayers[index].position = Offset(
+                              _textLayers[index].position.dx + details.delta.dx,
+                              _textLayers[index].position.dy + details.delta.dy,
+                            );
                           });
                         },
                         onTap: () => _selectLayerByIndex(index),
                         child: Container(
-                          constraints: BoxConstraints(maxWidth: maxLayerWidth),
+                          constraints: BoxConstraints(
+                            maxWidth: maxLayerWidth,
+                            minWidth: 44,
+                            minHeight: 34,
+                          ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
                             vertical: 6,
@@ -569,15 +564,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                                 : null,
                           ),
                           child: Text(
-                            layer.text.isEmpty && isActive
-                                ? 'اكتب نصًا هنا...'
-                                : layer.text,
+                            layer.text,
                             textAlign: layer.textAlign,
-                            style: _buildLayerStyle(layer).copyWith(
-                              color: layer.text.isEmpty && isActive
-                                  ? Colors.black54
-                                  : layer.color,
-                            ),
+                            style: _buildLayerStyle(layer),
                           ),
                         ),
                       ),
@@ -588,6 +577,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
+
         if (!_isCapturing)
           Positioned(
             top: 8,
@@ -604,6 +594,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    _buildTopChip(
+                      icon: Icons.edit,
+                      label: 'كتابة',
+                      onPressed: _openDirectWriting,
+                    ),
                     _buildTopChip(
                       icon: Icons.add_box_outlined,
                       label: 'نص جديد',
@@ -663,6 +658,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
+
         if (!_isCapturing)
           Positioned(
             right: 10,
@@ -677,6 +673,12 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _buildVerticalTool(
+                    icon: Icons.edit,
+                    label: 'كتابة',
+                    iconColor: Colors.cyanAccent,
+                    onPressed: _openDirectWriting,
+                  ),
                   _buildVerticalTool(
                     icon: Icons.palette,
                     label: 'لون الخلفية',
@@ -722,6 +724,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
+
         if (_isEditingText && hasActiveLayer && !_isCapturing)
           Positioned(
             bottom: 12,
@@ -749,8 +752,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                       textAlign: TextAlign.right,
                       onChanged: _handleTextChanged,
                       decoration: const InputDecoration(
-                        hintText: 'اكتب النص هنا... (Enter لنص جديد)',
-                        hintStyle: TextStyle(color: Colors.grey),
                         border: InputBorder.none,
                       ),
                     ),
