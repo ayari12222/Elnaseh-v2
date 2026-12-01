@@ -44,7 +44,7 @@ class TextLayer {
 class _PostStudioScreenState extends State<PostStudioScreen> {
   File? _selectedImage;
   final ScreenshotController _screenshotController = ScreenshotController();
-  List<TextLayer> _textLayers = [];
+  final List<TextLayer> _textLayers = [];
   int _activeTextIndex = -1;
   final TextEditingController _textController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode();
@@ -92,7 +92,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   Future<void> _saveDraft() async {
     if (_selectedImage == null) return;
     await _autoSaveDraft();
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Brouillon enregistré'), backgroundColor: Colors.green));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('✅ Brouillon enregistré'), backgroundColor: Colors.green),
+      );
+    }
   }
 
   Future<void> _clearDraft() async {
@@ -105,7 +109,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final ImagePicker picker = ImagePicker();
     final XFile? image = await picker.pickImage(source: ImageSource.gallery);
     if (image != null) {
-      setState(() { _selectedImage = File(image.path); if (_textLayers.isEmpty) _addNewText(); });
+      setState(() {
+        _selectedImage = File(image.path);
+        if (_textLayers.isEmpty) _addNewText();
+      });
       await _autoSaveDraft();
     }
   }
@@ -133,190 +140,135 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     setState(() => _activeTextIndex = -1);
     await Future.delayed(const Duration(milliseconds: 300));
     setState(() => _isUploading = true);
+
     try {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("فشل التقاط الصورة");
 
       final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
-      
+
+      // تحويل Uint8List إلى ByteData لتتوافق مع مكتبة cloudinary_public
+      final ByteData byteData = ByteData.sublistView(imageBytes);
+
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       final CloudinaryResponse response = await cloudinary.uploadFile(
-        CloudinaryFile.fromBytes(
-          imageBytes,
+        CloudinaryFile.fromByteData(
+          byteData,
           identifier: fileName,
           folder: 'posts',
         ),
       );
 
       final String downloadUrl = response.secureUrl;
-      String allText = _textLayers.map((t) => t.text).where((t) => t.isNotEmpty).join(' ');
+      final String allText = _textLayers.map((layer) => layer.text).where((t) => t.trim().isNotEmpty).join('\n');
 
-      await FirebaseFirestore.instance.collection('announcements').add({
-        'image_url': downloadUrl,
-        'content': allText.isEmpty ? 'Nouveau design' : allText,
-        'likes': 0,
-        'comments': 0,
+      // حفظ المنشور في قاعدة بيانات Firestore
+      await FirebaseFirestore.instance.collection('posts').add({
+        'imageUrl': downloadUrl,
+        'text': allText,
         'createdAt': FieldValue.serverTimestamp(),
-        'sender': 'Protection Civile',
-        'tag': 'عام',
       });
-      
+
       await _clearDraft();
+
       if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('✅ تم نشر المنشور بنجاح!'), backgroundColor: Colors.green),
+        );
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ Publié avec succès!'), backgroundColor: Colors.green));
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Échec de publication: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('❌ حدث خطأ أثناء النشر: $e'), backgroundColor: Colors.red),
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isUploading = false);
+      if (mounted) {
+        setState(() => _isUploading = false);
+      }
     }
-  }
-
-  void _showColorPicker({required bool isBackground}) {
-    if (_activeTextIndex < 0) return;
-    final layer = _textLayers[_activeTextIndex];
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: Text(isBackground ? 'Couleur de fond' : 'Couleur du texte', style: const TextStyle(color: Colors.white)),
-        content: SingleChildScrollView(child: ColorPicker(pickerColor: isBackground ? layer.backgroundColor : layer.color, onColorChanged: (color) => setState(() { if (isBackground) _textLayers[_activeTextIndex].backgroundColor = color; else _textLayers[_activeTextIndex].color = color; }), pickerAreaHeightPercent: 0.7)),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer', style: TextStyle(color: Colors.cyanAccent)))],
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0A0E17),
+      backgroundColor: Colors.black,
       appBar: AppBar(
-        title: const Text('Studio de Publication', style: TextStyle(color: Colors.cyanAccent)),
-        backgroundColor: Colors.transparent,
-        iconTheme: const IconThemeData(color: Colors.cyanAccent),
+        backgroundColor: Colors.black,
+        iconTheme: const IconThemeData(color: Colors.white),
+        title: const Text('استوديو النشر', style: TextStyle(color: Colors.white)),
         actions: [
-          IconButton(icon: const Icon(Icons.save, color: Colors.amberAccent), onPressed: _selectedImage != null ? _saveDraft : null),
-          IconButton(icon: _isUploading ? const CircularProgressIndicator(color: Colors.cyanAccent) : const Icon(Icons.send, color: Colors.cyanAccent), onPressed: _isUploading ? null : _publishPost),
+          if (_selectedImage != null) ...[
+            IconButton(
+              icon: const Icon(Icons.save_outlined),
+              tooltip: 'حفظ كمسودة',
+              onPressed: _isUploading ? null : _saveDraft,
+            ),
+            IconButton(
+              icon: const Icon(Icons.text_fields),
+              tooltip: 'إضافة نص',
+              onPressed: _isUploading ? null : _addNewText,
+            ),
+            TextButton(
+              onPressed: _isUploading ? null : _publishPost,
+              child: _isUploading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Text('نشر', style: TextStyle(color: Colors.blueAccent, fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+          ],
         ],
       ),
-      body: _selectedImage == null ? _buildImagePickerView() : _buildStudioView(),
-    );
-  }
-
-  Widget _buildImagePickerView() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+      body: Column(
         children: [
-          const Icon(Icons.add_photo_alternate, size: 100, color: Colors.cyanAccent),
-          const SizedBox(height: 20),
-          const Text('Choisissez une image', style: TextStyle(color: Colors.white, fontSize: 18)),
-          const SizedBox(height: 20),
-          ElevatedButton.icon(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15)), onPressed: _pickImage, icon: const Icon(Icons.photo_library, color: Colors.black), label: const Text('Choisir depuis la galerie', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStudioView() {
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: Screenshot(
-            controller: _screenshotController,
-            child: Container(
-              color: Colors.black,
-              child: Stack(
-                children: [
-                  Positioned.fill(child: Image.file(_selectedImage!, fit: BoxFit.cover)),
-                  ..._textLayers.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final layer = entry.value;
-                    final isActive = index == _activeTextIndex;
-                    return Positioned(
-                      left: layer.position.dx,
-                      top: layer.position.dy,
-                      child: GestureDetector(
-                        onPanUpdate: (details) {
-                          setState(() {
-                            _textLayers[index].position = Offset(_textLayers[index].position.dx + details.delta.dx, _textLayers[index].position.dy + details.delta.dy);
-                          });
-                          _autoSaveDraft();
-                        },
-                        onTap: () { setState(() { _activeTextIndex = index; _textController.text = layer.text; _textFocusNode.requestFocus(); }); },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          decoration: BoxDecoration(color: layer.backgroundColor, borderRadius: BorderRadius.circular(4), border: isActive ? Border.all(color: Colors.white, width: 1) : null),
-                          child: Text(
-                            layer.text.isEmpty ? 'Écrivez ici...' : layer.text,
-                            textAlign: layer.textAlign,
-                            style: GoogleFonts.getFont(layer.font, color: layer.color, fontSize: layer.fontSize, fontWeight: layer.isBold ? FontWeight.bold : FontWeight.normal, shadows: layer.hasGlow ? [Shadow(color: layer.color, blurRadius: 20)] : (layer.hasShadow ? [const Shadow(color: Colors.black, blurRadius: 10)] : [])),
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ],
-              ),
-            ),
-          ),
-        ),
-        // شريط الأدوات العمودي على اليمين
-        Positioned(
-          right: 10,
-          top: 150,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildToolButton(icon: Icons.text_fields, color: Colors.white, onPressed: _addNewText),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.image, color: Colors.white, onPressed: _pickImage),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.color_lens, color: Colors.white, onPressed: () => _showColorPicker(isBackground: false)),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.format_color_fill, color: Colors.white, onPressed: () => _showColorPicker(isBackground: true)),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.add_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize += 2); }),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.remove_circle_outline, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].fontSize -= 2); }),
-              const SizedBox(height: 10),
-              _buildToolButton(icon: Icons.auto_awesome, color: Colors.white, onPressed: () { if (_activeTextIndex >= 0) setState(() => _textLayers[_activeTextIndex].hasGlow = !_textLayers[_activeTextIndex].hasGlow); }),
-            ],
-          ),
-        ),
-        if (_isEditingText && _activeTextIndex >= 0)
-          Positioned(
-            bottom: 20, left: 20, right: 80, 
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-              child: TextField(
-                controller: _textController,
-                focusNode: _textFocusNode,
-                autofocus: true,
-                style: const TextStyle(color: Colors.white),
-                maxLines: 2,
-                textAlign: TextAlign.center,
-                onChanged: (val) => _updateActiveText(),
-                decoration: const InputDecoration(
-                  hintText: 'Écrivez votre texte...',
-                  hintStyle: TextStyle(color: Colors.grey),
-                  border: InputBorder.none,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildToolButton({required IconData icon, required Color color, required VoidCallback onPressed}) {
-    return FloatingActionButton(
-      mini: true,
-      backgroundColor: Colors.black54,
-      onPressed: onPressed,
-      child: Icon(icon, color: color, size: 24),
-    );
-  }
-}
+          Expanded(
+            child: Center(
+              child: _selectedImage == null
+                  ? ElevatedButton.icon(
+                      onPressed: _pickImage,
+                      icon: const Icon(Icons.add_photo_alternate),
+                      label: const Text('اختر صورة من المعرض'),
+                    )
+                  : Screenshot(
+                      controller: _screenshotController,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Image.file(_selectedImage!, fit: BoxFit.contain),
+                          ...List.generate(_textLayers.length, (index) {
+                            final layer = _textLayers[index];
+                            final bool isSelected = index == _activeTextIndex;
+                            return Positioned(
+                              left: layer.position.dx,
+                              top: layer.position.dy,
+                              child: GestureDetector(
+                                onTap: () {
+                                  setState(() {
+                                    _activeTextIndex = index;
+                                    _textController.text = layer.text;
+                                    _textFocusNode.requestFocus();
+                                  });
+                                },
+                                onPanUpdate: (details) {
+                                  setState(() {
+                                    layer.position += details.delta;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: layer.backgroundColor,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: isSelected ? Border.all(color: Colors.blueAccent, width: 1.5) : null,
+                                  ),
+                                  child: Text(
+                                    layer.text.isEmpty ? 'اكتب هنا...' : layer.text,
+                                    textAlign: layer.textAlign,
+                                    style: GoogleFonts.getFont(
+                                      layer.font,
+                                      color: layer.color,
+                                      fontSize: layer.fontSize,
