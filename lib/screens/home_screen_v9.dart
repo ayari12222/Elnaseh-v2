@@ -7,8 +7,9 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../radar_screen.dart'; // ✅ مسار صحيح
-import '../upload_screen.dart'; // ✅ مسار صحيح
+
+import 'radar_screen.dart';       
+import '../post_studio_screen.dart'; 
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -87,7 +88,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
             onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const UploadScreen()));
+              Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
             },
           ),
         ],
@@ -108,8 +109,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         children: [
           StreamBuilder<QuerySnapshot>(
             stream: _selectedCategory == 'الكل'
-                ? _firestore.collection('announcements').orderBy('createdAt', descending: true).snapshots()
-                : _firestore.collection('announcements').where('tag', isEqualTo: _selectedCategory).orderBy('createdAt', descending: true).snapshots(),
+                ? _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots()
+                : _firestore.collection('announcements').where('tag', isEqualTo: _selectedCategory).orderBy('created_at', descending: true).snapshots(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
               if (!snapshot.hasData || snapshot.data!.docs.isEmpty) return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white)));
@@ -118,7 +119,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
                 itemCount: posts.length,
-                itemBuilder: (context, index) => _buildPost(posts[index].data() as Map<String, dynamic>),
+                itemBuilder: (context, index) {
+                  var post = posts[index].data() as Map<String, dynamic>;
+                  post['id'] = posts[index].id;
+                  return _buildPost(post);
+                },
               );
             },
           ),
@@ -154,74 +159,30 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  // ✅ عرض المنشور كصورة فقط (النص مدموج بداخلها)
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (post['image_url'] != null && post['image_url'] != '')
-          Image.network(
-            post['image_url'],
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stackTrace) => Container(
-              color: Colors.black,
-              child: const Center(child: Icon(Icons.image, size: 80, color: Colors.grey)),
-            ),
-          )
+        if (post['image_url'] != null && post['image_url'].toString().isNotEmpty)
+          Image.network(post['image_url'], fit: BoxFit.cover)
         else
           Container(color: Colors.black),
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.center,
-              colors: [Colors.black.withOpacity(0.8), Colors.transparent],
-            ),
-          ),
-        ),
         Positioned(
-          bottom: 100,
-          left: 20,
-          right: 20,
-          child: Text(
-            post['content'] ?? '',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              shadows: [Shadow(color: Colors.black, blurRadius: 8)],
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ),
-        Positioned(
-          bottom: 20,
-          left: 16,
-          right: 80,
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(4)),
-                child: Text(post['tag'] ?? 'عام', style: const TextStyle(color: Colors.white, fontSize: 12)),
-              ),
-              const SizedBox(width: 8),
-              Text(post['title'] ?? 'الناصح الرسمي', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-            ],
-          ),
-        ),
-        Positioned(
-          bottom: 20,
-          right: 16,
+          bottom: 20, right: 16,
           child: Column(
             children: [
-              _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
+              GestureDetector(
+                onTap: () async {
+                  await FirebaseFirestore.instance.collection('announcements').doc(post['id']).update({'likes': (post['likes'] ?? 0) + 1});
+                  setState(() {});
+                },
+                child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
+              ),
               const SizedBox(height: 16),
               _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
               const SizedBox(height: 16),
-              GestureDetector(
-                onTap: () => Share.share(post['content'] ?? ''),
-                child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
-              ),
+              GestureDetector(onTap: () => Share.share(post['content'] ?? ''), child: _buildActionButton(Icons.share, 'مشاركة', Colors.white)),
             ],
           ),
         ),
@@ -230,6 +191,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Widget _buildActionButton(IconData icon, String label, Color color) {
-    return Column(children: [Icon(icon, color: color, size: 32), const SizedBox(height: 4), Text(label, style: const TextStyle(color: Colors.white, fontSize: 12))]);
+    return Column(
+      children: [
+        Container(
+          decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 10, spreadRadius: 2, offset: const Offset(0, 4))]),
+          child: Icon(icon, color: color, size: 35, shadows: [Shadow(color: Colors.black.withOpacity(0.8), blurRadius: 5)]),
+        ),
+        const SizedBox(height: 4),
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 5)])),
+      ],
+    );
   }
 }
