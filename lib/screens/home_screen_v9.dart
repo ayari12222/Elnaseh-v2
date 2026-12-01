@@ -1,4 +1,4 @@
-import 'dart:convert'; // ✅ ضروري لعمل base64Decode
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -9,6 +9,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+// ✅ المسارات الصحيحة
 import 'radar_screen.dart';       
 import '../post_studio_screen.dart'; 
 
@@ -26,21 +27,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final AudioPlayer _audioPlayer = AudioPlayer();
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   List<String> _dynamicCategories = ['الكل'];
+  
+  // ✅ متغيرات الرمز السري
   bool _isAdmin = false;
+  final String _adminCode = "ELNASEH2026";
 
   @override
   void initState() {
     super.initState();
     _fetchCategories();
-    _checkAdminStatus();
-  }
-
-  Future<void> _checkAdminStatus() async {
-    User? user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      DocumentSnapshot doc = await _firestore.collection('users').doc(user.uid).get();
-      if (doc.exists && doc.get('role') == 'admin') setState(() => _isAdmin = true);
-    }
   }
 
   Future<void> _fetchCategories() async {
@@ -50,6 +45,43 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       for (var doc in snapshot.docs) fetchedCats.add(doc['name']);
       setState(() => _dynamicCategories = fetchedCats);
     } catch (e) { print("Error: $e"); }
+  }
+
+  // ✅ دالة إظهار نافذة الرمز السري
+  void _showAdminLoginDialog() {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text('🔐 دخول الناشرين', style: TextStyle(color: Colors.cyanAccent)),
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(hintText: 'أدخل الرمز السري'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          ElevatedButton(
+            onPressed: () {
+              if (controller.text.trim() == _adminCode) {
+                setState(() => _isAdmin = true);
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('✅ تم تفعيل وضع النشر!'), backgroundColor: Colors.green),
+                );
+              } else {
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('❌ رمز خاطئ!'), backgroundColor: Colors.red),
+                );
+              }
+            },
+            child: const Text('دخول'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _toggleSos() async {
@@ -75,23 +107,29 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           onSelected: (value) => setState(() => _selectedCategory = value),
           itemBuilder: (context) => _dynamicCategories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
         ),
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
-            _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
-            _buildCircleIcon(Icons.radar, Colors.white, () { Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen())); }),
-            _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
-            _buildCircleIcon(Icons.notifications, Colors.white, () {}),
-          ],
+        // ✅ الضغط المطول على الشعار لفتح نافذة الرمز السري
+        title: GestureDetector(
+          onLongPress: _showAdminLoginDialog,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
+              _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
+              _buildCircleIcon(Icons.radar, Colors.white, () { Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen())); }),
+              _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
+              _buildCircleIcon(Icons.notifications, Colors.white, () {}),
+            ],
+          ),
         ),
         actions: [
-          if (_isAdmin) IconButton(
-            icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
-            onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
-            },
-          ),
+          // ✅ يظهر زر (+) فقط إذا تم إدخال الرمز السري بنجاح
+          if (_isAdmin) 
+            IconButton(
+              icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
+              onPressed: () {
+                Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
+              },
+            ),
         ],
       ),
       bottomNavigationBar: BottomNavigationBar(
@@ -160,11 +198,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  // ✅ هنا التعديل الوحيد: قراءة حقل 'image' بدلاً من 'image_url'
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
       children: [
+        // ✅ قراءة حقل 'image' لعرض الصورة المدمجة
         if (post['image'] != null && post['image'].toString().isNotEmpty)
           Image.memory(
             base64Decode(post['image']),
