@@ -137,7 +137,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture();
       if (imageBytes == null) throw Exception("Échec de la capture");
       
-      // ✅ استخدام Cloudinary بالطريقة الصحيحة
+      // ✅ تعديل بسيط: fromBytesData بدلاً من fromBytes
       final cloudinary = CloudinaryPublic('smk6o3y2', 'unsigned_preset', cache: false);
       final String fileName = 'post_${DateTime.now().millisecondsSinceEpoch}.png';
       final CloudinaryResponse response = await cloudinary.uploadFile(
