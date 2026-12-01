@@ -8,8 +8,9 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+// ✅ المسارات الصحيحة
 import 'radar_screen.dart';       
-import '../post_studio_screen.dart'; 
+import '../post_studio_screen.dart'; // ✅ استوديو النشر (Cloudinary)
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -88,6 +89,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           if (_isAdmin) IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
             onPressed: () {
+              // ✅ فتح استوديو النشر (PostStudioScreen)
               Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
             },
           ),
@@ -159,7 +161,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  // ✅ عرض المنشور كصورة فقط (النص مدموج بداخلها)
   Widget _buildPost(Map<String, dynamic> post) {
     return Stack(
       fit: StackFit.expand,
