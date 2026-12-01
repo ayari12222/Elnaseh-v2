@@ -221,7 +221,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
     final layer = _textLayers[_activeTextIndex];
     final int currentIdx = _quickBgColors.indexWhere(
-      (c) => c.toARGB32() == layer.backgroundColor.toARGB32(),
+      (c) => c.value == layer.backgroundColor.value,
     );
     final int nextIdx = (currentIdx + 1) % _quickBgColors.length;
     final Color nextBg = _quickBgColors[nextIdx];
@@ -588,7 +588,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ),
         ),
-
         if (!_isCapturing)
           Positioned(
             top: 8,
@@ -664,7 +663,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
-
         if (!_isCapturing)
           Positioned(
             right: 10,
@@ -724,7 +722,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               ),
             ),
           ),
-
         if (_isEditingText && hasActiveLayer && !_isCapturing)
           Positioned(
             bottom: 12,
