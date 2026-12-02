@@ -9,7 +9,6 @@ import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'radar_screen.dart';
 import '../post_studio_screen.dart';
@@ -22,7 +21,6 @@ class HomeScreenV9 extends StatefulWidget {
 
 class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
-  static const String _tiktokProfileUrl = 'https://www.tiktok.com/@elnaseh';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
 
@@ -63,33 +61,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     TorchLight.disableTorch().catchError((_) {});
     Vibration.cancel().catchError((_) {});
     super.dispose();
-  }
-
-  Future<void> _openTikTokAccount() async {
-    final uri = Uri.parse(_tiktokProfileUrl);
-    try {
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تعذر فتح رابط تيك توك حالياً'),
-            backgroundColor: Color(0xFF1E1E1E),
-          ),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تأكد من توفر اتصال بالإنترنت لفتح تيك توك'),
-            backgroundColor: Color(0xFF1E1E1E),
-          ),
-        );
-      }
-    }
   }
 
   Future<void> _loadRadioSettings() async {
@@ -312,7 +283,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         ),
                         Switch(
                           value: tempActive,
-                          activeThumbColor: const Color(0xFF1E88E5),
+                          activeColor: const Color(0xFF1E88E5),
                           onChanged: (val) => setModalState(() => tempActive = val),
                         ),
                       ],
@@ -786,49 +757,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  Widget _buildTikTokBadgeButton() {
-    return GestureDetector(
-      onTap: _openTikTokAccount,
-      child: Column(
-        children: [
-          Container(
-            width: 50,
-            height: 50,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xFF1E1E1E),
-              border: Border.all(color: Colors.white24, width: 1.5),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.6),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: const Center(
-              child: FaIcon(
-                FontAwesomeIcons.tiktok,
-                color: Colors.white,
-                size: 22,
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'تيك توك',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              shadows: [Shadow(color: Colors.black, blurRadius: 5)],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildPost(Map<String, dynamic> post) {
     final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
     final String imageUrl = (post['image_url'] ?? '').toString().trim();
@@ -869,18 +797,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         Container(color: const Color(0xFF121212)),
         Center(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(86, 8, 72, 8),
+            padding: const EdgeInsets.fromLTRB(86, 8, 68, 8),
             child: SizedBox(
               width: double.infinity,
               height: double.infinity,
               child: rawImage,
             ),
           ),
-        ),
-        Positioned(
-          top: 14,
-          right: 12,
-          child: _buildTikTokBadgeButton(),
         ),
         Positioned(
           bottom: 20,
