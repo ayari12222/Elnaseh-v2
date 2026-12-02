@@ -23,6 +23,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
+  static const String _postDraftKey = 'elnaseh_post_draft_v1';
 
   int _currentIndex = 0;
   String _selectedCategory = 'الكل';
@@ -31,6 +32,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _isFlashOn = false;
   bool _isTogglingSos = false;
   bool _isRadioActive = false;
+  bool _hasSavedDraft = false;
 
   List<String> _radioFrequencies = ['88.5 FM', '94.2 FM', '101.8 FM'];
   int _activeRadioIndex = 0;
@@ -43,13 +45,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   List<String> _dynamicCategories = ['الكل'];
 
   bool _isAdmin = false;
-  final String _adminCode = "ELNASEH2026";
+  final String _adminCode = "Abiromri2014";
 
   @override
   void initState() {
     super.initState();
     _fetchCategories();
     _loadRadioSettings();
+    _checkDraftStatus();
   }
 
   @override
@@ -61,6 +64,94 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     TorchLight.disableTorch().catchError((_) {});
     Vibration.cancel().catchError((_) {});
     super.dispose();
+  }
+
+  Future<void> _checkDraftStatus() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawDraft = prefs.getString(_postDraftKey);
+      bool found = false;
+      if (rawDraft != null && rawDraft.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawDraft);
+        if (decoded is Map) {
+          final content = (decoded['content'] ?? '').toString().trim();
+          final title = (decoded['title'] ?? '').toString().trim();
+          final imageUrl = (decoded['image_url'] ?? '').toString().trim();
+          found = content.isNotEmpty || title.isNotEmpty || imageUrl.isNotEmpty;
+        }
+      }
+      if (mounted) {
+        setState(() => _hasSavedDraft = found);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openPostStudio() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const PostStudioScreen()),
+    );
+    await _checkDraftStatus();
+  }
+
+  Future<void> _deletePost(Map<String, dynamic> post) async {
+    final String? postId = post['id']?.toString();
+    if (postId == null || postId.isEmpty) return;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: const Text(
+            'حذف المنشور',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+          content: const Text(
+            'هل أنت متأكد من حذف هذا المنشور نهائياً؟',
+            style: TextStyle(color: Colors.white70),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFD32F2F),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حذف'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await _firestore.collection('announcements').doc(postId).delete();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('🗑️ تم حذف المنشور بنجاح'),
+            backgroundColor: Color(0xFF1E1E1E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('تعذر حذف المنشور: $e'),
+            backgroundColor: const Color(0xFFD32F2F),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _loadRadioSettings() async {
@@ -129,16 +220,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             child: const Text('إلغاء'),
           ),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               if (controller.text.trim() == _adminCode) {
                 setState(() => _isAdmin = true);
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('✅ تم تفعيل وضع النشر!'),
-                    backgroundColor: Colors.green,
-                  ),
-                );
+                await _checkDraftStatus();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('✅ تم تفعيل وضع النشر والحذف!'),
+                      backgroundColor: Colors.green,
+                    ),
+                  );
+                }
               } else {
                 Navigator.pop(ctx);
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -562,22 +656,26 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           ),
         ),
         actions: [
-          if (_isAdmin)
+          if (_isAdmin) ...[
             IconButton(
+              tooltip: 'المسودة',
+              icon: Icon(
+                Icons.drafts,
+                color: _hasSavedDraft ? Colors.amberAccent : Colors.white70,
+                size: 26,
+              ),
+              onPressed: _openPostStudio,
+            ),
+            IconButton(
+              tooltip: 'نشر جديد',
               icon: const Icon(
                 Icons.add_circle,
                 color: Colors.cyanAccent,
                 size: 30,
               ),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const PostStudioScreen(),
-                  ),
-                );
-              },
+              onPressed: _openPostStudio,
             ),
+          ],
         ],
       ),
       bottomNavigationBar: BottomNavigationBar(
@@ -837,6 +935,17 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 onTap: () => Share.share(post['content'] ?? ''),
                 child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
               ),
+              if (_isAdmin) ...[
+                const SizedBox(height: 16),
+                GestureDetector(
+                  onTap: () => _deletePost(post),
+                  child: _buildActionButton(
+                    Icons.delete_forever,
+                    'حذف',
+                    Colors.redAccent,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
