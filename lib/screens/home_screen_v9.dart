@@ -27,7 +27,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _postDraftKey = 'elnaseh_post_draft_v1';
   static const String _adminCode = "Abiromri2014";
 
-  static const List> _radioPresets = [
+  static final List> _radioPresets = [
     {'name': 'إذاعة القرآن الكريم - السعودية', 'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv'},
     {'name': 'إذاعة الرياض', 'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv'},
     {'name': 'إذاعة نداء الإسلام', 'url': 'https://stream.radiojar.com/4g6w9p7tvzuvv'},
@@ -211,7 +211,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Future<void> _fetchCategories() async {
     try {
       final snap = await _firestore.collection('categories').orderBy('createdAt').get();
-      final cats = ['الكل'];
+      final cats = <String>['الكل'];
       for (var doc in snap.docs) {
         final data = doc.data() as Map<String, dynamic>?;
         if (data != null && data['name'] != null) cats.add(data['name'].toString());
@@ -424,7 +424,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   void _showComments(Map<String, dynamic> post) {
     final ctrl = TextEditingController();
-    final comments = List<dynamic>.from(post['comments_list'] ?? []);
+    final rawList = post['comments_list'];
+    final comments = rawList is List ? List.from(rawList) : [];
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
