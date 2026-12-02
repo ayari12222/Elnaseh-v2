@@ -497,21 +497,36 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Widget _buildPost(Map<String, dynamic> post) {
     final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
     final String imageUrl = (post['image_url'] ?? '').toString().trim();
+    final double pixelRatio = MediaQuery.of(context).devicePixelRatio;
+    final int targetWidth =
+        (MediaQuery.of(context).size.width * pixelRatio).round();
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (base64Bytes != null)
+        if (imageUrl.isNotEmpty)
+          Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
+            cacheWidth: targetWidth,
+            errorBuilder: (_, __, ___) => base64Bytes != null
+                ? Image.memory(
+                    base64Bytes,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.high,
+                    cacheWidth: targetWidth,
+                  )
+                : Container(color: Colors.black),
+          )
+        else if (base64Bytes != null)
           Image.memory(
             base64Bytes,
             fit: BoxFit.cover,
             gaplessPlayback: true,
-          )
-        else if (imageUrl.isNotEmpty)
-          Image.network(
-            imageUrl,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => Container(color: Colors.black),
+            filterQuality: FilterQuality.high,
+            cacheWidth: targetWidth,
           )
         else
           Container(color: Colors.black),
