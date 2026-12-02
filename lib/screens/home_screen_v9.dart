@@ -8,7 +8,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'radar_screen.dart';
-import 'post_studio_screen.dart';
+import '../post_studio_screen.dart';
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -403,7 +403,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           gradient: LinearGradient(
-            colors: [color.withValues(alpha: 0.6), Colors.black.withValues(alpha: 0.8)],
+            colors: [
+              color.withValues(alpha: 0.6),
+              Colors.black.withValues(alpha: 0.8),
+            ],
           ),
           border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
         ),
