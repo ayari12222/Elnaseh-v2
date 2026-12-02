@@ -112,10 +112,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _openPostStudio() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => const PostStudioScreen()),
-    );
+    await Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
     await _checkDraftStatus();
   }
 
@@ -148,15 +145,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       await _firestore.collection('announcements').doc(postId).delete();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: Color(0xFF1E1E1E)),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: Color(0xFF1E1E1E)));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: const Color(0xFFD32F2F)),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: const Color(0xFFD32F2F)));
       }
     }
   }
@@ -203,9 +196,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final String streamUrl = _radioUrls[index].trim();
     final String stationName = _radioFrequencies[index].trim();
 
-    if (_isSosActive) {
-      await _toggleSos();
-    }
+    if (_isSosActive) await _toggleSos();
 
     if (mounted) {
       setState(() {
@@ -218,9 +209,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (streamUrl.isEmpty) {
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: const Color(0xFFD32F2F)),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: const Color(0xFFD32F2F)));
       }
       return;
     }
@@ -231,16 +220,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: const Color(0xFF1E88E5)),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: const Color(0xFF1E88E5)));
       }
     } catch (_) {
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: const Color(0xFFD32F2F)),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: const Color(0xFFD32F2F)));
       }
     }
   }
@@ -253,9 +238,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         final data = doc.data() as Map<String, dynamic>?;
         if (data != null && data['name'] != null) fetchedCats.add(data['name'].toString());
       }
-      if (mounted) {
-        setState(() => _dynamicCategories = fetchedCats);
-      }
+      if (mounted) setState(() => _dynamicCategories = fetchedCats);
     } catch (e) {
       debugPrint("Categories Error: $e");
     }
@@ -282,12 +265,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               Navigator.pop(ctx);
               if (isValid) await _checkDraftStatus();
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'),
-                    backgroundColor: isValid ? Colors.green : Colors.red,
-                  ),
-                );
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'), backgroundColor: isValid ? Colors.green : Colors.red));
               }
             },
             child: const Text('دخول'),
@@ -891,4 +869,16 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         Container(
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 10, spreadRadius: 2, offset: const Offset(0, 4))],
+          ),
+          child: Icon(icon, color: color, size: 35, shadows: const [Shadow(color: Colors.black, blurRadius: 5)]),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 5)]),
+        ),
+      ],
+    );
+  }
+}
