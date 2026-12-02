@@ -27,6 +27,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _isSosActive = false;
   bool _isFlashOn = false;
   bool _isTogglingSos = false;
+  bool _isRadioActive = false;
 
   Timer? _flashTimer;
   Timer? _vibrationTimer;
@@ -197,6 +198,21 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } finally {
       _isTogglingSos = false;
     }
+  }
+
+  void _toggleRadio() {
+    setState(() => _isRadioActive = !_isRadioActive);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _isRadioActive
+              ? '📻 وضع المذياع نشط لمتابعة موجات الطوارئ'
+              : '📻 تم إيقاف وضع المذياع',
+        ),
+        backgroundColor:
+            _isRadioActive ? const Color(0xFF1E88E5) : const Color(0xFF1E1E1E),
+      ),
+    );
   }
 
   void _showComments(Map<String, dynamic> post) {
@@ -427,36 +443,88 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             },
           ),
           Positioned(
-            left: 20,
+            left: 14,
             top: 0,
             bottom: 0,
             child: Center(
-              child: FloatingActionButton(
-                onPressed: _toggleSos,
-                backgroundColor:
-                    _isSosActive ? Colors.green : const Color(0xFFD32F2F),
-                child: Container(
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: _isSosActive
-                          ? [Colors.greenAccent, Colors.green]
-                          : [Colors.redAccent, const Color(0xFFB71C1C)],
-                    ),
-                  ),
-                  child: Center(
-                    child: Text(
-                      _isSosActive ? 'إيقاف' : 'SOS',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                        fontSize: 20,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FloatingActionButton(
+                    heroTag: 'sos_btn',
+                    onPressed: _toggleSos,
+                    backgroundColor:
+                        _isSosActive ? Colors.green : const Color(0xFFD32F2F),
+                    child: Container(
+                      width: 70,
+                      height: 70,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: _isSosActive
+                              ? [Colors.greenAccent, Colors.green]
+                              : [Colors.redAccent, const Color(0xFFB71C1C)],
+                        ),
+                      ),
+                      child: Center(
+                        child: Text(
+                          _isSosActive ? 'إيقاف' : 'SOS',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                            fontSize: 20,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 14),
+                  GestureDetector(
+                    onTap: _toggleRadio,
+                    child: Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isRadioActive
+                            ? const Color(0xFF1E88E5)
+                            : const Color(0xFF1E1E1E),
+                        border: Border.all(
+                          color: _isRadioActive
+                              ? Colors.cyanAccent
+                              : Colors.white24,
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: const Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.radio,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'راديو',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -488,43 +556,72 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Widget _buildPost(Map<String, dynamic> post) {
     final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
     final String imageUrl = (post['image_url'] ?? '').toString().trim();
-    final double pixelRatio = MediaQuery.of(context).devicePixelRatio;
-    final int targetWidth =
-        (MediaQuery.of(context).size.width * pixelRatio).round();
+
+    Widget rawImage;
+    if (imageUrl.isNotEmpty) {
+      rawImage = Image.network(
+        imageUrl,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => base64Bytes != null
+            ? Image.memory(
+                base64Bytes,
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.high,
+              )
+            : const Icon(Icons.broken_image, color: Colors.white54, size: 48),
+      );
+    } else if (base64Bytes != null) {
+      rawImage = Image.memory(
+        base64Bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+      );
+    } else {
+      rawImage = const Icon(
+        Icons.image_not_supported,
+        color: Colors.white38,
+        size: 48,
+      );
+    }
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (imageUrl.isNotEmpty)
-          Image.network(
-            imageUrl,
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.high,
-            cacheWidth: targetWidth,
-            errorBuilder: (_, __, ___) => base64Bytes != null
-                ? Image.memory(
-                    base64Bytes,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.high,
-                    cacheWidth: targetWidth,
-                  )
-                : Container(color: Colors.black),
-          )
-        else if (base64Bytes != null)
-          Image.memory(
-            base64Bytes,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            filterQuality: FilterQuality.high,
-            cacheWidth: targetWidth,
-          )
-        else
-          Container(color: Colors.black),
-
+        Container(color: const Color(0xFF121212)),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(76, 12, 64, 14),
+            child: Container(
+              width: double.infinity,
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.84,
+              ),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E1E1E),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white12),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.6),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: rawImage,
+              ),
+            ),
+          ),
+        ),
         Positioned(
           bottom: 20,
-          right: 16,
+          right: 14,
           child: Column(
             children: [
               GestureDetector(
