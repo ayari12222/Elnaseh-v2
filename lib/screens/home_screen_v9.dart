@@ -26,32 +26,68 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
   static const String _postDraftKey = 'elnaseh_post_draft_v1';
 
-  static const List> _radioPresets = [
-    {
-      'name': 'إذاعة القرآن الكريم - السعودية',
-      'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv',
-    },
-    {
-      'name': 'إذاعة الرياض',
-      'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv',
-    },
-    {
-      'name': 'إذاعة نداء الإسلام',
-      'url': 'https://stream.radiojar.com/4g6w9p7tvzuvv',
-    },
-    {
-      'name': 'موزاييك FM - تونس',
-      'url': 'https://radio.mosaiquefm.net/mosalive',
-    },
-    {
-      'name': 'الإذاعة الوطنية - تونس',
+  static const Map<String, Map<String, String>> _middleEastOfficialRadios = {
+    'تونس': {
+      'name': 'الإذاعة الوطنية التونسية (رسمية)',
       'url': 'https://rtstream.radionationale.tn/live',
     },
-    {
-      'name': 'إذاعة الشباب - تونس',
-      'url': 'https://rtstream.radiojeunes.tn/live',
+    'السعودية': {
+      'name': 'إذاعة الرياض - هيئة الإذاعة والتلفزيون (رسمية)',
+      'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv',
     },
-  ];
+    'القرآن - السعودية': {
+      'name': 'إذاعة القرآن الكريم - السعودية (رسمية)',
+      'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv',
+    },
+    'مصر': {
+      'name': 'إذاعة البرنامج العام - مصر (رسمية)',
+      'url': '',
+    },
+    'الإمارات': {
+      'name': 'إذاعة الإمارات (رسمية)',
+      'url': '',
+    },
+    'قطر': {
+      'name': 'إذاعة قطر (رسمية)',
+      'url': '',
+    },
+    'الكويت': {
+      'name': 'إذاعة دولة الكويت (رسمية)',
+      'url': '',
+    },
+    'البحرين': {
+      'name': 'إذاعة البحرين (رسمية)',
+      'url': '',
+    },
+    'عُمان': {
+      'name': 'إذاعة سلطنة عُمان (رسمية)',
+      'url': '',
+    },
+    'الأردن': {
+      'name': 'الإذاعة الأردنية (رسمية)',
+      'url': '',
+    },
+    'العراق': {
+      'name': 'إذاعة جمهورية العراق (رسمية)',
+      'url': '',
+    },
+    'لبنان': {
+      'name': 'إذاعة لبنان (رسمية)',
+      'url': '',
+    },
+    'سوريا': {
+      'name': 'إذاعة دمشق (رسمية)',
+      'url': '',
+    },
+    'فلسطين': {
+      'name': 'إذاعة صوت فلسطين (رسمية)',
+      'url': '',
+    },
+    'اليمن': {
+      'name': 'الإذاعة اليمنية (رسمية)',
+      'url': '',
+    },
+  };
 
   int _currentIndex = 0;
   String _selectedCategory = 'الكل';
@@ -64,14 +100,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _hasSavedDraft = false;
 
   List<String> _radioFrequencies = [
-    'إذاعة القرآن الكريم - السعودية',
-    'موزاييك FM - تونس',
-    'الإذاعة الوطنية - تونس',
+    'الإذاعة الوطنية التونسية (رسمية)',
+    'إذاعة الرياض - هيئة الإذاعة والتلفزيون (رسمية)',
+    'إذاعة القرآن الكريم - السعودية (رسمية)',
   ];
   List<String> _radioUrls = [
-    'https://stream.radiojar.com/8s5u5t6tvzuvv',
-    'https://radio.mosaiquefm.net/mosalive',
     'https://rtstream.radionationale.tn/live',
+    'https://stream.radiojar.com/2x5z8n9tvzuvv',
+    'https://stream.radiojar.com/8s5u5t6tvzuvv',
   ];
   int _activeRadioIndex = 0;
 
@@ -263,7 +299,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         setState(() => _isRadioLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('أدخل رابط بث للإذاعة: $stationName'),
+            content: Text('أضف رابط بث مباشر للإذاعة: $stationName'),
             backgroundColor: const Color(0xFFD32F2F),
           ),
         );
@@ -462,6 +498,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
     int tempSelected = _activeRadioIndex;
     bool tempActive = _isRadioActive;
+    String selectedCountry = _middleEastOfficialRadios.keys.first;
 
     showModalBottomSheet(
       context: context,
@@ -473,6 +510,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setModalState) {
+            final currentCountryStation =
+                _middleEastOfficialRadios[selectedCountry] ??
+                    const {'name': '', 'url': ''};
+
             return Directionality(
               textDirection: TextDirection.rtl,
               child: SingleChildScrollView(
@@ -494,7 +535,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             Icon(Icons.radio, color: Color(0xFF1E88E5), size: 26),
                             SizedBox(width: 8),
                             Text(
-                              'اختيار الإذاعة حسب بلدك (3 قنوات)',
+                              'إذاعات الشرق الأوسط الرسمية (3 قنوات)',
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 17,
@@ -512,27 +553,38 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'اختر إذاعة جاهزة أو اكتب اسم الإذاعة ورابط بثها لأي بلد:',
+                      'اختر الدولة لتعبئة إذاعتها الرسمية في القناة المحددة:',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _radioPresets.map((preset) {
-                        return ActionChip(
-                          backgroundColor: const Color(0xFF121212),
-                          side: const BorderSide(color: Color(0xFF1E88E5)),
-                          label: Text(
-                            preset['name'] ?? '',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF121212),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF1E88E5)),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: selectedCountry,
+                          isExpanded: true,
+                          dropdownColor: const Color(0xFF1E1E1E),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
                           ),
-                          onPressed: () {
+                          items: _middleEastOfficialRadios.keys.map((country) {
+                            return DropdownMenuItem<String>(
+                              value: country,
+                              child: Text(country),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val == null) return;
+                            final preset = _middleEastOfficialRadios[val]!;
                             setModalState(() {
+                              selectedCountry = val;
                               nameControllers[tempSelected].text =
                                   preset['name'] ?? '';
                               urlControllers[tempSelected].text =
@@ -540,10 +592,18 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               tempActive = true;
                             });
                           },
-                        );
-                      }).toList(),
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 6),
+                    Text(
+                      'الإذاعة الرسمية المختارة ($selectedCountry):${currentCountryStation['name'] ?? ''}',
+                      style: const TextStyle(
+                        color: Colors.cyanAccent,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     ...List.generate(3, (index) {
                       final isChosen = tempSelected == index;
                       return Container(
@@ -608,7 +668,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                     ),
                                     decoration: const InputDecoration(
                                       isDense: true,
-                                      hintText: 'اسم الإذاعة أو الموجة...',
+                                      hintText: 'اسم الإذاعة الرسمية...',
                                       hintStyle: TextStyle(color: Colors.white38),
                                       border: InputBorder.none,
                                     ),
@@ -664,8 +724,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             return txt.isEmpty ? _radioFrequencies[i] : txt;
                           });
                           final updatedUrls = List.generate(3, (i) {
-                            final txt = urlControllers[i].text.trim();
-                            return txt.isEmpty ? _radioUrls[i] : txt;
+                            return urlControllers[i].text.trim();
                           });
                           setState(() {
                             _radioFrequencies = updatedNames;
@@ -1072,168 +1131,4 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 ? _radioFrequencies[_activeRadioIndex]
                                 : 'راديو',
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed) {
-    return GestureDetector(
-      onTap: onPressed,
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: LinearGradient(
-            colors: [
-              color.withValues(alpha: 0.6),
-              Colors.black.withValues(alpha: 0.8),
-            ],
-          ),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
-        ),
-        child: Icon(icon, color: Colors.white, size: 22),
-      ),
-    );
-  }
-
-  Widget _buildPost(Map<String, dynamic> post) {
-    final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
-    final String imageUrl = (post['image_url'] ?? '').toString().trim();
-
-    Widget rawImage;
-    if (imageUrl.isNotEmpty) {
-      rawImage = Image.network(
-        imageUrl,
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => base64Bytes != null
-            ? Image.memory(
-                base64Bytes,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.high,
-              )
-            : const Icon(Icons.broken_image, color: Colors.white54, size: 48),
-      );
-    } else if (base64Bytes != null) {
-      rawImage = Image.memory(
-        base64Bytes,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.high,
-      );
-    } else {
-      rawImage = const Icon(
-        Icons.image_not_supported,
-        color: Colors.white38,
-        size: 48,
-      );
-    }
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const ColoredBox(color: Color(0xFF121212)),
-        Positioned.fill(child: rawImage),
-        Positioned(
-          bottom: 20,
-          right: 14,
-          child: Column(
-            children: [
-              GestureDetector(
-                onTap: () async {
-                  await _firestore
-                      .collection('announcements')
-                      .doc(post['id'])
-                      .update({'likes': FieldValue.increment(1)});
-                },
-                child: _buildActionButton(
-                  Icons.favorite,
-                  (post['likes'] ?? 0).toString(),
-                  Colors.red,
-                ),
-              ),
-              const SizedBox(height: 16),
-              GestureDetector(
-                onTap: () => _showComments(post),
-                child: _buildActionButton(
-                  Icons.comment,
-                  (post['comments'] ?? 0).toString(),
-                  Colors.white,
-                ),
-              ),
-              const SizedBox(height: 16),
-              GestureDetector(
-                onTap: () => Share.share(post['content'] ?? ''),
-                child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
-              ),
-              if (_isAdmin) ...[
-                const SizedBox(height: 16),
-                GestureDetector(
-                  onTap: () => _deletePost(post),
-                  child: _buildActionButton(
-                    Icons.delete_forever,
-                    'حذف',
-                    Colors.redAccent,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActionButton(IconData icon, String label, Color color) {
-    return Column(
-      children: [
-        Container(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.5),
-                blurRadius: 10,
-                spreadRadius: 2,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Icon(
-            icon,
-            color: color,
-            size: 35,
-            shadows: const [Shadow(color: Colors.black, blurRadius: 5)],
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-            shadows: [Shadow(color: Colors.black, blurRadius: 5)],
-          ),
-        ),
-      ],
-    );
-  }
-}
+                            
