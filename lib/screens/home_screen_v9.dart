@@ -8,6 +8,7 @@ import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'radar_screen.dart';
 import '../post_studio_screen.dart';
@@ -20,6 +21,8 @@ class HomeScreenV9 extends StatefulWidget {
 
 class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
+  static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
+  static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
 
   int _currentIndex = 0;
   String _selectedCategory = 'الكل';
@@ -28,6 +31,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _isFlashOn = false;
   bool _isTogglingSos = false;
   bool _isRadioActive = false;
+
+  List<String> _radioFrequencies = ['88.5 FM', '94.2 FM', '101.8 FM'];
+  int _activeRadioIndex = 0;
 
   Timer? _flashTimer;
   Timer? _vibrationTimer;
@@ -43,6 +49,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   void initState() {
     super.initState();
     _fetchCategories();
+    _loadRadioSettings();
   }
 
   @override
@@ -54,6 +61,32 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     TorchLight.disableTorch().catchError((_) {});
     Vibration.cancel().catchError((_) {});
     super.dispose();
+  }
+
+  Future<void> _loadRadioSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedList = prefs.getStringList(_radioFreqsKey);
+      final savedIndex = prefs.getInt(_activeRadioIndexKey);
+      if (mounted) {
+        setState(() {
+          if (savedList != null && savedList.length == 3) {
+            _radioFrequencies = savedList;
+          }
+          if (savedIndex != null && savedIndex >= 0 && savedIndex < 3) {
+            _activeRadioIndex = savedIndex;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveRadioSettings(List<String> freqs, int activeIdx) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_radioFreqsKey, freqs);
+      await prefs.setInt(_activeRadioIndexKey, activeIdx);
+    } catch (_) {}
   }
 
   Future<void> _fetchCategories() async {
@@ -200,18 +233,185 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  void _toggleRadio() {
-    setState(() => _isRadioActive = !_isRadioActive);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _isRadioActive
-              ? '📻 وضع المذياع نشط لمتابعة موجات الطوارئ'
-              : '📻 تم إيقاف وضع المذياع',
-        ),
-        backgroundColor:
-            _isRadioActive ? const Color(0xFF1E88E5) : const Color(0xFF1E1E1E),
+  void _openRadioModal() {
+    final controllers = List.generate(
+      3,
+      (i) => TextEditingController(text: _radioFrequencies[i]),
+    );
+    int tempSelected = _activeRadioIndex;
+    bool tempActive = _isRadioActive;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  18,
+                  18,
+                  MediaQuery.of(context).viewInsets.bottom + 20,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.radio, color: Color(0xFF1E88E5), size: 26),
+                            SizedBox(width: 8),
+                            Text(
+                              'اختيار 3 موجات راديو',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Switch(
+                          value: tempActive,
+                          activeThumbColor: const Color(0xFF1E88E5),
+                          onChanged: (val) => setModalState(() => tempActive = val),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'اكتب الموجات التي يختارها المستعمل وحدد الموجة المختارة:',
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                    const SizedBox(height: 14),
+                    ...List.generate(3, (index) {
+                      final isChosen = tempSelected == index;
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF121212),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isChosen
+                                ? const Color(0xFF1E88E5)
+                                : Colors.white12,
+                            width: isChosen ? 1.6 : 1,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Radio<int>(
+                              value: index,
+                              groupValue: tempSelected,
+                              activeColor: const Color(0xFF1E88E5),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setModalState(() {
+                                    tempSelected = val;
+                                    tempActive = true;
+                                  });
+                                }
+                              },
+                            ),
+                            Text(
+                              'موجة ${index + 1}',
+                              style: TextStyle(
+                                color: isChosen
+                                    ? const Color(0xFF1E88E5)
+                                    : Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TextField(
+                                controller: controllers[index],
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  hintText: 'اكتب الموجة...',
+                                  hintStyle: TextStyle(color: Colors.white38),
+                                  border: InputBorder.none,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1E88E5),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.check_circle),
+                        label: const Text(
+                          'حفظ الاختيار',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        onPressed: () async {
+                          final updated = List.generate(3, (i) {
+                            final txt = controllers[i].text.trim();
+                            return txt.isEmpty ? _radioFrequencies[i] : txt;
+                          });
+                          setState(() {
+                            _radioFrequencies = updated;
+                            _activeRadioIndex = tempSelected;
+                            _isRadioActive = tempActive;
+                          });
+                          await _saveRadioSettings(updated, tempSelected);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  tempActive
+                                      ? '📻 الموجة المختارة: ${updated[tempSelected]}'
+                                      : '📻 تم حفظ الموجات الـ 3',
+                                ),
+                                backgroundColor: const Color(0xFF1E88E5),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -480,10 +680,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   ),
                   const SizedBox(height: 14),
                   GestureDetector(
-                    onTap: _toggleRadio,
+                    onTap: _openRadioModal,
                     child: Container(
-                      width: 56,
-                      height: 56,
+                      width: 58,
+                      height: 58,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _isRadioActive
@@ -503,20 +703,24 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           ),
                         ],
                       ),
-                      child: const Column(
+                      child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.radio,
                             color: Colors.white,
-                            size: 22,
+                            size: 20,
                           ),
-                          SizedBox(height: 2),
+                          const SizedBox(height: 2),
                           Text(
-                            'راديو',
-                            style: TextStyle(
+                            _isRadioActive
+                                ? _radioFrequencies[_activeRadioIndex]
+                                : 'راديو',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 10,
+                              fontSize: 9,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
