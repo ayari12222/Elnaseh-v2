@@ -21,10 +21,6 @@ class HomeScreenV9 extends StatefulWidget {
 class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
 
-  // نمط اهتزاز مستمر: [انتظار، اهتزاز، توقف قصير، اهتزاز] بالمللي ثانية
-  static const List<int> _sosVibrationPattern = [0, 800, 250, 800];
-  static const List<int> _sosVibrationIntensities = [0, 255, 0, 255];
-
   int _currentIndex = 0;
   String _selectedCategory = 'الكل';
   final PageController _pageController = PageController();
@@ -33,6 +29,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _isTogglingSos = false;
 
   Timer? _flashTimer;
+  Timer? _vibrationTimer;
 
   final AudioPlayer _audioPlayer = AudioPlayer();
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -50,6 +47,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   @override
   void dispose() {
     _flashTimer?.cancel();
+    _vibrationTimer?.cancel();
     _pageController.dispose();
     _audioPlayer.dispose();
     TorchLight.disableTorch().catchError((_) {});
@@ -140,30 +138,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
-  Future<void> _startContinuousVibration() async {
+  Future<void> _pulseVibration() async {
+    if (!_isSosActive) return;
     try {
-      await Vibration.cancel();
-      final hasVibrator = await Vibration.hasVibrator();
-      if (hasVibrator != true) return;
+      await Vibration.vibrate(duration: 850);
+    } catch (_) {}
+  }
 
-      final hasAmplitude = await Vibration.hasCustomVibrationsSupport();
-      if (hasAmplitude == true) {
-        await Vibration.vibrate(
-          pattern: _sosVibrationPattern,
-          intensities: _sosVibrationIntensities,
-          repeat: 0,
-        );
-      } else {
-        await Vibration.vibrate(
-          pattern: _sosVibrationPattern,
-          repeat: 0,
-        );
-      }
-    } catch (_) {
-      try {
-        await Vibration.vibrate(duration: 10000);
-      } catch (_) {}
-    }
+  void _startVibrationLoop() {
+    _vibrationTimer?.cancel();
+    _pulseVibration();
+    _vibrationTimer = Timer.periodic(const Duration(milliseconds: 1050), (_) {
+      if (!_isSosActive) return;
+      _pulseVibration();
+    });
   }
 
   Future<void> _toggleSos() async {
@@ -181,11 +169,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           await _audioPlayer.play(AssetSource(_sosSoundAsset));
         } catch (_) {}
 
-        await _startContinuousVibration();
+        _startVibrationLoop();
         _startFlashLoop();
       } else {
         _flashTimer?.cancel();
         _flashTimer = null;
+
+        _vibrationTimer?.cancel();
+        _vibrationTimer = null;
 
         try {
           await _audioPlayer.stop();
