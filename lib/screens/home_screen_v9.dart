@@ -366,7 +366,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             Icon(Icons.radio, color: Color(0xFF1E88E5), size: 26),
                             SizedBox(width: 8),
                             Text(
-                              'اختيار 3 موجات راديو',
+                              'اختيار الإذاعات / الموجات (3)',
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 17,
@@ -384,7 +384,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'اكتب الموجات التي يختارها المستعمل وحدد الموجة المختارة:',
+                      'اكتب اسم الإذاعة أو الموجة واختر الإذاعة التي تريد أن تظهر لك:',
                       style: TextStyle(color: Colors.white70, fontSize: 13),
                     ),
                     const SizedBox(height: 14),
@@ -422,7 +422,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               },
                             ),
                             Text(
-                              'موجة ${index + 1}',
+                              'إذاعة ${index + 1}',
                               style: TextStyle(
                                 color: isChosen
                                     ? const Color(0xFF1E88E5)
@@ -435,6 +435,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             Expanded(
                               child: TextField(
                                 controller: controllers[index],
+                                onChanged: (_) {
+                                  if (!tempActive) {
+                                    setModalState(() {
+                                      tempSelected = index;
+                                      tempActive = true;
+                                    });
+                                  }
+                                },
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 15,
@@ -442,7 +450,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 ),
                                 decoration: const InputDecoration(
                                   isDense: true,
-                                  hintText: 'اكتب الموجة...',
+                                  hintText: 'اكتب اسم الإذاعة أو الموجة...',
                                   hintStyle: TextStyle(color: Colors.white38),
                                   border: InputBorder.none,
                                 ),
@@ -489,8 +497,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               SnackBar(
                                 content: Text(
                                   tempActive
-                                      ? '📻 الموجة المختارة: ${updated[tempSelected]}'
-                                      : '📻 تم حفظ الموجات الـ 3',
+                                      ? '📻 الإذاعة المختارة: ${updated[tempSelected]}'
+                                      : '📻 تم حفظ الإذاعات الـ 3',
                                 ),
                                 backgroundColor: const Color(0xFF1E88E5),
                               ),
@@ -740,6 +748,64 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               );
             },
           ),
+          if (_isRadioActive)
+            Positioned(
+              top: 10,
+              left: 86,
+              right: 72,
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: GestureDetector(
+                  onTap: _openRadioModal,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1E1E).withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: const Color(0xFF1E88E5),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.radio,
+                          color: Colors.cyanAccent,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'الإذاعة المختارة: ${_radioFrequencies[_activeRadioIndex]}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () => setState(() => _isRadioActive = false),
+                          child: const Icon(
+                            Icons.close,
+                            color: Colors.white70,
+                            size: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           Positioned(
             left: 14,
             top: 0,
@@ -892,16 +958,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Container(color: const Color(0xFF121212)),
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(86, 8, 68, 8),
-            child: SizedBox(
-              width: double.infinity,
-              height: double.infinity,
-              child: rawImage,
-            ),
-          ),
+        const ColoredBox(color: Color(0xFF121212)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(86, 8, 68, 8),
+          child: SizedBox.expand(child: rawImage),
         ),
         Positioned(
           bottom: 20,
