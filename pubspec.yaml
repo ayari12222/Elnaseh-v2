@@ -37,16 +37,20 @@ dependencies:
   cloud_firestore: ^5.4.4
   firebase_auth: ^5.3.1
   image_picker: ^1.0.7
-  firebase_storage: ^12.3.2 # ✅ متوافق مع Firebase Core 3.x
+  firebase_storage: ^12.3.2
 
   # إضافات استوديو النشر (Post Studio)
   screenshot: ^3.0.0
   google_fonts: ^6.1.0
   flutter_colorpicker: ^1.0.3
   
-  # ✅ إضافة Cloudinary لرفع الصور
+  # إضافة Cloudinary لرفع الصور
   cloudinary_public: ^0.23.1
-  http: ^1.2.2 # (مطلوبة كتبعية لـ Cloudinary)
+  http: ^1.2.2
+
+  # ✅ المكتبات الجديدة للخريطة المصغرة (Radar Mini-Map)
+  flutter_map: ^6.1.0
+  latlong2: ^0.9.0
 
 dev_dependencies:
   flutter_test:
