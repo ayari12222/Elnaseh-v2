@@ -293,4 +293,53 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
             AnimatedBuilder(animation: _sweepController, builder: (c, ch) => Container(width: size * 0.5, height: size * 0.5, decoration: BoxDecoration(shape: BoxShape.circle, gradient: SweepGradient(colors: [Colors.cyanAccent.withOpacity(0.0), Colors.cyanAccent.withOpacity(0.4), Colors.cyanAccent.withOpacity(0.0)], stops: const [0.0, 0.5, 1.0], transform: GradientRotation(_sweepController.value * 2 * pi))))),
             ..._targets.map((t) { final a = t['angle'] as double; return Positioned(left: center + radius * cos(a) - 12, top: center + radius * sin(a) - 12, child: Column(children: [Container(width: 24, height: 24, decoration: BoxDecoration(color: t['color'] as Color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: (t['color'] as Color).withOpacity(0.8), blurRadius: 15, spreadRadius: 2)], border: Border.all(color: Colors.white, width: 1.5))), const SizedBox(height: 4), Text(t['name'], style: TextStyle(color: t['color'] as Color, fontSize: 11, fontWeight: FontWeight.bold))])); }).toList(),
             Container(width: 16, height: 16, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.cyanAccent, blurRadius: 20, spreadRadius: 5)])),
-          ]
+          ]))),
+          Positioned(bottom: 120, left: 0, right: 0, child: Center(child: Text('الناصح يقدم الحل', style: TextStyle(color: Colors.cyanAccent.withOpacity(0.7), fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 1.5, shadows: [Shadow(color: Colors.cyanAccent.withOpacity(0.5), blurRadius: 10)])))),
+          Positioned(bottom: 30, left: 0, right: 0, child: Center(child: FloatingActionButton.extended(onPressed: _isSosSending ? null : _sendSosBroadcast, backgroundColor: _isSosSending ? Colors.grey : Colors.redAccent, icon: _isSosSending ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Icon(Icons.warning, color: Colors.white), label: Text(_isSosSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))))),
+        ]);
+      }),
+    );
+  }
+}
+
+class HelpScreen extends StatelessWidget {
+  const HelpScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0A0E17), appBar: AppBar(title: const Text('كيف يعمل التطبيق؟', style: TextStyle(color: Colors.cyanAccent)), backgroundColor: Colors.transparent, iconTheme: const IconThemeData(color: Colors.cyanAccent)),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 80), const SizedBox(height: 20),
+        const Text('مرحباً بك في تطبيق الناصح', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 30),
+        _buildHelpItem('1️⃣', 'تشغيل الأجهزة', 'تأكد من تشغيل البلوتوث وخدمة الموقع (GPS) في هاتفك.'),
+        _buildHelpItem('2️⃣', 'الرادار', 'سيقوم التطبيق بالبحث تلقائياً عن المستخدمين الآخرين القريبين منك.'),
+        _buildHelpItem('3️⃣', 'إرسال الاستغاثة', 'عند وقوع خطر، اضغط على الزر الأحمر واكتب رسالتك.'),
+        _buildHelpItem('4️⃣', 'شبكة الطوارئ (Mesh)', 'يقوم التطبيق بتمرير الرسالة من هاتف إلى هاتف حتى تصل.'),
+        _buildHelpItem('5️⃣', 'بدون إنترنت', 'التطبيق لا يحتاج إلى شبكة إنترنت ليعمل.'),
+        const SizedBox(height: 40),
+        ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(vertical: 15)), onPressed: () { Navigator.pop(context); SharedPreferences.getInstance().then((p) => p.setBool('showInstructions', false)); }, child: const Text('فهمت، العودة للرادار', style: TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold))),
+      ]),
+    );
+  }
+  Widget _buildHelpItem(String number, String title, String description) {
+    return Padding(padding: const EdgeInsets.only(bottom: 20), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(number, style: const TextStyle(fontSize: 24)), const SizedBox(width: 10),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)), const SizedBox(height: 5), Text(description, style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.5))])),
+    ]));
+  }
+}
+
+class RadarGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = Colors.cyanAccent.withOpacity(0.15)..strokeWidth = 1.0..style = PaintingStyle.stroke;
+    final center = Offset(size.width / 2, size.height / 2), radius = size.width / 2;
+    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), paint);
+    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), paint);
+    canvas.drawLine(Offset(0, 0), Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), paint);
+    canvas.drawCircle(center, radius, paint);
+  }
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
