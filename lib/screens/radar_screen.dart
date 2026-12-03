@@ -6,7 +6,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +16,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../crypto_helper.dart';
 import '../database_helper.dart';
-import 'radar_painter.dart';
 
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key});
@@ -39,7 +40,6 @@ class _RadarScreenState extends State<RadarScreen>
   final List<SosMessage> _messageLog = [];
   final Set<String> _linkedEndpoints = {};
   
-  // ✅ أقفال لمنع التزامن
   final Set<String> _syncingPeers = {};
   final Set<String> _connectingTo = {};
   final StreamController<List<SosMessage>> _logController = StreamController<List<SosMessage>>.broadcast();
@@ -53,6 +53,9 @@ class _RadarScreenState extends State<RadarScreen>
   String get _advertiseName => "Elnaseh_${_deviceId}_$_userName";
   String _sharedKey = "Elnaseh_Key_1";
   int _maxTtl = 5;
+
+  Position? _myLastPosition;
+  final Map<String, LatLng> _sosLocations = {};
 
   static const Map<String, int> _ttlOptions = {
     'قريب جداً (للأجهزة المحيطة فقط)': 3,
@@ -279,10 +282,19 @@ class _RadarScreenState extends State<RadarScreen>
     if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
     if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
     try {
-      return await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 8));
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 8));
+      _myLastPosition = pos;
+      return pos;
     } catch (_) {
-      try { return await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.medium).timeout(const Duration(seconds: 12)); } 
-      catch (_) { return await Geolocator.getLastKnownPosition(); }
+      try { 
+        final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.medium).timeout(const Duration(seconds: 12)); 
+        _myLastPosition = pos;
+        return pos;
+      } catch (_) { 
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null) _myLastPosition = last;
+        return last; 
+      }
     }
   }
 
@@ -365,7 +377,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _handleIncomingMessage(SosMessage msg, String fromEndpointId) {
-    if (msg.type == 'SOS') _sendAck(msg.id, msg.sender, fromEndpointId);
+    if (msg.type == 'SOS') {
+      _sendAck(msg.id, msg.sender, fromEndpointId);
+      if (msg.lat != null && msg.lng != null) {
+        _sosLocations[msg.sender] = LatLng(msg.lat!, msg.lng!);
+      }
+    }
     if (_processedMessageIds.contains(msg.id)) return;
     
     _processedMessageIds.add(msg.id);
@@ -502,6 +519,109 @@ class _RadarScreenState extends State<RadarScreen>
     } finally { controller.dispose(); }
   }
 
+  void _showMiniMap() {
+    if (_myLastPosition == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('جاري تحديد موقعك الحالي... يرجى المحاولة بعد قليل'), backgroundColor: Colors.orange));
+      _getCurrentLocation();
+      return;
+    }
+
+    final myLatLng = LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Dialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          insetPadding: const EdgeInsets.all(16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Container(
+            height: 450,
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('🗺️ الخريطة المصغرة', style: TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
+                    IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
+                  ],
+                ),
+                const Divider(color: Colors.grey),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: FlutterMap(
+                      options: MapOptions(
+                        initialCenter: myLatLng,
+                        initialZoom: 14.0,
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.elnaseh.app',
+                        ),
+                        CircleLayer(
+                          circles: [
+                            CircleMarker(
+                              point: myLatLng,
+                              radius: 100,
+                              color: Colors.cyanAccent.withOpacity(0.2),
+                              borderColor: Colors.cyanAccent,
+                              borderStrokeWidth: 2,
+                            ),
+                          ],
+                        ),
+                        MarkerLayer(
+                          markers: [
+                            Marker(
+                              point: myLatLng,
+                              width: 40,
+                              height: 40,
+                              child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
+                            ),
+                            ..._sosLocations.entries.map((entry) {
+                              return Marker(
+                                point: entry.value,
+                                width: 50,
+                                height: 50,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    final distance = const Distance().as(LengthUnit.Kilometer, myLatLng, entry.value);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('استغاثة من ${entry.key} | المسافة: ${distance.toStringAsFixed(2)} كم'),
+                                        backgroundColor: Colors.redAccent,
+                                      ),
+                                    );
+                                  },
+                                  child: const Icon(Icons.warning, color: Colors.redAccent, size: 40),
+                                ),
+                              );
+                            }).toList(),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _sosLocations.isEmpty 
+                      ? 'لا توجد استغاثات على الخريطة حالياً' 
+                      : 'يوجد ${_sosLocations.length} استغاثة. اضغط على أيقونة ⚠️ لحساب المسافة.',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _discoveryTimer?.cancel(); _stopDiscoveryTimer?.cancel(); _activeSosIdResetTimer?.cancel(); _logController.close();
@@ -527,85 +647,17 @@ class _RadarScreenState extends State<RadarScreen>
           IconButton(icon: const Icon(Icons.help_outline, color: Colors.cyanAccent), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const HelpScreen()))),
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert, color: Colors.cyanAccent), color: const Color(0xFF1E1E1E),
-            onSelected: (value) { switch (value) { case 'key': _showKeySettings(); break; case 'log': _showLog(); break; case 'ttl': _showTtlSelector(); break; case 'test': _testIncomingSos(); break; } },
+            onSelected: (value) { 
+              switch (value) { 
+                case 'key': _showKeySettings(); break; 
+                case 'log': _showLog(); break; 
+                case 'ttl': _showTtlSelector(); break; 
+                case 'test': _testIncomingSos(); break; 
+                case 'map': _showMiniMap(); break; 
+              } 
+            },
             itemBuilder: (ctx) => const [
               PopupMenuItem(value: 'key', child: ListTile(leading: Icon(Icons.vpn_key, color: Colors.cyanAccent), title: Text('مفتاح التشفير', style: TextStyle(color: Colors.white)))),
               PopupMenuItem(value: 'log', child: ListTile(leading: Icon(Icons.history, color: Colors.cyanAccent), title: Text('سجل الرسائل', style: TextStyle(color: Colors.white)))),
               PopupMenuItem(value: 'ttl', child: ListTile(leading: Icon(Icons.wifi_tethering, color: Colors.cyanAccent), title: Text('قوة بث الرسالة', style: TextStyle(color: Colors.white)))),
-              PopupMenuItem(value: 'test', child: ListTile(leading: Icon(Icons.auto_awesome, color: Colors.amberAccent), title: Text('رسالة تجريبية', style: TextStyle(color: Colors.white)))),
-            ],
-          ),
-        ],
-      ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final size = max(0.0, min(constraints.maxWidth, constraints.maxHeight - 120));
-          final center = size / 2;
-          final radius = size * 0.36;
-
-          return Stack(children: [
-            Center(
-              child: SizedBox(
-                width: size, height: size,
-                child: Stack(alignment: Alignment.center, children: [
-                  ...List.generate(4, (i) => AnimatedBuilder(animation: _pulseController, builder: (context, child) => Container(width: (size / 4) * (i + 1), height: (size / 4) * (i + 1), decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.cyanAccent.withOpacity(0.1 + (_pulseController.value * 0.2)), width: 1.5))))),
-                  CustomPaint(size: Size(size, size), painter: RadarGridPainter()),
-                  AnimatedBuilder(animation: _sweepController, builder: (context, child) => Container(width: size * 0.5, height: size * 0.5, decoration: BoxDecoration(shape: BoxShape.circle, gradient: SweepGradient(colors: [Colors.cyanAccent.withOpacity(0.0), Colors.cyanAccent.withOpacity(0.4), Colors.cyanAccent.withOpacity(0.0)], stops: const [0.0, 0.5, 1.0], transform: GradientRotation(_sweepController.value * 2 * pi))))),
-                  ..._targets.map((t) { final double a = t['angle'] as double; return Positioned(left: center + radius * cos(a) - 12, top: center + radius * sin(a) - 12, child: Column(children: [Container(width: 24, height: 24, decoration: BoxDecoration(color: t['color'] as Color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: (t['color'] as Color).withOpacity(0.8), blurRadius: 15, spreadRadius: 2)], border: Border.all(color: Colors.white, width: 1.5))), const SizedBox(height: 4), Text(t['name'], style: TextStyle(color: t['color'] as Color, fontSize: 11, fontWeight: FontWeight.bold))])); }).toList(),
-                  Container(width: 16, height: 16, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.cyanAccent, blurRadius: 20, spreadRadius: 5)])),
-                ]),
-              ),
-            ),
-            Positioned(bottom: 120, left: 0, right: 0, child: Center(child: Text('الناصح يقدم الحل', style: TextStyle(color: Colors.cyanAccent.withOpacity(0.7), fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 1.5, shadows: [Shadow(color: Colors.cyanAccent.withOpacity(0.5), blurRadius: 10)])))),
-            Positioned(bottom: 30, left: 0, right: 0, child: Center(child: FloatingActionButton.extended(
-              onPressed: _isSosSending ? null : _sendSosBroadcast, backgroundColor: _isSosSending ? Colors.grey : Colors.redAccent,
-              icon: _isSosSending ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Icon(Icons.warning, color: Colors.white),
-              label: Text(_isSosSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            ))),
-          ]);
-        },
-      ),
-    );
-  }
-}
-
-class HelpScreen extends StatelessWidget {
-  const HelpScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0A0E17),
-      appBar: AppBar(title: const Text('كيف يعمل التطبيق؟', style: TextStyle(color: Colors.cyanAccent)), backgroundColor: Colors.transparent, iconTheme: const IconThemeData(color: Colors.cyanAccent)),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
-        const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 80), const SizedBox(height: 20),
-        const Text('مرحباً بك في تطبيق الناصح', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 30),
-        _buildHelpItem('1️⃣', 'تشغيل الأجهزة', 'تأكد من تشغيل البلوتوث وخدمة الموقع (GPS) في هاتفك.'),
-        _buildHelpItem('2️⃣', 'الرادار', 'سيقوم التطبيق بالبحث تلقائياً عن المستخدمين الآخرين القريبين منك وعرضهم على الشاشة.'),
-        _buildHelpItem('3️⃣', 'إرسال الاستغاثة', 'عند وقوع خطر، اضغط على الزر الأحمر "إرسال استغاثة SOS" واكتب رسالتك.'),
-        _buildHelpItem('4️⃣', 'شبكة الطوارئ (Mesh)', 'حتى لو كنت بعيداً عن الشخص، سيقوم التطبيق بتمرير الرسالة من هاتف إلى هاتف حتى تصل إليه.'),
-        _buildHelpItem('5️⃣', 'بدون إنترنت', 'التطبيق لا يحتاج إلى شبكة إنترنت أو أبراج اتصال ليعمل إطلاقاً.'),
-        const SizedBox(height: 40),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(vertical: 15)),
-          onPressed: () { Navigator.pop(context); SharedPreferences.getInstance().then((prefs) => prefs.setBool('showInstructions', false)); },
-          child: const Text('فهمت، العودة للرادار', style: TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold)),
-        ),
-      ]),
-    );
-  }
-
-  Widget _buildHelpItem(String number, String title, String description) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(number, style: const TextStyle(fontSize: 24)), const SizedBox(width: 10),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 5),
-          Text(description, style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
-        ])),
-      ]),
-    );
-  }
-}
+              PopupMenuItem
