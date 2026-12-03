@@ -7,22 +7,17 @@ import 'dart:typed_data';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:path/path.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../crypto_helper.dart';
 import '../database_helper.dart';
 
-// ═══════════════════════════════════════════════════════════════
-// 🎯 RadarScreen
-// ═══════════════════════════════════════════════════════════════
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key});
   @override
@@ -38,15 +33,10 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   bool _isAdvertising = false;
   bool _isSosSending = false;
   bool _discoveryInProgress = false;
-  bool _showInstructions = true;
 
   final LinkedHashSet<String> _processedMessageIds = LinkedHashSet<String>();
   final List<SosMessage> _messageLog = [];
   final Set<String> _linkedEndpoints = {};
-  
-  final StreamController<List<SosMessage>> _logController = StreamController.broadcast();
-  final Map<String, LatLng> _sosLocations = {};
-  Position? _myLastPosition;
 
   Timer? _discoveryTimer;
   Timer? _stopDiscoveryTimer;
@@ -133,7 +123,6 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       return;
     }
 
-    _getCurrentLocation();
     await _startAdvertising();
     _startDiscoveryWithTimer();
   }
@@ -261,7 +250,6 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
     }
   }
 
-  
   void _refreshTargetColor(String endpointId, Color color) {
     if (!mounted) return;
     setState(() {
@@ -441,9 +429,6 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   void _handleIncomingMessage(SosMessage msg, String fromEndpointId) {
     if (msg.type == 'SOS') {
       _sendAck(msg.id, msg.sender, fromEndpointId);
-      if (msg.lat != null && msg.lng != null) {
-        _sosLocations[msg.id] = LatLng(msg.lat!, msg.lng!);
-      }
     }
     if (_processedMessageIds.contains(msg.id)) return;
     _processedMessageIds.add(msg.id);
@@ -632,41 +617,11 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
     }
   }
 
-  void _showMap() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E1E),
-      isScrollControlled: true,
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.7,
-        child: Column(
-          children: [
-            const Padding(padding: EdgeInsets.all(16), child: Text('🗺️ خريطة الاستغاثات', style: TextStyle(color: Colors.cyanAccent, fontSize: 20, fontWeight: FontWeight.bold))),
-            Expanded(
-              child: FlutterMap(
-                options: MapOptions(
-                  initialCenter: _myLastPosition != null ? LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude) : const LatLng(24.7136, 46.6753),
-                  initialZoom: 12,
-                ),
-                children: [
-                  TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'com.elnaseh.app'),
-                  MarkerLayer(markers: _sosLocations.entries.map((e) => Marker(point: e.value, width: 40, height: 40, child: const Icon(Icons.warning, color: Colors.redAccent, size: 40))).toList()),
-                  if (_myLastPosition != null) MarkerLayer(markers: [Marker(point: LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude), width: 40, height: 40, child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 40))]),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   void dispose() {
     _discoveryTimer?.cancel();
     _stopDiscoveryTimer?.cancel();
     _activeSosIdResetTimer?.cancel();
-    _logController.close();
     Nearby().stopAdvertising();
     Nearby().stopDiscovery();
     Nearby().stopAllEndpoints();
@@ -696,7 +651,6 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
-          IconButton(icon: const Icon(Icons.map, color: Colors.greenAccent), tooltip: 'الخريطة', onPressed: _showMap),
           IconButton(icon: const Icon(Icons.auto_awesome, color: Colors.amberAccent), tooltip: 'اختبار', onPressed: _testIncomingSos),
           IconButton(icon: const Icon(Icons.vpn_key), onPressed: _showKeySettings),
           IconButton(icon: const Icon(Icons.history), onPressed: _showLog),
