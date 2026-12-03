@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -13,57 +12,45 @@ import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-
 import '../crypto_helper.dart';
 import '../database_helper.dart';
 
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key});
-
   @override
   State<RadarScreen> createState() => _RadarScreenState();
 }
-
-class _RadarScreenState extends State<RadarScreen>
-    with TickerProviderStateMixin {
+class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin {
   late AnimationController _sweepController;
   late AnimationController _pulseController;
-
   final List<Map<String, dynamic>> _targets = [];
   bool _isScanning = false;
   bool _isAdvertising = false;
   bool _isSosSending = false;
   bool _discoveryInProgress = false;
   bool _showInstructions = true;
-
   final LinkedHashSet<String> _processedMessageIds = LinkedHashSet<String>();
   final List<SosMessage> _messageLog = [];
   final Set<String> _linkedEndpoints = {};
-  
   final Set<String> _syncingPeers = {};
   final Set<String> _connectingTo = {};
   final StreamController<List<SosMessage>> _logController = StreamController<List<SosMessage>>.broadcast();
-
   Timer? _discoveryTimer;
   Timer? _stopDiscoveryTimer;
   Timer? _activeSosIdResetTimer;
-
   String _userName = "مستخدم";
   String _deviceId = "";
   String get _advertiseName => "Elnaseh_${_deviceId}_$_userName";
   String _sharedKey = "Elnaseh_Key_1";
   int _maxTtl = 5;
-
   Position? _myLastPosition;
   final Map<String, LatLng> _sosLocations = {};
-
   static const Map<String, int> _ttlOptions = {
     'قريب جداً (للأجهزة المحيطة فقط)': 3,
     'متوازن (عبر بعض الأجهزة الوسيطة)': 5,
     'بعيد (لمسافة طويلة)': 10,
     'طوارئ قصوى (مسح شامل للمنطقة)': 15,
   };
-
   final Strategy strategy = Strategy.P2P_CLUSTER;
   final String serviceId = "com.elnaseh.app";
   static const double _targetRadius = 180.0;
@@ -71,7 +58,6 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxProcessedIds = 1000;
   static const Duration _ackTimeout = Duration(seconds: 5);
   static const String _dummyEndpoint = "dummy_endpoint";
-
   String? _activeSosId;
   final Set<String> _ackedNames = {};
 
@@ -80,7 +66,6 @@ class _RadarScreenState extends State<RadarScreen>
     super.initState();
     _sweepController = AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
     _pulseController = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat(reverse: true);
-
     _loadPrefs().then((_) {
       if (!mounted) return;
       _initNearby();
@@ -116,11 +101,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _initNearby() async {
-    final statuses = await [
-      Permission.location, Permission.bluetooth, Permission.bluetoothScan,
-      Permission.bluetoothAdvertise, Permission.bluetoothConnect, Permission.nearbyWifiDevices,
-    ].request();
-
+    final statuses = await [Permission.location, Permission.bluetooth, Permission.bluetoothScan, Permission.bluetoothAdvertise, Permission.bluetoothConnect, Permission.nearbyWifiDevices].request();
     final granted = (statuses[Permission.location]?.isGranted ?? false) && (statuses[Permission.bluetoothScan]?.isGranted ?? false);
     if (!granted) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('يجب منح أذونات الموقع والبلوتوث'), backgroundColor: Colors.orange));
@@ -138,8 +119,7 @@ class _RadarScreenState extends State<RadarScreen>
   Future<void> _startAdvertising() async {
     if (_isAdvertising) return;
     try {
-      await Nearby().startAdvertising(
-        _advertiseName, strategy,
+      await Nearby().startAdvertising(_advertiseName, strategy,
         onConnectionInitiated: (id, info) async {
           await Nearby().acceptConnection(id, onPayLoadRecieved: (endpointId, payload) {
             if (payload.type == PayloadType.BYTES && payload.bytes != null) _onPayloadReceived(endpointId, payload.bytes!);
@@ -177,9 +157,7 @@ class _RadarScreenState extends State<RadarScreen>
       await Nearby().stopDiscovery().timeout(const Duration(seconds: 2)).catchError((_) {});
       if (!mounted) return;
       setState(() => _isScanning = true);
-
-      await Nearby().startDiscovery(
-        _userName, strategy,
+      await Nearby().startDiscovery(_userName, strategy,
         onEndpointFound: (id, name, svcId) {
           if (svcId != serviceId || _targets.any((t) => t['id'] == id)) return;
           if (mounted) {
@@ -197,7 +175,6 @@ class _RadarScreenState extends State<RadarScreen>
         },
         serviceId: serviceId,
       );
-
       _stopDiscoveryTimer?.cancel();
       _stopDiscoveryTimer = Timer(const Duration(seconds: 30), () async {
         await Nearby().stopDiscovery().timeout(const Duration(seconds: 2)).catchError((_) {});
@@ -212,8 +189,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_linkedEndpoints.contains(endpointId) || _connectingTo.contains(endpointId)) return;
     _connectingTo.add(endpointId);
     try {
-      await Nearby().requestConnection(
-        _userName, endpointId,
+      await Nearby().requestConnection(_userName, endpointId,
         onConnectionInitiated: (id, info) async {
           await Nearby().acceptConnection(id, onPayLoadRecieved: (epid, payload) {
             if (payload.type == PayloadType.BYTES && payload.bytes != null) _onPayloadReceived(epid, payload.bytes!);
@@ -286,14 +262,14 @@ class _RadarScreenState extends State<RadarScreen>
       _myLastPosition = pos;
       return pos;
     } catch (_) {
-      try { 
-        final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.medium).timeout(const Duration(seconds: 12)); 
+      try {
+        final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.medium).timeout(const Duration(seconds: 12));
         _myLastPosition = pos;
         return pos;
-      } catch (_) { 
+      } catch (_) {
         final last = await Geolocator.getLastKnownPosition();
         if (last != null) _myLastPosition = last;
-        return last; 
+        return last;
       }
     }
   }
@@ -305,40 +281,31 @@ class _RadarScreenState extends State<RadarScreen>
     }
     final customMessage = await _askForMessage();
     if (customMessage == null || customMessage.trim().isEmpty) return;
-
     final targetsSnapshot = List<Map<String, dynamic>>.from(_targets);
     setState(() { _isSosSending = true; _ackedNames.clear(); });
     HapticFeedback.heavyImpact();
-
     final pos = await _getCurrentLocation();
     final now = DateTime.now().millisecondsSinceEpoch;
     final messageId = '${now}_${Random().nextInt(9999)}';
-
     final packet = MeshPacket(
       messageId: messageId, senderId: _deviceId, senderName: _userName, targetId: "ALL", ttl: _maxTtl, type: 'SOS',
       timestampMs: now, encryptedPayload: CryptoHelper.encrypt(customMessage.trim(), _sharedKey), lat: pos?.latitude, lng: pos?.longitude,
     );
-
     _processedMessageIds.add(messageId);
     _activeSosId = messageId;
     _activeSosIdResetTimer?.cancel();
-
     await DatabaseHelper.instance.saveMessage({'id': packet.messageId, 'sender': packet.senderName, 'content': customMessage.trim(), 'ttl': packet.ttl, 'lat': packet.lat, 'lng': packet.lng, 'timestampMs': packet.timestampMs, 'type': packet.type});
-
     final data = Uint8List.fromList(utf8.encode(packet.encodePacket()));
     await Future.wait(targetsSnapshot.map((t) => _sendWithRetry(t['id'], data)));
     await Future.delayed(_ackTimeout);
-
     if (!mounted) return;
     setState(() => _isSosSending = false);
     final ackedCount = _ackedNames.length;
     final total = targetsSnapshot.length;
-
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(ackedCount == 0 ? '⚠️ لم يصل التأكيد من أي جهاز' : '✅ وصل التأكيد من $ackedCount من $total أجهزة'),
       backgroundColor: ackedCount == 0 ? Colors.red : Colors.green, duration: const Duration(seconds: 5),
     ));
-
     _activeSosIdResetTimer = Timer(const Duration(seconds: 30), () { if (mounted) setState(() => _activeSosId = null); });
   }
 
@@ -364,13 +331,10 @@ class _RadarScreenState extends State<RadarScreen>
     final packet = MeshPacket.tryDecodePacket(utf8.decode(bytes, allowMalformed: true));
     if (packet == null || (packet.type != 'ACK' && packet.isExpired())) return;
     if (packet.targetId != "ALL" && packet.targetId != _deviceId) { _relayPacket(packet, fromEndpointId); return; }
-
     final decryptedContent = CryptoHelper.decrypt(packet.encryptedPayload, _sharedKey);
     if (decryptedContent == null) return;
-
     final msg = SosMessage(id: packet.messageId, sender: packet.senderName, ttl: packet.ttl, content: decryptedContent, timestampMs: packet.timestampMs, type: packet.type, lat: packet.lat, lng: packet.lng);
     _handleIncomingMessage(msg, fromEndpointId);
-
     if (packet.ttl > 1) {
       _relayPacket(MeshPacket(messageId: packet.messageId, senderId: packet.senderId, senderName: packet.senderName, targetId: packet.targetId, ttl: packet.ttl - 1, type: packet.type, timestampMs: packet.timestampMs, encryptedPayload: packet.encryptedPayload, lat: packet.lat, lng: packet.lng), fromEndpointId);
     }
@@ -379,26 +343,19 @@ class _RadarScreenState extends State<RadarScreen>
   void _handleIncomingMessage(SosMessage msg, String fromEndpointId) {
     if (msg.type == 'SOS') {
       _sendAck(msg.id, msg.sender, fromEndpointId);
-      if (msg.lat != null && msg.lng != null) {
-        _sosLocations[msg.sender] = LatLng(msg.lat!, msg.lng!);
-      }
+      if (msg.lat != null && msg.lng != null) _sosLocations[msg.sender] = LatLng(msg.lat!, msg.lng!);
     }
     if (_processedMessageIds.contains(msg.id)) return;
-    
     _processedMessageIds.add(msg.id);
     if (_processedMessageIds.length > _maxProcessedIds) _processedMessageIds.remove(_processedMessageIds.first);
-
     DatabaseHelper.instance.saveMessage({'id': msg.id, 'sender': msg.sender, 'content': msg.content, 'ttl': msg.ttl, 'lat': msg.lat, 'lng': msg.lng, 'timestampMs': msg.timestampMs, 'type': msg.type});
     if (fromEndpointId != _dummyEndpoint) DatabaseHelper.instance.markAsSent(msg.id, fromEndpointId);
-
     if (msg.type == 'ACK') {
       if (_activeSosId != null && msg.content == _activeSosId) { if (mounted) setState(() => _ackedNames.add(msg.sender)); }
       return;
     }
-
     _messageLog.add(msg);
     if (!_logController.isClosed) _logController.add(List.of(_messageLog));
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _alertSosReceived();
@@ -437,13 +394,10 @@ class _RadarScreenState extends State<RadarScreen>
         ]),
         actions: [
           if (msg.lat != null && msg.lng != null)
-            TextButton.icon(
-              icon: const Icon(Icons.map, color: Colors.greenAccent), label: const Text('عرض على الخريطة', style: TextStyle(color: Colors.greenAccent)),
-              onPressed: () async {
-                try { await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${msg.lat},${msg.lng}'), mode: LaunchMode.externalApplication); } 
-                catch (e) { if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('فشل فتح الخريطة: $e'), backgroundColor: Colors.red)); }
-              },
-            ),
+            TextButton.icon(icon: const Icon(Icons.map, color: Colors.greenAccent), label: const Text('عرض على الخريطة', style: TextStyle(color: Colors.greenAccent)), onPressed: () async {
+              try { await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${msg.lat},${msg.lng}'), mode: LaunchMode.externalApplication); }
+              catch (e) { if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('فشل فتح الخريطة: $e'), backgroundColor: Colors.red)); }
+            }),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('حسناً', style: TextStyle(color: Colors.cyanAccent))),
         ],
       ),
@@ -455,66 +409,47 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _showLog() {
-    showModalBottomSheet(
-      context: context, backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: StreamBuilder<List<SosMessage>>(
-          stream: _logController.stream, initialData: List.of(_messageLog),
-          builder: (context, snapshot) {
-            final log = snapshot.data ?? [];
-            return ListView(padding: const EdgeInsets.all(16), children: [
-              const Text('📜 سجل الرسائل', style: TextStyle(color: Colors.cyanAccent, fontSize: 20, fontWeight: FontWeight.bold)),
-              const Divider(color: Colors.grey),
-              if (log.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('لا توجد رسائل بعد', style: TextStyle(color: Colors.grey)))
-              else ...log.reversed.map((m) => ListTile(
-                leading: const Icon(Icons.warning, color: Colors.redAccent),
-                title: Text('من: ${m.sender}', style: const TextStyle(color: Colors.cyanAccent)),
-                subtitle: Text(m.content, style: const TextStyle(color: Colors.white70)),
-                trailing: (m.lat != null && m.lng != null) ? IconButton(icon: const Icon(Icons.map, color: Colors.greenAccent), onPressed: () async { if (await canLaunchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}'))) await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}'), mode: LaunchMode.externalApplication); }) : null,
-              )),
-            ]);
-          },
-        ),
-      ),
-    );
+    showModalBottomSheet(context: context, backgroundColor: const Color(0xFF1E1E1E), builder: (ctx) => Directionality(textDirection: TextDirection.rtl, child: StreamBuilder<List<SosMessage>>(stream: _logController.stream, initialData: List.of(_messageLog), builder: (context, snapshot) {
+      final log = snapshot.data ?? [];
+      return ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('📜 سجل الرسائل', style: TextStyle(color: Colors.cyanAccent, fontSize: 20, fontWeight: FontWeight.bold)), const Divider(color: Colors.grey),
+        if (log.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('لا توجد رسائل بعد', style: TextStyle(color: Colors.grey)))
+        else ...log.reversed.map((m) => ListTile(
+          leading: const Icon(Icons.warning, color: Colors.redAccent),
+          title: Text('من: ${m.sender}', style: const TextStyle(color: Colors.cyanAccent)),
+          subtitle: Text(m.content, style: const TextStyle(color: Colors.white70)),
+          trailing: (m.lat != null && m.lng != null) ? IconButton(icon: const Icon(Icons.map, color: Colors.greenAccent), onPressed: () async { if (await canLaunchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}'))) await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}'), mode: LaunchMode.externalApplication); }) : null,
+        )),
+      ]);
+    })));
   }
 
   Future<void> _showTtlSelector() async {
-    final selected = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('مدى وصول الاستغاثة', style: TextStyle(color: Colors.cyanAccent)),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('كلما زادت القيمة، انتقلت الرسالة عبر مسافة أطول وعبر أجهزة أكثر (يستهلك بطارية أكثر).', style: TextStyle(color: Colors.white70, fontSize: 12)),
-          const SizedBox(height: 10),
-          ..._ttlOptions.entries.map((entry) => ListTile(
-            leading: Icon(entry.value == _maxTtl ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.grey),
-            title: Text(entry.key, style: TextStyle(color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.white)),
-            onTap: () => Navigator.pop(ctx, entry.value),
-          )),
-        ]),
-      ),
-    );
+    final selected = await showDialog<int>(context: context, builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF1E1E1E), title: const Text('مدى وصول الاستغاثة', style: TextStyle(color: Colors.cyanAccent)),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('كلما زادت القيمة، انتقلت الرسالة عبر مسافة أطول وعبر أجهزة أكثر.', style: TextStyle(color: Colors.white70, fontSize: 12)), const SizedBox(height: 10),
+        ..._ttlOptions.entries.map((entry) => ListTile(
+          leading: Icon(entry.value == _maxTtl ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.grey),
+          title: Text(entry.key, style: TextStyle(color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.white)),
+          onTap: () => Navigator.pop(ctx, entry.value),
+        )),
+      ]),
+    ));
     if (selected != null) { setState(() => _maxTtl = selected); (await SharedPreferences.getInstance()).setInt('maxTtl', selected); }
   }
 
   Future<void> _showKeySettings() async {
     final controller = TextEditingController(text: _sharedKey);
     try {
-      final result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('🔑 مفتاح التشفير', style: TextStyle(color: Colors.cyanAccent)),
-          content: TextField(controller: controller, style: const TextStyle(color: Colors.white), maxLength: 32, decoration: const InputDecoration(hintText: 'المفتاح', hintStyle: TextStyle(color: Colors.grey))),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
-            ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent), onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('حفظ', style: TextStyle(color: Colors.black))),
-          ],
-        ),
-      );
+      final result = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E), title: const Text('🔑 مفتاح التشفير', style: TextStyle(color: Colors.cyanAccent)),
+        content: TextField(controller: controller, style: const TextStyle(color: Colors.white), maxLength: 32, decoration: const InputDecoration(hintText: 'المفتاح', hintStyle: TextStyle(color: Colors.grey))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
+          ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent), onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('حفظ', style: TextStyle(color: Colors.black))),
+        ],
+      ));
       if (result != null && result.trim().isNotEmpty) { setState(() => _sharedKey = result.trim()); (await SharedPreferences.getInstance()).setString('sharedKey', _sharedKey); }
     } finally { controller.dispose(); }
   }
@@ -525,109 +460,42 @@ class _RadarScreenState extends State<RadarScreen>
       _getCurrentLocation();
       return;
     }
-
     final myLatLng = LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: Dialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          insetPadding: const EdgeInsets.all(16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          child: Container(
-            height: 450,
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('🗺️ الخريطة المصغرة', style: TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
-                    IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
-                  ],
-                ),
-                const Divider(color: Colors.grey),
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: FlutterMap(
-                      options: MapOptions(
-                        initialCenter: myLatLng,
-                        initialZoom: 14.0,
-                      ),
-                      children: [
-                        TileLayer(
-                          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.elnaseh.app',
-                        ),
-                        CircleLayer(
-                          circles: [
-                            CircleMarker(
-                              point: myLatLng,
-                              radius: 100,
-                              color: Colors.cyanAccent.withOpacity(0.2),
-                              borderColor: Colors.cyanAccent,
-                              borderStrokeWidth: 2,
-                            ),
-                          ],
-                        ),
-                        MarkerLayer(
-                          markers: [
-                            Marker(
-                              point: myLatLng,
-                              width: 40,
-                              height: 40,
-                              child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
-                            ),
-                            ..._sosLocations.entries.map((entry) {
-                              return Marker(
-                                point: entry.value,
-                                width: 50,
-                                height: 50,
-                                child: GestureDetector(
-                                  onTap: () {
-                                    final distance = const Distance().as(LengthUnit.Kilometer, myLatLng, entry.value);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('استغاثة من ${entry.key} | المسافة: ${distance.toStringAsFixed(2)} كم'),
-                                        backgroundColor: Colors.redAccent,
-                                      ),
-                                    );
-                                  },
-                                  child: const Icon(Icons.warning, color: Colors.redAccent, size: 40),
-                                ),
-                              );
-                            }).toList(),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _sosLocations.isEmpty 
-                      ? 'لا توجد استغاثات على الخريطة حالياً' 
-                      : 'يوجد ${_sosLocations.length} استغاثة. اضغط على أيقونة ⚠️ لحساب المسافة.',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    showDialog(context: context, builder: (ctx) => Directionality(textDirection: TextDirection.rtl, child: Dialog(
+      backgroundColor: const Color(0xFF1E1E1E), insetPadding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Container(height: 450, padding: const EdgeInsets.all(12), child: Column(children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          const Text('🗺️ الخريطة المصغرة', style: TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
+          IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
+        ]), const Divider(color: Colors.grey),
+        Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(12), child: FlutterMap(
+          options: MapOptions(initialCenter: myLatLng, initialZoom: 14.0),
+          children: [
+            TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'com.elnaseh.app'),
+            CircleLayer(circles: [CircleMarker(point: myLatLng, radius: 100, color: Colors.cyanAccent.withOpacity(0.2), borderColor: Colors.cyanAccent, borderStrokeWidth: 2)]),
+            MarkerLayer(markers: [
+              Marker(point: myLatLng, width: 40, height: 40, child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 30)),
+              ..._sosLocations.entries.map((entry) => Marker(point: entry.value, width: 50, height: 50, child: GestureDetector(
+                onTap: () {
+                  final distance = const Distance().as(LengthUnit.Kilometer, myLatLng, entry.value);
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('استغاثة من ${entry.key} | المسافة: ${distance.toStringAsFixed(2)} كم'), backgroundColor: Colors.redAccent));
+                },
+                child: const Icon(Icons.warning, color: Colors.redAccent, size: 40),
+              ))).toList(),
+            ]),
+          ],
+        ))),
+        const SizedBox(height: 8),
+        Text(_sosLocations.isEmpty ? 'لا توجد استغاثات على الخريطة حالياً' : 'يوجد ${_sosLocations.length} استغاثة. اضغط على أيقونة ⚠️ لحساب المسافة.', style: const TextStyle(color: Colors.white70, fontSize: 12), textAlign: TextAlign.center),
+      ])),
+    )));
   }
 
   @override
   void dispose() {
     _discoveryTimer?.cancel(); _stopDiscoveryTimer?.cancel(); _activeSosIdResetTimer?.cancel(); _logController.close();
     Nearby().stopAdvertising(); Nearby().stopDiscovery(); Nearby().stopAllEndpoints();
-    _sweepController.dispose(); _pulseController.dispose();
-    super.dispose();
+    _sweepController.dispose(); _pulseController.dispose(); super.dispose();
   }
 
   @override
@@ -637,27 +505,16 @@ class _RadarScreenState extends State<RadarScreen>
       appBar: AppBar(
         title: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 28), const SizedBox(width: 10),
-          ShaderMask(
-            shaderCallback: (bounds) => const LinearGradient(colors: [Colors.cyanAccent, Colors.white, Colors.cyanAccent], begin: Alignment.topLeft, end: Alignment.bottomRight).createShader(bounds),
-            child: const Text('الناصح', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: 1.5)),
-          ),
+          ShaderMask(shaderCallback: (bounds) => const LinearGradient(colors: [Colors.cyanAccent, Colors.white, Colors.cyanAccent], begin: Alignment.topLeft, end: Alignment.bottomRight).createShader(bounds), child: const Text('الناصح', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: 1.5))),
         ]),
         centerTitle: true, backgroundColor: Colors.transparent, elevation: 0, iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
           IconButton(icon: const Icon(Icons.help_outline, color: Colors.cyanAccent), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const HelpScreen()))),
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert, color: Colors.cyanAccent), color: const Color(0xFF1E1E1E),
-            onSelected: (value) { 
-              switch (value) { 
-                case 'key': _showKeySettings(); break; 
-                case 'log': _showLog(); break; 
-                case 'ttl': _showTtlSelector(); break; 
-                case 'test': _testIncomingSos(); break; 
-                case 'map': _showMiniMap(); break; 
-              } 
-            },
+            onSelected: (value) { switch (value) { case 'key': _showKeySettings(); break; case 'log': _showLog(); break; case 'ttl': _showTtlSelector(); break; case 'test': _testIncomingSos(); break; case 'map': _showMiniMap(); break; } },
             itemBuilder: (ctx) => const [
               PopupMenuItem(value: 'key', child: ListTile(leading: Icon(Icons.vpn_key, color: Colors.cyanAccent), title: Text('مفتاح التشفير', style: TextStyle(color: Colors.white)))),
               PopupMenuItem(value: 'log', child: ListTile(leading: Icon(Icons.history, color: Colors.cyanAccent), title: Text('سجل الرسائل', style: TextStyle(color: Colors.white)))),
               PopupMenuItem(value: 'ttl', child: ListTile(leading: Icon(Icons.wifi_tethering, color: Colors.cyanAccent), title: Text('قوة بث الرسالة', style: TextStyle(color: Colors.white)))),
-              PopupMenuItem
+              PopupMenuItem(value: 'test', child: ListTile(leading: Icon(Icons.auto_awesome, color: Colors.amberAccent), title: Text('رسالة تجريبية
