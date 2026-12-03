@@ -7,7 +7,9 @@ import 'dart:typed_data';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -37,6 +39,8 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   final LinkedHashSet<String> _processedMessageIds = LinkedHashSet<String>();
   final List<SosMessage> _messageLog = [];
   final Set<String> _linkedEndpoints = {};
+  final Map<String, LatLng> _sosLocations = {};
+  Position? _myLastPosition;
 
   Timer? _discoveryTimer;
   Timer? _stopDiscoveryTimer;
@@ -123,6 +127,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       return;
     }
 
+    _getCurrentLocation();
     await _startAdvertising();
     _startDiscoveryWithTimer();
   }
@@ -321,6 +326,12 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
     }
   }
 
+  // ✅ دالة حساب المسافة
+  double? _getDistance(double lat, double lng) {
+    if (_myLastPosition == null) return null;
+    return Geolocator.distanceBetween(_myLastPosition!.latitude, _myLastPosition!.longitude, lat, lng);
+  }
+
   Future<void> _sendSosBroadcast() async {
     if (_targets.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -429,6 +440,9 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   void _handleIncomingMessage(SosMessage msg, String fromEndpointId) {
     if (msg.type == 'SOS') {
       _sendAck(msg.id, msg.sender, fromEndpointId);
+      if (msg.lat != null && msg.lng != null) {
+        _sosLocations[msg.id] = LatLng(msg.lat!, msg.lng!);
+      }
     }
     if (_processedMessageIds.contains(msg.id)) return;
     _processedMessageIds.add(msg.id);
@@ -505,6 +519,12 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
 
   void _showSosReceived(SosMessage msg) {
     if (!mounted) return;
+    // ✅ حساب المسافة
+    double? distance;
+    if (msg.lat != null && msg.lng != null) {
+      distance = _getDistance(msg.lat!, msg.lng!);
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -516,7 +536,13 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
           children: [
             Text(msg.content, style: const TextStyle(color: Colors.white, fontSize: 16)),
             if (msg.lat != null && msg.lng != null)
-              const Padding(padding: EdgeInsets.only(top: 8), child: Text('📍 الموقع الجغرافي متوفر', style: TextStyle(color: Colors.cyanAccent, fontSize: 12))),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '📍 الموقع الجغرافي متوفر${distance != null ? ' (على بعد ${distance.toStringAsFixed(0)} متر)' : ''}',
+                  style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                ),
+              ),
           ],
         ),
         actions: [
@@ -617,6 +643,61 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
     }
   }
 
+  // ✅ دالة عرض الخريطة
+  void _showMap() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.7,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('🗺️ خريطة الاستغاثات', style: TextStyle(color: Colors.cyanAccent, fontSize: 20, fontWeight: FontWeight.bold)),
+            ),
+            Expanded(
+              child: FlutterMap(
+                options: MapOptions(
+                  initialCenter: _myLastPosition != null 
+                      ? LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude) 
+                      : const LatLng(24.7136, 46.6753),
+                  initialZoom: 12,
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.elnaseh.app',
+                  ),
+                  MarkerLayer(
+                    markers: _sosLocations.entries.map((e) => Marker(
+                      point: e.value,
+                      width: 40,
+                      height: 40,
+                      child: const Icon(Icons.warning, color: Colors.redAccent, size: 40),
+                    )).toList(),
+                  ),
+                  if (_myLastPosition != null)
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude),
+                          width: 40,
+                          height: 40,
+                          child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 40),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _discoveryTimer?.cancel();
@@ -651,6 +732,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.cyanAccent),
         actions: [
+          IconButton(icon: const Icon(Icons.map, color: Colors.greenAccent), tooltip: 'الخريطة', onPressed: _showMap),
           IconButton(icon: const Icon(Icons.auto_awesome, color: Colors.amberAccent), tooltip: 'اختبار', onPressed: _testIncomingSos),
           IconButton(icon: const Icon(Icons.vpn_key), onPressed: _showKeySettings),
           IconButton(icon: const Icon(Icons.history), onPressed: _showLog),
@@ -742,14 +824,4 @@ class RadarGridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = Colors.cyanAccent.withOpacity(0.15)..strokeWidth = 1.0..style = PaintingStyle.stroke;
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2;
-    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), paint);
-    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), paint);
-    canvas.drawLine(Offset(0, 0), Offset(size.width, size.height), paint);
-    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), paint);
-    canvas.drawCircle(center, radius, paint);
-  }
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
+    final center = Offset
