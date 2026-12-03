@@ -1,950 +1,886 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
-import 'package:nearby_connections/nearby_connections.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:torch_light/torch_light.dart';
+import 'package:vibration/vibration.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
-import '../crypto_helper.dart';
-import '../database_helper.dart';
-import 'radar_helpers.dart';
 
-class RadarScreen extends StatefulWidget {
-  const RadarScreen({super.key});
+import 'radar_screen.dart';
+import '../post_studio_screen.dart';
+
+class HomeScreenV9 extends StatefulWidget {
+  const HomeScreenV9({super.key});
   @override
-  State<RadarScreen> createState() => _RadarScreenState();
+  State<HomeScreenV9> createState() => _HomeScreenV9State();
 }
 
-class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin {
-  late AnimationController _sweepController;
-  late AnimationController _pulseController;
-  final List<Map<String, dynamic>> _targets = [];
-  bool _isScanning = false,
-      _isAdvertising = false,
-      _isSosSending = false,
-      _discoveryInProgress = false,
-      _showInstructions = true;
+class _HomeScreenV9State extends State<HomeScreenV9> {
+  static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
+  static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
+  static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
+  static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
+  static const String _postDraftKey = 'elnaseh_post_draft_v1';
+  static const String _adminCode = "Abiromri2014";
 
-  final LinkedHashSet<String> _processedMessageIds = LinkedHashSet<String>();
-  final List<SosMessage> _messageLog = [];
-  final Set<String> _linkedEndpoints = {},
-      _syncingPeers = {},
-      _connectingTo = {};
-  final StreamController<List<SosMessage>> _logController =
-      StreamController<List<SosMessage>>.broadcast();
+  static final List<dynamic> _radioPresets = [
+    {'name': 'إذاعة القرآن الكريم - السعودية', 'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv'},
+    {'name': 'إذاعة الرياض', 'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv'},
+    {'name': 'إذاعة نداء الإسلام', 'url': 'https://stream.radiojar.com/4g6w9p7tvzuvv'},
+    {'name': 'موزاييك FM - تونس', 'url': 'https://radio.mosaiquefm.net/mosalive'},
+    {'name': 'الإذاعة الوطنية - تونس', 'url': 'https://rtstream.radionationale.tn/live'},
+    {'name': 'إذاعة الشباب - تونس', 'url': 'https://rtstream.radiojeunes.tn/live'},
+  ];
 
-  Timer? _discoveryTimer, _stopDiscoveryTimer, _activeSosIdResetTimer;
+  int _currentIndex = 0;
+  int _activeRadioIndex = 0;
+  String _selectedCategory = 'الكل';
+  final PageController _pageController = PageController();
 
-  String _userName = "مستخدم", _deviceId = "", _sharedKey = "Elnaseh_Key_1";
-  int _maxTtl = 5;
-  Position? _myLastPosition;
-  final Map<String, LatLng> _sosLocations = {};
+  bool _isSosActive = false;
+  bool _isFlashOn = false;
+  bool _isTogglingSos = false;
+  bool _isRadioActive = false;
+  bool _isRadioLoading = false;
+  bool _hasSavedDraft = false;
+  bool _isAdmin = false;
 
-  static const Map<String, int> _ttlOptions = {
-    'قريب جداً (للأجهزة المحيطة فقط)': 3,
-    'متوازن (عبر بعض الأجهزة الوسيطة)': 5,
-    'بعيد (لمسافة طويلة)': 10,
-    'طوارئ قصوى': 15,
-  };
+  List<String> _radioFrequencies = [
+    'إذاعة القرآن الكريم - السعودية',
+    'إذاعة الرياض',
+    'موزاييك FM - تونس',
+  ];
 
-  final Strategy strategy = Strategy.P2P_CLUSTER;
-  final String serviceId = "com.elnaseh.app";
-  static const double _targetRadius = 180.0;
-  static const int _maxTargets = 20, _maxProcessedIds = 1000, _maxLogSize = 200;
-  static const Duration _ackTimeout = Duration(seconds: 8);
-  static const String _dummyEndpoint = "dummy_endpoint";
-  String? _activeSosId;
-  final Set<String> _ackedNames = {};
+  List<String> _radioUrls = [
+    'https://stream.radiojar.com/8s5u5t6tvzuvv',
+    'https://stream.radiojar.com/2x5z8n9tvzuvv',
+    'https://radio.mosaiquefm.net/mosalive',
+  ];
 
-  final Map<String, Completer<bool>> _connectionWaiters = {};
+  List<String> _dynamicCategories = ['الكل'];
+
+  Timer? _flashTimer;
+  Timer? _vibrationTimer;
+
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  final AudioPlayer _radioPlayer = AudioPlayer();
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   @override
   void initState() {
     super.initState();
-    _sweepController = AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
-    _pulseController = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat(reverse: true);
-    _loadPrefs().then((_) {
-      if (!mounted) return;
-      _initNearby();
-      if (_showInstructions) {
-        Future.delayed(const Duration(milliseconds: 500), () {
-          if (mounted) Navigator.push(context, MaterialPageRoute(builder: (context) => const HelpScreen()));
-        });
-      }
-    });
+    _fetchCategories();
+    _loadRadioSettings();
+    _checkDraftStatus();
   }
 
-  Future<void> _loadPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      _userName = prefs.getString('userName') ?? "مستخدم";
-      _maxTtl = prefs.getInt('maxTtl') ?? 5;
-      _showInstructions = prefs.getBool('showInstructions') ?? true;
-      var savedId = prefs.getString('deviceId');
-      if (savedId == null || savedId.isEmpty) {
-        savedId = CryptoHelper.generateRandomKey().substring(0, 8);
-        prefs.setString('deviceId', savedId);
-      }
-      _deviceId = savedId;
-      final savedKey = prefs.getString('sharedKey');
-      if (savedKey == null || savedKey.isEmpty) {
-        _sharedKey = CryptoHelper.generateRandomKey();
-        prefs.setString('sharedKey', _sharedKey);
-      } else {
-        _sharedKey = savedKey;
-      }
-    });
+  @override
+  void dispose() {
+    _flashTimer?.cancel();
+    _vibrationTimer?.cancel();
+    _pageController.dispose();
+    _audioPlayer.dispose();
+    _radioPlayer.dispose();
+    TorchLight.disableTorch().catchError((_) {});
+    Vibration.cancel().catchError((_) {});
+    super.dispose();
   }
 
-  Future<void> _initNearby() async {
-    final statuses = await [
-      Permission.location,
-      Permission.bluetooth,
-      Permission.bluetoothScan,
-      Permission.bluetoothAdvertise,
-      Permission.bluetoothConnect,
-      Permission.nearbyWifiDevices,
-    ].request();
-    final granted = (statuses[Permission.location]?.isGranted ?? false) &&
-        (statuses[Permission.bluetoothScan]?.isGranted ?? false);
-    if (!granted) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('يجب منح أذونات الموقع والبلوتوث'),
-            backgroundColor: Colors.orange));
-      }
-      return;
-    }
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('⚠️ يرجى تشغيل خدمة الموقع (GPS)!'),
-            backgroundColor: Colors.red,
-            duration: Duration(seconds: 10)));
-      }
-      return;
-    }
-    await _startAdvertising();
-    _scheduleNextDiscovery();
-  }
-
-  Future<void> _startAdvertising() async {
-    if (_isAdvertising) return;
+  Future<void> _checkDraftStatus() async {
     try {
-      await Nearby().startAdvertising(
-        "Elnaseh_${_deviceId}_$_userName",
-        strategy,
-        onConnectionInitiated: (id, info) async {
-          await Nearby().acceptConnection(
-            id,
-            onPayLoadRecieved: (endpointId, payload) {
-              if (payload.type == PayloadType.BYTES && payload.bytes != null) {
-                _onPayloadReceived(endpointId, payload.bytes!);
-              }
-            },
-            onPayloadTransferUpdate: (_, __) {},
-          );
-        },
-        onConnectionResult: (id, status) {
-          if (status == Status.CONNECTED) {
-            _linkedEndpoints.add(id);
-            _refreshTargetColor(id, Colors.cyanAccent);
-            _connectionWaiters[id]?.complete(true);
-            _connectionWaiters.remove(id);
-            _syncMessagesWithPeer(id);
-          } else {
-            _connectionWaiters[id]?.complete(false);
-            _connectionWaiters.remove(id);
-          }
-        },
-        onDisconnected: (id) {
-          _linkedEndpoints.remove(id);
-          if (mounted) setState(() => _targets.removeWhere((t) => t['id'] == id));
-        },
-        serviceId: serviceId,
-      );
-      if (mounted) setState(() => _isAdvertising = true);
-    } catch (e) {
-      debugPrint("❌ فشل الإعلان: $e");
-    }
-  }
-
-  void _scheduleNextDiscovery() {
-    _discoveryTimer?.cancel();
-    _discoveryTimer = Timer(const Duration(seconds: 35), () async {
-      await _startDiscovery();
-      if (mounted) _scheduleNextDiscovery();
-    });
-  }
-
-  Future<void> _startDiscovery() async {
-    if (_discoveryInProgress || !mounted) return;
-    _discoveryInProgress = true;
-    try {
-      await Nearby().stopDiscovery().timeout(const Duration(seconds: 2)).catchError((_) {});
-      if (!mounted) return;
-      setState(() => _isScanning = true);
-      await Nearby().startDiscovery(
-        _userName,
-        strategy,
-        onEndpointFound: (id, name, svcId) {
-          if (svcId != serviceId || _targets.any((t) => t['id'] == id)) return;
-          if (mounted) {
-            setState(() {
-              if (_targets.length >= _maxTargets) _targets.removeAt(0);
-              final angle = (_targets.length % 8) * (2 * pi / 8) - (pi / 2);
-              _targets.add({
-                'id': id,
-                'name': name.split('_').last,
-                'angle': angle + Random().nextDouble() * 0.15,
-                'radius': _targetRadius,
-                'color': Colors.amberAccent,
-              });
-            });
-          }
-          Future.delayed(const Duration(milliseconds: 500), () {
-            if (mounted && _targets.any((t) => t['id'] == id) && !_linkedEndpoints.contains(id)) {
-              _ensureConnected(id);
-            }
-          });
-        },
-        onEndpointLost: (id) {
-          _linkedEndpoints.remove(id);
-          if (mounted) setState(() => _targets.removeWhere((t) => t['id'] == id));
-        },
-        serviceId: serviceId,
-      );
-      _stopDiscoveryTimer?.cancel();
-      _stopDiscoveryTimer = Timer(const Duration(seconds: 30), () async {
-        await Nearby().stopDiscovery().timeout(const Duration(seconds: 2)).catchError((_) {});
-        if (mounted) setState(() => _isScanning = false);
-      });
-    } catch (e) {
-      if (mounted) setState(() => _isScanning = false);
-    } finally {
-      _discoveryInProgress = false;
-    }
-  }
-
-  Future<bool> _ensureConnected(String endpointId) async {
-    if (_linkedEndpoints.contains(endpointId)) return true;
-    if (_connectingTo.contains(endpointId)) {
-      final waiter = _connectionWaiters.putIfAbsent(endpointId, () => Completer<bool>());
-      return waiter.future.timeout(const Duration(seconds: 10), onTimeout: () => false);
-    }
-    _connectingTo.add(endpointId);
-    final waiter = _connectionWaiters.putIfAbsent(endpointId, () => Completer<bool>());
-    try {
-      await Nearby().requestConnection(
-        _userName,
-        endpointId,
-        onConnectionInitiated: (id, info) async {
-          await Nearby().acceptConnection(
-            id,
-            onPayLoadRecieved: (epid, payload) {
-              if (payload.type == PayloadType.BYTES && payload.bytes != null) {
-                _onPayloadReceived(epid, payload.bytes!);
-              }
-            },
-            onPayloadTransferUpdate: (_, __) {},
-          );
-        },
-        onConnectionResult: (id, status) {
-          if (status == Status.CONNECTED) {
-            _linkedEndpoints.add(id);
-            _refreshTargetColor(id, Colors.cyanAccent);
-            _connectionWaiters[id]?.complete(true);
-            _connectionWaiters.remove(id);
-            _syncMessagesWithPeer(id);
-          } else {
-            _connectionWaiters[id]?.complete(false);
-            _connectionWaiters.remove(id);
-          }
-        },
-        onDisconnected: (id) {
-          _linkedEndpoints.remove(id);
-          if (mounted) setState(() => _targets.removeWhere((t) => t['id'] == id));
-        },
-      ).timeout(const Duration(seconds: 10));
-      return await waiter.future.timeout(const Duration(seconds: 10), onTimeout: () => false);
-    } catch (e) {
-      _connectionWaiters.remove(endpointId);
-      if (mounted) setState(() => _targets.removeWhere((t) => t['id'] == endpointId));
-      return false;
-    } finally {
-      _connectingTo.remove(endpointId);
-    }
-  }
-
-  void _refreshTargetColor(String endpointId, Color color) {
-    if (!mounted) return;
-    setState(() {
-      for (final t in _targets) {
-        if (t['id'] == endpointId) t['color'] = color;
-      }
-    });
-  }
-
-  Future<void> _syncMessagesWithPeer(String endpointId) async {
-    if (_syncingPeers.contains(endpointId)) return;
-    _syncingPeers.add(endpointId);
-    try {
-      final unsent = await DatabaseHelper.instance.getUnsentMessages(endpointId);
-      for (final rawMsg in unsent) {
-        if (!mounted) return;
-        final packet = MeshPacket(
-          messageId: rawMsg['id'] as String,
-          senderId: _deviceId,
-          senderName: rawMsg['sender'] as String,
-          targetId: "ALL",
-          ttl: rawMsg['ttl'] as int,
-          type: rawMsg['type'] as String,
-          timestampMs: rawMsg['timestampMs'] as int,
-          encryptedPayload: CryptoHelper.encrypt(rawMsg['content'] as String, _sharedKey),
-          lat: rawMsg['lat'] != null ? (rawMsg['lat'] as num).toDouble() : null,
-          lng: rawMsg['lng'] != null ? (rawMsg['lng'] as num).toDouble() : null,
-        );
-        if (await _sendWithRetry(endpointId, Uint8List.fromList(utf8.encode(packet.encodePacket())))) {
-          await DatabaseHelper.instance.markAsSent(packet.messageId, endpointId);
+      final prefs = await SharedPreferences.getInstance();
+      final rawDraft = prefs.getString(_postDraftKey);
+      bool found = false;
+      if (rawDraft != null && rawDraft.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawDraft);
+        if (decoded is Map) {
+          final content = (decoded['content'] ?? '').toString().trim();
+          final title = (decoded['title'] ?? '').toString().trim();
+          final imageUrl = (decoded['image_url'] ?? '').toString().trim();
+          found = content.isNotEmpty || title.isNotEmpty || imageUrl.isNotEmpty;
         }
       }
-    } catch (e) {
-      debugPrint("فشل المزامنة: $e");
-    } finally {
-      _syncingPeers.remove(endpointId);
-    }
+      if (mounted) setState(() => _hasSavedDraft = found);
+    } catch (_) {}
   }
 
-  Future<bool> _sendWithRetry(String endpointId, Uint8List data) async {
-    for (int attempt = 1; attempt <= 3; attempt++) {
-      try {
-        if (!_linkedEndpoints.contains(endpointId)) {
-          final ok = await _ensureConnected(endpointId);
-          if (!ok) {
-            await Future.delayed(Duration(milliseconds: 300 * attempt));
-            continue;
-          }
-        }
-        await Nearby().sendBytesPayload(endpointId, data);
-        return true;
-      } catch (e) {
-        await Future.delayed(Duration(milliseconds: 300 * attempt));
-      }
-    }
-    return false;
+  Future<void> _openPostStudio() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
+    await _checkDraftStatus();
   }
 
-  Future<Position?> _getCurrentLocation() async {
-    if (!await Geolocator.isLocationServiceEnabled()) return null;
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
-    if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return null;
-    try {
-      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 8));
-      _myLastPosition = pos;
-      return pos;
-    } catch (_) {
-      try {
-        final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.medium).timeout(const Duration(seconds: 12));
-        _myLastPosition = pos;
-        return pos;
-      } catch (_) {
-        final last = await Geolocator.getLastKnownPosition();
-        if (last != null) _myLastPosition = last;
-        return last;
-      }
-    }
-  }
+  Future<void> _deletePost(Map<String, dynamic> post) async {
+    final String? postId = post['id']?.toString();
+    if (postId == null || postId.isEmpty) return;
 
-  Future<void> _sendSosBroadcast() async {
-    if (_targets.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('لا توجد أجهزة قريبة (جرب زر الاختبار ✨)'),
-          backgroundColor: Colors.orange));
-      return;
-    }
-    final customMessage = await _askForMessage();
-    if (customMessage == null || customMessage.trim().isEmpty) return;
-    final targetsSnapshot = List<Map<String, dynamic>>.from(_targets);
-    setState(() {
-      _isSosSending = true;
-      _ackedNames.clear();
-    });
-    HapticFeedback.heavyImpact();
-    final pos = await _getCurrentLocation();
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final messageId = '${now}_${Random().nextInt(9999)}';
-    final packet = MeshPacket(
-      messageId: messageId,
-      senderId: _deviceId,
-      senderName: _userName,
-      targetId: "ALL",
-      ttl: _maxTtl,
-      type: 'SOS',
-      timestampMs: now,
-      encryptedPayload: CryptoHelper.encrypt(customMessage.trim(), _sharedKey),
-      lat: pos?.latitude,
-      lng: pos?.longitude,
-    );
-    _processedMessageIds.add(messageId);
-    _activeSosId = messageId;
-    _activeSosIdResetTimer?.cancel();
-    await DatabaseHelper.instance.saveMessage({
-      'id': packet.messageId,
-      'sender': packet.senderName,
-      'content': customMessage.trim(),
-      'ttl': packet.ttl,
-      'lat': packet.lat,
-      'lng': packet.lng,
-      'timestampMs': packet.timestampMs,
-      'type': packet.type,
-    });
-    final data = Uint8List.fromList(utf8.encode(packet.encodePacket()));
-    await Future.wait(targetsSnapshot.map((t) => _sendWithRetry(t['id'], data)));
-    await Future.delayed(_ackTimeout);
-    if (!mounted) return;
-    setState(() => _isSosSending = false);
-    final ackedCount = _ackedNames.length, total = targetsSnapshot.length;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(ackedCount == 0
-          ? '⚠️ لم يصل التأكيد من أي جهاز'
-          : '✅ وصل التأكيد من $ackedCount من $total أجهزة'),
-      backgroundColor: ackedCount == 0 ? Colors.red : Colors.green,
-      duration: const Duration(seconds: 5),
-    ));
-    _activeSosIdResetTimer = Timer(const Duration(seconds: 60), () {
-      if (mounted) setState(() => _activeSosId = null);
-    });
-  }
-
-  Future<String?> _askForMessage() async {
-    final controller = TextEditingController();
-    try {
-      return await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
           backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('إرسال نداء استغاثة', style: TextStyle(color: Colors.cyanAccent)),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            style: const TextStyle(color: Colors.white),
-            maxLength: 200,
-            decoration: const InputDecoration(hintText: 'اكتب رسالتك هنا...', hintStyle: TextStyle(color: Colors.grey)),
-          ),
+          title: const Text('حذف المنشور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: const Text('هل أنت متأكد من حذف هذا المنشور نهائياً؟', style: TextStyle(color: Colors.white70)),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, null), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-              onPressed: () => Navigator.pop(context, controller.text),
-              child: const Text('إرسال', style: TextStyle(color: Colors.white)),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F), foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حذف'),
             ),
           ],
         ),
-      );
-    } finally {
-      controller.dispose();
-    }
-  }
-
-  void _onPayloadReceived(String fromEndpointId, Uint8List bytes) {
-    final packet = MeshPacket.tryDecodePacket(utf8.decode(bytes, allowMalformed: true));
-    if (packet == null) return;
-    if (packet.type != 'ACK' && packet.isExpired()) return;
-    if (packet.targetId != "ALL" && packet.targetId != _deviceId) {
-      _relayPacket(packet, fromEndpointId);
-      return;
-    }
-    final decryptedContent = CryptoHelper.decrypt(packet.encryptedPayload, _sharedKey);
-    if (decryptedContent == null) return;
-    
-    final msg = SosMessage(
-      id: packet.messageId,
-      sender: packet.senderName,
-      ttl: packet.ttl,
-      content: decryptedContent,
-      timestampMs: packet.timestampMs,
-      type: packet.type,
-      lat: packet.lat,
-      lng: packet.lng,
+      ),
     );
-    
-    _handleIncomingMessage(msg, fromEndpointId);
-    
-    if (packet.ttl > 1) {
-      _relayPacket(
-        MeshPacket(
-          messageId: packet.messageId,
-          senderId: packet.senderId,
-          senderName: packet.senderName,
-          targetId: packet.targetId,
-          ttl: packet.ttl - 1,
-          type: packet.type,
-          timestampMs: packet.timestampMs,
-          encryptedPayload: packet.encryptedPayload,
-          lat: packet.lat,
-          lng: packet.lng,
-        ),
-        fromEndpointId,
-      );
-    }
-  }
 
-  void _handleIncomingMessage(SosMessage msg, String fromEndpointId) {
-    final alreadyProcessed = _processedMessageIds.contains(msg.id);
+    if (confirmed != true) return;
 
-    if (msg.type == 'SOS') {
-      if (!alreadyProcessed) {
-        _sendAck(msg.id, msg.sender, fromEndpointId);
-        if (msg.lat != null && msg.lng != null) {
-          _sosLocations[msg.sender] = LatLng(msg.lat!, msg.lng!);
-        }
+    try {
+      await _firestore.collection('announcements').doc(postId).delete();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: Color(0xFF1E1E1E)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: const Color(0xFFD32F2F)));
       }
     }
+  }
 
-    if (alreadyProcessed) return;
+  Future<void> _loadRadioSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedList = prefs.getStringList(_radioFreqsKey);
+      final savedUrls = prefs.getStringList(_radioUrlsKey);
+      final savedIndex = prefs.getInt(_activeRadioIndexKey);
+      if (mounted) {
+        setState(() {
+          if (savedList != null && savedList.length == 3) _radioFrequencies = savedList;
+          if (savedUrls != null && savedUrls.length == 3) _radioUrls = savedUrls;
+          if (savedIndex != null && savedIndex >= 0 && savedIndex < 3) _activeRadioIndex = savedIndex;
+        });
+      }
+    } catch (_) {}
+  }
 
-    _processedMessageIds.add(msg.id);
-    if (_processedMessageIds.length > _maxProcessedIds) {
-      _processedMessageIds.remove(_processedMessageIds.first);
+  Future<void> _saveRadioSettings(List<String> freqs, List<String> urls, int activeIdx) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_radioFreqsKey, freqs);
+      await prefs.setStringList(_radioUrlsKey, urls);
+      await prefs.setInt(_activeRadioIndexKey, activeIdx);
+    } catch (_) {}
+  }
+
+  Future<void> _stopRadioPlayback() async {
+    try {
+      await _radioPlayer.stop();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _isRadioActive = false;
+        _isRadioLoading = false;
+      });
+    }
+  }
+
+  Future<void> _playSelectedRadio(int index) async {
+    if (index < 0 || index >= _radioUrls.length) return;
+    final String streamUrl = _radioUrls[index].trim();
+    final String stationName = _radioFrequencies[index].trim();
+
+    if (_isSosActive) await _toggleSos();
+
+    if (mounted) {
+      setState(() {
+        _activeRadioIndex = index;
+        _isRadioActive = true;
+        _isRadioLoading = true;
+      });
     }
 
-    DatabaseHelper.instance.saveMessage({
-      'id': msg.id,
-      'sender': msg.sender,
-      'content': msg.content,
-      'ttl': msg.ttl,
-      'lat': msg.lat,
-      'lng': msg.lng,
-      'timestampMs': msg.timestampMs,
-      'type': msg.type,
-    });
-    
-    if (fromEndpointId != _dummyEndpoint) {
-      DatabaseHelper.instance.markAsSent(msg.id, fromEndpointId);
-    }
-
-    if (msg.type == 'ACK') {
-      if (_activeSosId != null && msg.content == _activeSosId) {
-        if (mounted) setState(() => _ackedNames.add(msg.sender));
+    if (streamUrl.isEmpty) {
+      if (mounted) {
+        setState(() => _isRadioLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: const Color(0xFFD32F2F)));
       }
       return;
     }
 
-    _messageLog.add(msg);
-    if (_messageLog.length > _maxLogSize) {
-      _messageLog.removeRange(0, _messageLog.length - _maxLogSize);
+    try {
+      await _radioPlayer.stop();
+      await _radioPlayer.setVolume(1.0);
+      await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
+      if (mounted) {
+        setState(() => _isRadioLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: const Color(0xFF1E88E5)));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isRadioLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: const Color(0xFFD32F2F)));
+      }
     }
-    if (!_logController.isClosed) _logController.add(List.of(_messageLog));
-    
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _alertSosReceived();
-      _showSosReceived(msg);
-    });
   }
 
-  Future<void> _sendAck(String forMessageId, String toSender, String toEndpointId) async {
-    if (toEndpointId == _dummyEndpoint) return;
-    final packet = MeshPacket(
-      messageId: 'ack_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(999)}',
-      senderId: _deviceId,
-      senderName: _userName,
-      targetId: toSender,
-      ttl: 1,
-      type: 'ACK',
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
-      encryptedPayload: CryptoHelper.encrypt(forMessageId, _sharedKey),
-    );
-    await _sendWithRetry(toEndpointId, Uint8List.fromList(utf8.encode(packet.encodePacket())));
+  Future<void> _fetchCategories() async {
+    try {
+      final QuerySnapshot snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
+      final List<String> fetchedCats = ['الكل'];
+      for (var doc in snapshot.docs) {
+        final data = doc.data() as Map<String, dynamic>?;
+        if (data != null && data['name'] != null) fetchedCats.add(data['name'].toString());
+      }
+      if (mounted) setState(() => _dynamicCategories = fetchedCats);
+    } catch (e) {
+      debugPrint("Categories Error: $e");
+    }
   }
 
-  Future<void> _relayPacket(MeshPacket packet, String excludeEndpointId) async {
-    final others = List<Map<String, dynamic>>.from(_targets).where((t) => t['id'] != excludeEndpointId);
-    await Future.wait(others.map((t) => _sendWithRetry(t['id'], Uint8List.fromList(utf8.encode(packet.encodePacket())))));
-  }
-
-  Future<void> _alertSosReceived() async {
-    HapticFeedback.vibrate();
-    HapticFeedback.heavyImpact();
-    SystemSound.play(SystemSoundType.alert);
-    Future.delayed(const Duration(milliseconds: 400), () => HapticFeedback.vibrate());
-    Future.delayed(const Duration(milliseconds: 800), () => HapticFeedback.vibrate());
-    Future.delayed(const Duration(milliseconds: 1200), () => HapticFeedback.vibrate());
-  }
-
-  void _showSosReceived(SosMessage msg) {
-    if (!mounted) return;
+  void _showAdminLoginDialog() {
+    final controller = TextEditingController();
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
-        title: Text('🚨 استغاثة من ${msg.sender}', style: const TextStyle(color: Colors.redAccent)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(msg.content, style: const TextStyle(color: Colors.white, fontSize: 16)),
-            if (msg.lat != null && msg.lng != null)
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('📍 الموقع الجغرافي متوفر', style: TextStyle(color: Colors.cyanAccent, fontSize: 12)),
-              ),
-          ],
+        title: const Text('دخول الناشرين', style: TextStyle(color: Colors.cyanAccent)),
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(hintText: 'أدخل الرمز السري'),
         ),
         actions: [
-          if (msg.lat != null && msg.lng != null)
-            TextButton.icon(
-              icon: const Icon(Icons.map, color: Colors.greenAccent),
-              label: const Text('عرض على الخريطة', style: TextStyle(color: Colors.greenAccent)),
-              onPressed: () async {
-                try {
-                  await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=${msg.lat},${msg.lng}'), mode: LaunchMode.externalApplication);
-                } catch (e) {
-                  if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('فشل فتح الخريطة: $e'), backgroundColor: Colors.red));
-                }
-              },
-            ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('حسناً', style: TextStyle(color: Colors.cyanAccent))),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          ElevatedButton(
+            onPressed: () async {
+              final bool isValid = controller.text.trim() == _adminCode;
+              if (isValid) setState(() => _isAdmin = true);
+              Navigator.pop(ctx);
+              if (isValid) await _checkDraftStatus();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'), backgroundColor: isValid ? Colors.green : Colors.red));
+              }
+            },
+            child: const Text('دخول'),
+          ),
         ],
       ),
     );
   }
 
-  Future<void> _testIncomingSos() async {
-    _handleIncomingMessage(
-      SosMessage(
-        id: 'test_${DateTime.now().millisecondsSinceEpoch}',
-        sender: "جهاز تجريبي",
-        ttl: 1,
-        content: "هذه رسالة اختبار! تأكد من أن الصوت والاهتزاز والخريطة تعمل.",
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        type: 'SOS',
-        lat: 24.7136,
-        lng: 46.6753,
-      ),
-      _dummyEndpoint,
-    );
+  void _startFlashLoop() {
+    _flashTimer?.cancel();
+    _flashTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
+      if (!_isSosActive) return;
+      try {
+        if (_isFlashOn) {
+          await TorchLight.disableTorch();
+          _isFlashOn = false;
+        } else {
+          await TorchLight.enableTorch();
+          _isFlashOn = true;
+        }
+      } catch (_) {}
+    });
   }
 
-  void _showLog() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: StreamBuilder<List<SosMessage>>(
-          stream: _logController.stream,
-          initialData: List.of(_messageLog),
-          builder: (context, snapshot) {
-            final log = snapshot.data ?? [];
-            return ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text('📜 سجل الرسائل', style: TextStyle(color: Colors.cyanAccent, fontSize: 20, fontWeight: FontWeight.bold)),
-                const Divider(color: Colors.grey),
-                if (log.isEmpty)
-                  const Padding(padding: EdgeInsets.all(20), child: Text('لا توجد رسائل بعد', style: TextStyle(color: Colors.grey)))
-                else
-                  ...log.reversed.map((m) => ListTile(
-                        leading: const Icon(Icons.warning, color: Colors.redAccent),
-                        title: Text('من: ${m.sender}', style: const TextStyle(color: Colors.cyanAccent)),
-                        subtitle: Text(m.content, style: const TextStyle(color: Colors.white70)),
-                        trailing: (m.lat != null && m.lng != null)
-                            ? IconButton(
-                                icon: const Icon(Icons.map, color: Colors.greenAccent),
-                                onPressed: () async {
-                                  final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}');
-                                  if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-                                })
-                            : null,
-                      )),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showTtlSelector() async {
-    final selected = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('مدى وصول الاستغاثة', style: TextStyle(color: Colors.cyanAccent)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('كلما زادت القيمة، انتقلت الرسالة عبر مسافة أطول وعبر أجهزة أكثر.', style: TextStyle(color: Colors.white70, fontSize: 12)),
-            const SizedBox(height: 10),
-            ..._ttlOptions.entries.map((entry) => ListTile(
-                  leading: Icon(entry.value == _maxTtl ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.grey),
-                  title: Text(entry.key, style: TextStyle(color: entry.value == _maxTtl ? Colors.cyanAccent : Colors.white)),
-                  onTap: () => Navigator.pop(ctx, entry.value),
-                )),
-          ],
-        ),
-      ),
-    );
-    if (selected != null) {
-      setState(() => _maxTtl = selected);
-      (await SharedPreferences.getInstance()).setInt('maxTtl', selected);
-    }
-  }
-
-  Future<void> _showKeySettings() async {
-    final controller = TextEditingController(text: _sharedKey);
+  Future<void> _pulseVibration() async {
+    if (!_isSosActive) return;
     try {
-      final result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('🔑 مفتاح التشفير', style: TextStyle(color: Colors.cyanAccent)),
-          content: TextField(
-            controller: controller,
-            style: const TextStyle(color: Colors.white),
-            maxLength: 32,
-            decoration: const InputDecoration(hintText: 'المفتاح', hintStyle: TextStyle(color: Colors.grey)),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent),
-              onPressed: () => Navigator.pop(ctx, controller.text),
-              child: const Text('حفظ', style: TextStyle(color: Colors.black)),
-            ),
-          ],
-        ),
-      );
-      if (result != null && result.trim().isNotEmpty) {
-        setState(() => _sharedKey = result.trim());
-        (await SharedPreferences.getInstance()).setString('sharedKey', _sharedKey);
+      await Vibration.vibrate(duration: 850);
+    } catch (_) {}
+  }
+
+  void _startVibrationLoop() {
+    _vibrationTimer?.cancel();
+    _pulseVibration();
+    _vibrationTimer = Timer.periodic(const Duration(milliseconds: 1050), (_) {
+      if (!_isSosActive) return;
+      _pulseVibration();
+    });
+  }
+
+  Future<void> _toggleSos() async {
+    if (_isTogglingSos) return;
+    _isTogglingSos = true;
+
+    try {
+      if (!_isSosActive) {
+        if (_isRadioActive) await _stopRadioPlayback();
+        if (mounted) setState(() => _isSosActive = true);
+
+        try {
+          await _audioPlayer.stop();
+          await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+          await _audioPlayer.setVolume(1.0);
+          await _audioPlayer.play(AssetSource(_sosSoundAsset));
+        } catch (_) {}
+
+        _startVibrationLoop();
+        _startFlashLoop();
+      } else {
+        _flashTimer?.cancel();
+        _flashTimer = null;
+        _vibrationTimer?.cancel();
+        _vibrationTimer = null;
+
+        try { await _audioPlayer.stop(); } catch (_) {}
+        try { await Vibration.cancel(); } catch (_) {}
+        try { await TorchLight.disableTorch(); } catch (_) {}
+
+        _isFlashOn = false;
+        if (mounted) setState(() => _isSosActive = false);
       }
     } finally {
-      controller.dispose();
+      _isTogglingSos = false;
     }
   }
 
-  void _showMiniMap() {
-    if (_myLastPosition == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('جاري تحديد موقعك الحالي... يرجى المحاولة بعد قليل'), backgroundColor: Colors.orange));
-      _getCurrentLocation();
-      return;
-    }
-    final myLatLng = LatLng(_myLastPosition!.latitude, _myLastPosition!.longitude);
-    showDialog(
+  void _openRadioModal() {
+    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i]));
+    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i]));
+    int tempSelected = _activeRadioIndex;
+    bool tempActive = _isRadioActive;
+
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: Dialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          insetPadding: const EdgeInsets.all(16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          child: Container(
-            height: 450,
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(context).viewInsets.bottom + 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('🗺️ الخريطة المصغرة', style: TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
-                    IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
-                  ],
-                ),
-                const Divider(color: Colors.grey),
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: FlutterMap(
-                      options: MapOptions(initialCenter: myLatLng, initialZoom: 14.0),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        TileLayer(
-                          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.elnaseh.app',
-                        ),
-                        CircleLayer(
-                          circles: [
-                            CircleMarker(
-                              point: myLatLng,
-                              radius: 100,
-                              color: Colors.cyanAccent.withOpacity(0.2),
-                              borderColor: Colors.cyanAccent,
-                              borderStrokeWidth: 2,
-                            )
+                        const Row(
+                          children: [
+                            Icon(Icons.radio, color: Color(0xFF1E88E5), size: 26),
+                            SizedBox(width: 8),
+                            Text('إذاعات السعودية وتونس (3 قنوات)', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
                           ],
                         ),
-                        MarkerLayer(
-                          markers: [
-                            Marker(
-                              point: myLatLng,
-                              width: 40,
-                              height: 40,
-                              child: const Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
-                            ),
-                            ..._sosLocations.entries.map(
-                              (entry) => Marker(
-                                point: entry.value,
-                                width: 50,
-                                height: 50,
-                                child: GestureDetector(
-                                  onTap: () {
-                                    final distance = const Distance().as(LengthUnit.Kilometer, myLatLng, entry.value);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('استغاثة من ${entry.key} | المسافة: ${distance.toStringAsFixed(2)} كم'),
-                                        backgroundColor: Colors.redAccent,
-                                      ),
-                                    );
+                        Switch(
+                          value: tempActive,
+                          activeColor: const Color(0xFF1E88E5),
+                          onChanged: (val) => setModalState(() => tempActive = val),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('اختيار سريع لإذاعة في القناة المحددة:', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _radioPresets.map((preset) {
+                        return ActionChip(
+                          backgroundColor: const Color(0xFF121212),
+                          side: const BorderSide(color: Color(0xFF1E88E5)),
+                          label: Text(preset['name']?.toString() ?? '', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                          onPressed: () {
+                            setModalState(() {
+                              nameControllers[tempSelected].text = preset['name']?.toString() ?? '';
+                              urlControllers[tempSelected].text = preset['url']?.toString() ?? '';
+                              tempActive = true;
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    ...List.generate(3, (index) {
+                      final bool isChosen = tempSelected == index;
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF121212),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: isChosen ? const Color(0xFF1E88E5) : Colors.white12, width: isChosen ? 1.6 : 1),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Radio<int>(
+                                  value: index,
+                                  groupValue: tempSelected,
+                                  activeColor: const Color(0xFF1E88E5),
+                                  onChanged: (val) {
+                                    if (val != null) {
+                                      setModalState(() {
+                                        tempSelected = val;
+                                        tempActive = true;
+                                      });
+                                    }
                                   },
-                                  child: const Icon(Icons.warning, color: Colors.redAccent, size: 40),
                                 ),
+                                Text('قناة ${index + 1}', style: TextStyle(color: isChosen ? const Color(0xFF1E88E5) : Colors.white70, fontWeight: FontWeight.bold, fontSize: 13)),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    controller: nameControllers[index],
+                                    onChanged: (_) {
+                                      if (!tempActive) {
+                                        setModalState(() {
+                                          tempSelected = index;
+                                          tempActive = true;
+                                        });
+                                      }
+                                    },
+                                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                                    decoration: const InputDecoration(isDense: true, hintText: 'اسم الإذاعة أو الموجة...', hintStyle: TextStyle(color: Colors.white38), border: InputBorder.none),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(right: 12, left: 6),
+                              child: TextField(
+                                controller: urlControllers[index],
+                                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                                decoration: const InputDecoration(isDense: true, hintText: 'رابط البث المباشر (https://...)', hintStyle: TextStyle(color: Colors.white24), border: InputBorder.none),
                               ),
                             ),
                           ],
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E88E5), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(tempActive ? 'حفظ وتشغيل الإذاعة المختارة' : 'حفظ الاختيار وإيقاف البث', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                        onPressed: () async {
+                          final updatedNames = List.generate(3, (i) {
+                            final txt = nameControllers[i].text.trim();
+                            return txt.isEmpty ? _radioFrequencies[i] : txt;
+                          });
+                          final updatedUrls = List.generate(3, (i) {
+                            final txt = urlControllers[i].text.trim();
+                            return txt.isEmpty ? _radioUrls[i] : txt;
+                          });
+                          setState(() {
+                            _radioFrequencies = updatedNames;
+                            _radioUrls = updatedUrls;
+                            _activeRadioIndex = tempSelected;
+                          });
+                          await _saveRadioSettings(updatedNames, updatedUrls, tempSelected);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (tempActive) {
+                            await _playSelectedRadio(tempSelected);
+                          } else {
+                            await _stopRadioPlayback();
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showComments(Map<String, dynamic> post) {
+    final TextEditingController commentController = TextEditingController();
+    final List<dynamic> comments = List<dynamic>.from(post['comments_list'] ?? const []);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: Container(
+                height: MediaQuery.of(context).size.height * 0.6,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    const Divider(color: Colors.grey),
+                    Expanded(
+                      child: comments.isEmpty
+                          ? const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.grey)))
+                          : ListView.builder(
+                              itemCount: comments.length,
+                              itemBuilder: (context, index) {
+                                return ListTile(
+                                  leading: const Icon(Icons.person, color: Colors.cyanAccent),
+                                  title: Text(comments[index].toString(), style: const TextStyle(color: Colors.white)),
+                                );
+                              },
+                            ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: commentController,
+                            style: const TextStyle(color: Colors.white),
+                            decoration: const InputDecoration(
+                              hintText: 'أضف تعليقاً...',
+                              hintStyle: TextStyle(color: Colors.grey),
+                              border: OutlineInputBorder(),
+                              filled: true,
+                              fillColor: Color(0xFF121212),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.send, color: Colors.cyanAccent),
+                          onPressed: () async {
+                            final text = commentController.text.trim();
+                            if (text.isNotEmpty) {
+                              await _firestore.collection('announcements').doc(post['id']).update({
+                                'comments_list': FieldValue.arrayUnion([text]),
+                                'comments': FieldValue.increment(1),
+                              });
+                              setModalState(() {
+                                comments.add(text);
+                                commentController.clear();
+                              });
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Uint8List? _decodeBase64Image(dynamic rawImage) {
+    if (rawImage == null) return null;
+    final String str = rawImage.toString().trim();
+    if (str.isEmpty) return null;
+    try {
+      final String cleanBase64 = str.contains(',') ? str.split(',').last : str;
+      return base64Decode(cleanBase64);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF1E1E1E),
+        leading: PopupMenuButton<String>(
+          icon: const Icon(Icons.menu, color: Colors.white),
+          onSelected: (value) => setState(() => _selectedCategory = value),
+          itemBuilder: (context) => _dynamicCategories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
+        ),
+        title: GestureDetector(
+          onLongPress: _showAdminLoginDialog,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
+              _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
+              _buildCircleIcon(Icons.radar, Colors.white, () {
+                Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
+              }),
+              _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
+              _buildCircleIcon(Icons.notifications, Colors.white, () {}),
+            ],
+          ),
+        ),
+        actions: [
+          if (_isAdmin) ...[
+            IconButton(
+              tooltip: 'المسودة',
+              icon: Icon(Icons.drafts, color: _hasSavedDraft ? Colors.amberAccent : Colors.white70, size: 26),
+              onPressed: _openPostStudio,
+            ),
+            IconButton(
+              tooltip: 'نشر جديد',
+              icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
+              onPressed: _openPostStudio,
+            ),
+          ],
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        onTap: (index) => setState(() => _currentIndex = index),
+        backgroundColor: const Color(0xFF1E1E1E),
+        selectedItemColor: const Color(0xFF1E88E5),
+        unselectedItemColor: Colors.grey,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.campaign), label: 'المنشورات'),
+          BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'الدردشة'),
+          BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الأجهزة'),
+        ],
+      ),
+      body: Stack(
+        children: [
+          StreamBuilder<QuerySnapshot>(
+            stream: _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
+              }
+              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white)));
+              }
+
+              final filteredDocs = snapshot.data!.docs.where((doc) {
+                if (_selectedCategory == 'الكل') return true;
+                final data = doc.data() as Map<String, dynamic>;
+                return (data['tag'] ?? 'الكل').toString() == _selectedCategory;
+              }).toList();
+
+              if (filteredDocs.isEmpty) {
+                return const Center(child: Text('لا توجد منشورات في هذا القسم', style: TextStyle(color: Colors.white)));
+              }
+
+              return PageView.builder(
+                controller: _pageController,
+                scrollDirection: Axis.vertical,
+                itemCount: filteredDocs.length,
+                itemBuilder: (context, index) {
+                  final post = filteredDocs[index].data() as Map<String, dynamic>;
+                  post['id'] = filteredDocs[index].id;
+                  return _buildPost(post);
+                },
+              );
+            },
+          ),
+          if (_isRadioActive)
+            Positioned(
+              top: 10,
+              left: 86,
+              right: 72,
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: GestureDetector(
+                  onTap: _openRadioModal,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1E1E).withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: const Color(0xFF1E88E5), width: 1.2),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isRadioLoading)
+                          const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.cyanAccent))
+                        else
+                          const Icon(Icons.radio, color: Colors.cyanAccent, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _isRadioLoading ? 'جاري تشغيل: ${_radioFrequencies[_activeRadioIndex]}' : 'الإذاعة: ${_radioFrequencies[_activeRadioIndex]}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: _stopRadioPlayback,
+                          child: const Icon(Icons.stop_circle_outlined, color: Colors.redAccent, size: 18),
                         ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  _sosLocations.isEmpty ? 'لا توجد استغاثات على الخريطة حالياً' : 'يوجد ${_sosLocations.length} استغاثة. اضغط على ⚠️ لحساب المسافة.',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  textAlign: TextAlign.center,
-                ),
-              ],
+              ),
+            ),
+          Positioned(
+            left: 14,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FloatingActionButton(
+                    heroTag: 'sos_btn',
+                    onPressed: _toggleSos,
+                    backgroundColor: _isSosActive ? Colors.green : const Color(0xFFD32F2F),
+                    child: Container(
+                      width: 70,
+                      height: 70,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: _isSosActive ? [Colors.greenAccent, Colors.green] : [Colors.redAccent, const Color(0xFFB71C1C)],
+                        ),
+                      ),
+                      child: Center(
+                        child: Text(
+                          _isSosActive ? 'إيقاف' : 'SOS',
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 20),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  GestureDetector(
+                    onTap: _openRadioModal,
+                    child: Container(
+                      width: 58,
+                      height: 58,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isRadioActive ? const Color(0xFF1E88E5) : const Color(0xFF1E1E1E),
+                        border: Border.all(color: _isRadioActive ? Colors.cyanAccent : Colors.white24, width: 1.5),
+                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.55), blurRadius: 10, offset: const Offset(0, 4))],
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.radio, color: Colors.white, size: 20),
+                          const SizedBox(height: 2),
+                          Text(
+                            _isRadioActive ? _radioFrequencies[_activeRadioIndex] : 'راديو',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 
-  @override
-  void dispose() {
-    _discoveryTimer?.cancel();
-    _stopDiscoveryTimer?.cancel();
-    _activeSosIdResetTimer?.cancel();
-    _logController.close();
-    Nearby().stopAdvertising();
-    Nearby().stopDiscovery();
-    Nearby().stopAllEndpoints();
-    _sweepController.dispose();
-    _pulseController.dispose();
-    super.dispose();
+  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed) {
+    return GestureDetector(
+      onTap: onPressed,
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(colors: [color.withValues(alpha: 0.6), Colors.black.withValues(alpha: 0.8)]),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+        ),
+        child: Icon(icon, color: Colors.white, size: 22),
+      ),
+    );
   }
 
-    @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0A0E17),
-      appBar: AppBar(
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 28),
-            const SizedBox(width: 10),
-            ShaderMask(
-              shaderCallback: (bounds) => const LinearGradient(
-                colors: [Colors.cyanAccent, Colors.white, Colors.cyanAccent],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ).createShader(bounds),
-              child: const Text(
-                'الناصح',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 1.5,
-                ),
+  Widget _buildPost(Map<String, dynamic> post) {
+    final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
+    final String imageUrl = (post['image_url'] ?? '').toString().trim();
+
+    Widget rawImage;
+    if (imageUrl.isNotEmpty) {
+      rawImage = Image.network(
+        imageUrl,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => base64Bytes != null
+            ? Image.memory(base64Bytes, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high)
+            : const Icon(Icons.broken_image, color: Colors.white54, size: 48),
+      );
+    } else if (base64Bytes != null) {
+      rawImage = Image.memory(base64Bytes, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high);
+    } else {
+      rawImage = const Icon(Icons.image_not_supported, color: Colors.white38, size: 48);
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: Color(0xFF121212)),
+        Positioned.fill(child: rawImage),
+        Positioned(
+          bottom: 20,
+          right: 14,
+          child: Column(
+            children: [
+              GestureDetector(
+                onTap: () async {
+                  await _firestore.collection('announcements').doc(post['id']).update({'likes': FieldValue.increment(1)});
+                },
+                child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
               ),
-            ),
-          ],
-        ),
-        centerTitle: true,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.cyanAccent),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.help_outline, color: Colors.cyanAccent),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (context) => const HelpScreen()),
-            ),
-          ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert, color: Colors.cyanAccent),
-            color: const Color(0xFF1E1E1E),
-            onSelected: (value) {
-              switch (value) {
-                case 'key':
-                  _showKeySettings();
-                  break;
-                case 'log':
-                  _showLog();
-                  break;
-                case 'ttl':
-                  _showTtlSelector();
-                  break;
-                case 'test':
-                  _testIncomingSos();
-                  break;
-                case 'map':
-                  _showMiniMap();
-                  break;
-              }
-            },
-            itemBuilder: (ctx) => const [
-              PopupMenuItem(
-                value: 'key',
-                child: ListTile(
-                  leading: Icon(Icons.vpn_key, color: Colors.cyanAccent),
-                  title: Text('مفتاح التشفير', style: TextStyle(color: Colors.white)),
-                ),
+              const SizedBox(height: 16),
+              GestureDetector(
+                onTap: () => _showComments(post),
+                child: _buildActionButton(Icons.comment, (post['comments'] ?? 0).toString(), Colors.white),
               ),
-              PopupMenuItem(
-                value: 'log',
-                child: ListTile(
-                  leading: Icon(Icons.history, color: Colors.cyanAccent),
-                  title: Text('سجل الرسائل', style: TextStyle(color: Colors.white)),
-                ),
+              const SizedBox(height: 16),
+              GestureDetector(
+                onTap: () => Share.share(post['content'] ?? ''),
+                child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
               ),
-              PopupMenuItem(
-                value: 'ttl',
-                child: ListTile(
-                  leading: Icon(Icons.wifi_tethering, color: Colors.cyanAccent),
-                  title: Text('قوة بث الرسالة', style: TextStyle(color: Colors.white)),
+              if (_isAdmin) ...[
+                const SizedBox(height: 16),
+                GestureDetector(
+                  onTap: () => _deletePost(post),
+                  child: _buildActionButton(Icons.delete_forever, 'حذف', Colors.redAccent),
                 ),
-              ),
-              PopupMenuItem(
-                value: 'test',
-                child: ListTile(
-                  leading: Icon(Icons.auto_awesome, color: Colors.amberAccent),
-                  title: Text('رسالة تجريبية', style: TextStyle(color: Colors.white)),
-                ),
-              ),
-              PopupMenuItem(
-                value: 'map',
-                child: ListTile(
-                  leading: Icon(Icons.map, color: Colors.greenAccent),
-                  title: Text('الخريطة المصغرة', style: TextStyle(color: Colors.white)),
-                ),
-              ),
+              ],
             ],
           ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildActionButton(IconData icon, String label, Color color) {
+    return Column(
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 10, spreadRadius: 2, offset: const Offset(0, 4))],
+          ),
+          child: Icon(icon, color: color, size: 35, shadows: const [Shadow(color: Colors.black, blurRadius: 5)]),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 5)]),
+        ),
+      ],
+    );
+  }
+}
+          ],
+        ),
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -1223,4 +1159,67 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       ),
     );
   }
+}
+
+class HelpScreen extends StatelessWidget {
+  const HelpScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0A0E17),
+      appBar: AppBar(title: const Text('كيف يعمل التطبيق؟', style: TextStyle(color: Colors.cyanAccent)), backgroundColor: Colors.transparent, iconTheme: const IconThemeData(color: Colors.cyanAccent)),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 80), const SizedBox(height: 20),
+        const Text('مرحباً بك في تطبيق الناصح', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 30),
+        _buildHelpItem('1️⃣', 'تشغيل الأجهزة', 'تأكد من تشغيل البلوتوث وخدمة الموقع (GPS) في هاتفك.'),
+        _buildHelpItem('2️⃣', 'الرادار', 'سيقوم التطبيق بالبحث تلقائياً عن المستخدمين الآخرين القريبين منك وعرضهم على الشاشة.'),
+        _buildHelpItem('3️⃣', 'إرسال الاستغاثة', 'عند وقوع خطر، اضغط على الزر الأحمر "إرسال استغاثة SOS" واكتب رسالتك.'),
+        _buildHelpItem('4️⃣', 'شبكة الطوارئ (Mesh)', 'حتى لو كنت بعيداً عن الشخص، سيقوم التطبيق بتمرير الرسالة من هاتف إلى هاتف حتى تصل إليه.'),
+        _buildHelpItem('5️⃣', 'بدون إنترنت', 'التطبيق لا يحتاج إلى شبكة إنترنت أو أبراج اتصال ليعمل إطلاقاً.'),
+        const SizedBox(height: 40),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, padding: const EdgeInsets.symmetric(vertical: 15)),
+          onPressed: () { Navigator.pop(context); SharedPreferences.getInstance().then((prefs) => prefs.setBool('showInstructions', false)); },
+          child: const Text('فهمت، العودة للرادار', style: TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold)),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildHelpItem(String number, String title, String description) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(number, style: const TextStyle(fontSize: 24)), const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 5),
+          Text(description, style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
+        ])),
+      ]),
+    );
+  }
+}
+
+class RadarGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.cyanAccent.withOpacity(0.15)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width / 2;
+
+    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), paint);
+    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), paint);
+    canvas.drawLine(Offset(0, 0), Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), paint);
+    canvas.drawCircle(center, radius, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
