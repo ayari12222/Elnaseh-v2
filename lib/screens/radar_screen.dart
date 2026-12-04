@@ -33,7 +33,7 @@ class _RadarScreenState extends State<RadarScreen>
   late AnimationController _sweepController;
   late AnimationController _pulseController;
 
-  final List> _targets = [];
+  final _targets = >[];
   final _messageLog = [];
   final _sosLocations = {};
   final _voiceCache = {};
@@ -464,7 +464,9 @@ class _RadarScreenState extends State<RadarScreen>
           }
         },
         onEndpointLost: (id) {
-          _markTargetStaleOrRemove(id);
+          if (id != null) {
+            _markTargetStaleOrRemove(id);
+          }
         },
         serviceId: serviceId,
       );
