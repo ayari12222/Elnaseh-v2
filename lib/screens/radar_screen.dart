@@ -240,11 +240,11 @@ class _RadarScreenState extends State<RadarScreen>
     if (plain == null) return null;
     try {
       final decoded = jsonDecode(plain);
-      if (decoded is Map<String, dynamic>) {
-        final text = decoded['text'] as String? ?? '';
+      if (decoded is Map) {
+        final text = (decoded['text'] ?? '').toString();
         Uint8List? voice;
-        final rawVoice = decoded['voice'] as String?;
-        if (rawVoice != null && rawVoice.isNotEmpty) {
+        final rawVoice = decoded['voice'];
+        if (rawVoice is String && rawVoice.isNotEmpty) {
           voice = base64Decode(rawVoice);
         }
         return (text: text, voiceBytes: voice);
@@ -782,7 +782,7 @@ class _RadarScreenState extends State<RadarScreen>
     int voiceSeconds = 0;
     Timer? recTimer;
 
-    final result = await showDialog>(
+    final result = await showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
@@ -903,8 +903,8 @@ class _RadarScreenState extends State<RadarScreen>
       ),
     );
 
-    if (result == null) return;
-    final cleanText = (result['text'] as String? ?? '').trim();
+    if (result is! Map) return;
+    final cleanText = (result['text'] ?? '').toString().trim();
     final voiceData = result['voice'] as Uint8List?;
     if (cleanText.isEmpty && voiceData == null) {
       _showToast('اكتب رسالة أو سجّل مقطعاً صوتياً', Colors.orange);
