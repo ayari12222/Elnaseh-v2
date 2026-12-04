@@ -16,6 +16,7 @@ import 'package:nearby_connections/nearby_connections.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../crypto_helper.dart';
@@ -67,16 +68,20 @@ class _RadarScreenState extends State<RadarScreen>
   bool _dialogOpen = false;
   bool _batterySaver = false;
   bool _isPlayingVoice = false;
+  bool _torchOn = false;
 
   int _batteryLevel = 100;
   int _activeConnectWorkers = 0;
   int _healthTicks = 0;
+  int _torchBlinkCycles = 0;
   Position? _myPosition;
 
   Timer? _healthTimer;
   Timer? _resetSosTimer;
   Timer? _batteryTimer;
   Timer? _sendSoundStopTimer;
+  Timer? _alarmRepeatTimer;
+  Timer? _torchTimer;
 
   String _userName = '';
   String _deviceId = '';
@@ -215,12 +220,43 @@ class _RadarScreenState extends State<RadarScreen>
     return ageMs > 15 * 60 * 1000;
   }
 
+  Future<void> _setTorchSafe(bool enable) async {
+    try {
+      if (enable) {
+        await TorchLight.enableTorch();
+        _torchOn = true;
+      } else {
+        await TorchLight.disableTorch();
+        _torchOn = false;
+      }
+    } catch (_) {
+      _torchOn = false;
+    }
+  }
+
+  void _startRemoteAttentionTorch() {
+    _torchTimer?.cancel();
+    _torchBlinkCycles = 0;
+
+    _torchTimer = Timer.periodic(const Duration(milliseconds: 600),
+        (timer) async {
+      if (!mounted || !_dialogOpen || _torchBlinkCycles >= 40) {
+        timer.cancel();
+        await _setTorchSafe(false);
+        return;
+      }
+      _torchBlinkCycles++;
+      await _setTorchSafe(!_torchOn);
+    });
+  }
+
   Future<void> _playSendAlertSound({bool hasVoice = false}) async {
     _sendSoundStopTimer?.cancel();
     try {
       await _voicePlayer.stop().catchError((_) {});
       if (mounted) setState(() => _isPlayingVoice = false);
       await _alarmPlayer.stop().catchError((_) {});
+      await _alarmPlayer.setVolume(1.0).catchError((_) {});
       await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
       final duration = Duration(seconds: hasVoice ? 4 : 2);
       _sendSoundStopTimer = Timer(duration, () async {
@@ -231,16 +267,37 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _playReceiveAlertSound() async {
     _sendSoundStopTimer?.cancel();
-    try {
-      await _voicePlayer.stop().catchError((_) {});
-      if (mounted) setState(() => _isPlayingVoice = false);
-      await _alarmPlayer.stop().catchError((_) {});
-      await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
-    } catch (_) {}
+    _alarmRepeatTimer?.cancel();
+    _startRemoteAttentionTorch();
+
+    Future<void> triggerOnce() async {
+      if (!mounted || !_dialogOpen) return;
+      try {
+        HapticFeedback.heavyImpact();
+        await _voicePlayer.stop().catchError((_) {});
+        if (mounted) setState(() => _isPlayingVoice = false);
+        await _alarmPlayer.stop().catchError((_) {});
+        await _alarmPlayer.setVolume(1.0).catchError((_) {});
+        await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+      } catch (_) {}
+    }
+
+    await triggerOnce();
+
+    _alarmRepeatTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (!mounted || !_dialogOpen) {
+        _alarmRepeatTimer?.cancel();
+        return;
+      }
+      await triggerOnce();
+    });
   }
 
   Future<void> _stopAllSounds() async {
     _sendSoundStopTimer?.cancel();
+    _alarmRepeatTimer?.cancel();
+    _torchTimer?.cancel();
+    await _setTorchSafe(false);
     await _alarmPlayer.stop().catchError((_) {});
     await _voicePlayer.stop().catchError((_) {});
     if (mounted) setState(() => _isPlayingVoice = false);
@@ -330,6 +387,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     try {
       _sendSoundStopTimer?.cancel();
+      _alarmRepeatTimer?.cancel();
       await _alarmPlayer.stop().catchError((_) {});
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/sos_voice_$msgId.m4a');
@@ -348,6 +406,9 @@ class _RadarScreenState extends State<RadarScreen>
     _resetSosTimer?.cancel();
     _batteryTimer?.cancel();
     _sendSoundStopTimer?.cancel();
+    _alarmRepeatTimer?.cancel();
+    _torchTimer?.cancel();
+    _setTorchSafe(false);
     _alarmPlayer.dispose();
     _voicePlayer.dispose();
 
@@ -1097,7 +1158,7 @@ class _RadarScreenState extends State<RadarScreen>
           actions: [
             TextButton(
               onPressed: _stopAllSounds,
-              child: const Text('إيقاف الصوت',
+              child: const Text('إيقاف الصوت والفلاش',
                   style: TextStyle(color: Colors.amberAccent)),
             ),
             if (msg.lat != null && msg.lng != null)
@@ -1124,8 +1185,11 @@ class _RadarScreenState extends State<RadarScreen>
           ],
         ),
       ),
-    ).then((_) {
-      _alarmPlayer.stop().catchError((_) {});
+    ).then((_) async {
+      _alarmRepeatTimer?.cancel();
+      _torchTimer?.cancel();
+      await _setTorchSafe(false);
+      await _alarmPlayer.stop().catchError((_) {});
       _dialogOpen = false;
       if (mounted && _pendingSos.isNotEmpty) _showNextAlert();
     });
@@ -1646,11 +1710,54 @@ class _RadarScreenState extends State<RadarScreen>
       if (_myPosition != null)
         Marker(
           point: LatLng(_myPosition!.latitude, _myPosition!.longitude),
-          width: 44,
-          height: 44,
-          child:
-              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 34),
+          width: 52,
+          height: 52,
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
+              Text(
+                'أنا',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  backgroundColor: Colors.black54,
+                ),
+              ),
+            ],
+          ),
         ),
+      for (final rawT in _targets)
+        if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
+          Marker(
+            point: LatLng(
+              (rawT as Map)['lat'] as double,
+              (rawT as Map)['lng'] as double,
+            ),
+            width: 68,
+            height: 54,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.person_pin_circle,
+                  color:
+                      ((rawT as Map)['color'] as Color?) ?? Colors.amberAccent,
+                  size: 28,
+                ),
+                Text(
+                  ((rawT as Map)['name'] ?? 'جهاز').toString(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    backgroundColor: Colors.black54,
+                  ),
+                ),
+              ],
+            ),
+          ),
       for (final e in _sosLocations.entries)
         Marker(
           point: e.value as LatLng,
@@ -1659,6 +1766,23 @@ class _RadarScreenState extends State<RadarScreen>
           child:
               const Icon(Icons.location_on, color: Colors.redAccent, size: 36),
         ),
+    ];
+
+    final lines = <Polyline>[
+      if (_myPosition != null)
+        for (final rawT in _targets)
+          if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
+            Polyline(
+              points: [
+                LatLng(_myPosition!.latitude, _myPosition!.longitude),
+                LatLng(
+                  (rawT as Map)['lat'] as double,
+                  (rawT as Map)['lng'] as double,
+                ),
+              ],
+              strokeWidth: 2.5,
+              color: Colors.cyanAccent.withValues(alpha: 0.75),
+            ),
     ];
 
     return Stack(
@@ -1671,6 +1795,7 @@ class _RadarScreenState extends State<RadarScreen>
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.elnaseh.app',
             ),
+            if (lines.isNotEmpty) PolylineLayer(polylines: lines),
             MarkerLayer(markers: markers),
           ],
         ),
@@ -1808,8 +1933,8 @@ class HelpScreen extends StatelessWidget {
             const SizedBox(height: 20),
             const Text(
               '1. ينقل التطبيق الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
-              '2. شغّل البلوتوث وخدمة الموقع (GPS) لتحقيق أفضل مدى واستقرار.\n'
-              '3. تُحدّث المسافة على الرادار تلقائياً عبر نبضات موقع خفيفة.\n'
+              '2. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش للفت الانتباه عن بُعد.\n'
+              '3. تُحدّث المسافة على الرادار وتظهر مواقع الأجهزة والخط الرابط بينكما على الخريطة.\n'
               '4. أرسل استغاثة مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
