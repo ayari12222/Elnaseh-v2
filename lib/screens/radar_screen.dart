@@ -307,7 +307,7 @@ class _RadarScreenState extends State<RadarScreen>
     _startDiscoveryWithTimer();
   }
 
-  void _registerPayloadCallbacks(String endpointId) async {
+  Future<void> _registerPayloadCallbacks(String endpointId) async {
     try {
       await Nearby().acceptConnection(
         endpointId,
@@ -324,33 +324,48 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  void _onConnectionInitiated(String id, ConnectionInfo info) async {
+    _connectingEndpoints.add(id);
+    final cleanPeerName = info.endpointName.contains('_')
+        ? info.endpointName.split('_').last
+        : info.endpointName;
+    _ensureTargetEntry(
+      id,
+      name: cleanPeerName.isNotEmpty ? cleanPeerName : 'جهاز',
+      color: Colors.amberAccent,
+    );
+    await _registerPayloadCallbacks(id);
+  }
+
+  void _onConnectionResult(String id, Status status) {
+    _connectingEndpoints.remove(id);
+    if (status == Status.CONNECTED) {
+      _linkedEndpoints.add(id);
+      _refreshTargetColor(id, Colors.cyanAccent);
+      _syncMessagesWithPeer(id);
+    } else {
+      _linkedEndpoints.remove(id);
+      _refreshTargetColor(id, Colors.amberAccent);
+    }
+  }
+
+  void _onDisconnected(String id) {
+    _connectingEndpoints.remove(id);
+    _linkedEndpoints.remove(id);
+    if (mounted) {
+      setState(() => _targets.removeWhere((t) => t['id'] == id));
+    }
+  }
+
   Future<void> _startAdvertising() async {
     if (_isAdvertising) return;
     try {
       await Nearby().startAdvertising(
         _advertiseName,
         strategy,
-        onConnectionInitiated: (id, info) {
-          _connectingEndpoints.add(id);
-          _registerPayloadCallbacks(id);
-        },
-        onConnectionResult: (id, status) {
-          _connectingEndpoints.remove(id);
-          if (status == Status.CONNECTED) {
-            _linkedEndpoints.add(id);
-            _refreshTargetColor(id, Colors.cyanAccent);
-            _syncMessagesWithPeer(id);
-          } else {
-            _refreshTargetColor(id, Colors.amberAccent);
-          }
-        },
-        onDisconnected: (id) {
-          _connectingEndpoints.remove(id);
-          _linkedEndpoints.remove(id);
-          if (mounted) {
-            setState(() => _targets.removeWhere((t) => t['id'] == id));
-          }
-        },
+        onConnectionInitiated: _onConnectionInitiated,
+        onConnectionResult: _onConnectionResult,
+        onDisconnected: _onDisconnected,
         serviceId: serviceId,
       );
       if (mounted) setState(() => _isAdvertising = true);
@@ -381,25 +396,29 @@ class _RadarScreenState extends State<RadarScreen>
       if (mounted) setState(() => _isScanning = true);
 
       await Nearby().startDiscovery(
-        _userName,
+        _advertiseName,
         strategy,
         onEndpointFound: (id, name, svcId) {
           if (svcId != serviceId) return;
-          if (_targets.any((t) => t['id'] == id)) return;
 
           final parsedName = name.contains('_') ? name.split('_').last : name;
+          final isConnected = _linkedEndpoints.contains(id);
           _ensureTargetEntry(
             id,
             name: parsedName.isNotEmpty ? parsedName : 'جهاز',
-            color: _linkedEndpoints.contains(id)
-                ? Colors.cyanAccent
-                : Colors.amberAccent,
+            color: isConnected ? Colors.cyanAccent : Colors.amberAccent,
           );
 
-          final jitterMs = 250 + _rng.nextInt(650);
-          Future.delayed(Duration(milliseconds: jitterMs), () {
-            if (mounted) _ensureConnected(id);
-          });
+          if (!isConnected && !_connectingEndpoints.contains(id)) {
+            final jitterMs = 300 + _rng.nextInt(900);
+            Future.delayed(Duration(milliseconds: jitterMs), () {
+              if (mounted &&
+                  !_linkedEndpoints.contains(id) &&
+                  !_connectingEndpoints.contains(id)) {
+                _ensureConnected(id);
+              }
+            });
+          }
         },
         onEndpointLost: (id) {
           _connectingEndpoints.remove(id);
@@ -466,40 +485,25 @@ class _RadarScreenState extends State<RadarScreen>
     _connectingEndpoints.add(endpointId);
     try {
       await Nearby().requestConnection(
-        _userName,
+        _advertiseName,
         endpointId,
-        onConnectionInitiated: (id, info) {
-          _registerPayloadCallbacks(id);
-        },
-        onConnectionResult: (id, status) {
-          _connectingEndpoints.remove(id);
-          if (status == Status.CONNECTED) {
-            _linkedEndpoints.add(id);
-            _refreshTargetColor(id, Colors.cyanAccent);
-            _syncMessagesWithPeer(id);
-          } else {
-            _refreshTargetColor(id, Colors.amberAccent);
-          }
-        },
-        onDisconnected: (id) {
-          _connectingEndpoints.remove(id);
-          _linkedEndpoints.remove(id);
-          if (mounted) {
-            setState(() => _targets.removeWhere((t) => t['id'] == id));
-          }
-        },
+        onConnectionInitiated: _onConnectionInitiated,
+        onConnectionResult: _onConnectionResult,
+        onDisconnected: _onDisconnected,
       );
 
-      for (int i = 0; i < 6; i++) {
+      for (int i = 0; i < 12; i++) {
         if (_linkedEndpoints.contains(endpointId)) return true;
-        if (!_connectingEndpoints.contains(endpointId)) return false;
-        await Future.delayed(const Duration(milliseconds: 150));
+        if (!_connectingEndpoints.contains(endpointId)) {
+          return _linkedEndpoints.contains(endpointId);
+        }
+        await Future.delayed(const Duration(milliseconds: 200));
       }
       return _linkedEndpoints.contains(endpointId);
     } catch (e) {
       _connectingEndpoints.remove(endpointId);
       debugPrint("❌ الاتصال بـ $endpointId فشل: $e");
-      return false;
+      return _linkedEndpoints.contains(endpointId);
     }
   }
 
@@ -1122,7 +1126,7 @@ class _RadarScreenState extends State<RadarScreen>
       ..showSnackBar(
         SnackBar(
           content: Text(message, style: const TextStyle(color: Colors.white)),
-          backgroundColor: color.withOpacity(0.92),
+          backgroundColor: color.withValues(alpha: 0.92),
           duration: duration,
         ),
       );
@@ -1285,7 +1289,7 @@ class _RadarScreenState extends State<RadarScreen>
   Widget _buildStatusBar() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      color: const Color(0xFF161B22).withOpacity(0.7),
+      color: const Color(0xFF161B22).withValues(alpha: 0.7),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -1325,7 +1329,7 @@ class _RadarScreenState extends State<RadarScreen>
               height: 54,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Colors.cyanAccent.withOpacity(0.2),
+                color: Colors.cyanAccent.withValues(alpha: 0.2),
                 border: Border.all(color: Colors.cyanAccent, width: 2),
               ),
               child: const Icon(Icons.person_pin, color: Colors.cyanAccent),
@@ -1353,7 +1357,7 @@ class _RadarScreenState extends State<RadarScreen>
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: color.withOpacity(0.25),
+                          color: color.withValues(alpha: 0.25),
                           border: Border.all(color: color, width: 2),
                         ),
                         child: Icon(Icons.smartphone, color: color, size: 18),
@@ -1444,9 +1448,9 @@ class _RadarScreenState extends State<RadarScreen>
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.redAccent.withOpacity(0.15),
+        color: Colors.redAccent.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.redAccent.withOpacity(0.4)),
+        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
       ),
       child: Row(
         children: [
@@ -1544,7 +1548,7 @@ class _RadarPainter extends CustomPainter {
     final maxR = size.width / 2;
 
     final ringPaint = Paint()
-      ..color = Colors.cyanAccent.withOpacity(0.18)
+      ..color = Colors.cyanAccent.withValues(alpha: 0.18)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
 
@@ -1558,8 +1562,8 @@ class _RadarPainter extends CustomPainter {
         startAngle: 0,
         endAngle: pi / 2,
         colors: [
-          Colors.cyanAccent.withOpacity(0.0),
-          Colors.cyanAccent.withOpacity(0.32),
+          Colors.cyanAccent.withValues(alpha: 0.0),
+          Colors.cyanAccent.withValues(alpha: 0.32),
         ],
         transform: GradientRotation(sweepAngle),
       ).createShader(Rect.fromCircle(center: center, radius: maxR));
