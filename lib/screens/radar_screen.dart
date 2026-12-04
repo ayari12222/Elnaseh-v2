@@ -68,6 +68,7 @@ class _RadarScreenState extends State<RadarScreen>
   bool _batterySaver = false;
   bool _isPlayingVoice = false;
   bool _torchOn = false;
+  bool _sosRouteActive = false;
 
   int _batteryLevel = 100;
   int _activeConnectWorkers = 0;
@@ -234,7 +235,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _updateTrackingMetrics(Position newPos) {
-    if (_trackedTargetPoint == null) return;
+    if (!_sosRouteActive || _trackedTargetPoint == null) return;
     final currentDist = Geolocator.distanceBetween(
       newPos.latitude,
       newPos.longitude,
@@ -258,12 +259,17 @@ class _RadarScreenState extends State<RadarScreen>
     _movementTrendText = trend;
   }
 
-  void _startLiveTrackingForSos({
+  Future<void> _activateRouteAndDistanceForIncomingSos({
     required String senderName,
     required LatLng targetPoint,
-  }) {
+  }) async {
+    _sosRouteActive = true;
     _trackedSenderName = senderName;
     _trackedTargetPoint = targetPoint;
+    _movementTrendText = 'جاري حساب المسافة والاتجاه...';
+
+    await _fetchLocation();
+
     if (_myPosition != null) {
       _lastTrackedDistanceMeters = Geolocator.distanceBetween(
         _myPosition!.latitude,
@@ -274,7 +280,6 @@ class _RadarScreenState extends State<RadarScreen>
     } else {
       _lastTrackedDistanceMeters = null;
     }
-    _movementTrendText = 'جاري تتبّع المسافة والاتجاه...';
 
     _livePositionSub?.cancel();
     try {
@@ -284,16 +289,19 @@ class _RadarScreenState extends State<RadarScreen>
           distanceFilter: 3,
         ),
       ).listen((pos) {
-        if (!mounted) return;
+        if (!mounted || !_sosRouteActive) return;
         _updateTrackingMetrics(pos);
         setState(() => _myPosition = pos);
       });
     } catch (_) {}
+
+    if (mounted) setState(() {});
   }
 
-  void _stopLiveTracking() {
+  void _stopSosRouteAndTracking() {
     _livePositionSub?.cancel();
     _livePositionSub = null;
+    _sosRouteActive = false;
     if (!mounted) return;
     setState(() {
       _trackedSenderName = null;
@@ -303,14 +311,11 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
-  String _describeDistance(double? lat, double? lng, {bool isElnaseh = true}) {
+  String _describeDistanceForSos(double? lat, double? lng) {
     if (lat == null || lng == null) {
-      return isElnaseh ? 'بدون موقع GPS' : 'جهاز بلوتوث';
+      return 'بدون موقع GPS';
     }
     if (_myPosition == null) {
-      if (!_fetchingLocation) {
-        unawaited(_fetchLocation());
-      }
       return 'جاري تحديد موقعك...';
     }
     final meters = Geolocator.distanceBetween(
@@ -422,30 +427,17 @@ class _RadarScreenState extends State<RadarScreen>
     if (mounted) setState(() => _isPlayingVoice = false);
   }
 
-  Future<void> _openMapScreen({
+  Future<void> _openSosMapAndRoute({
     LatLng? focusPoint,
     String? senderName,
   }) async {
     if (!mounted) return;
-    if (_myPosition == null && !_fetchingLocation) {
-      unawaited(_fetchLocation());
+    if (_myPosition == null) {
+      await _fetchLocation();
     }
 
     final targetPt = focusPoint ?? _trackedTargetPoint;
     final nameLabel = senderName ?? _trackedSenderName ?? 'الهدف';
-
-    final mapTargets = List.empty(growable: true);
-    for (final rawT in _targets) {
-      final t = rawT as Map;
-      if (t['lat'] != null && t['lng'] != null) {
-        mapTargets.add({
-          'name': (t['name'] ?? 'جهاز').toString(),
-          'lat': t['lat'] as double,
-          'lng': t['lng'] as double,
-          'color': (t['color'] as Color?) ?? Colors.amberAccent,
-        });
-      }
-    }
 
     final sosPts = List.empty(growable: true);
     for (final v in _sosLocations.values) {
@@ -460,7 +452,6 @@ class _RadarScreenState extends State<RadarScreen>
           targetPoint: targetPt,
           targetName: nameLabel,
           movementTrendText: _movementTrendText,
-          targetsWithLocation: mapTargets,
           sosLocations: sosPts,
         ),
       ),
@@ -514,9 +505,12 @@ class _RadarScreenState extends State<RadarScreen>
                       final m = validMessages[idx] as SosMessage;
                       final isSentByMe = m.sender.startsWith('أنا');
                       final timeStr = _formatTime(m.timestampMs);
-                      final distStr =
-                          _describeDistance(m.lat, m.lng, isElnaseh: true);
                       final hasVoice = _voiceCache[m.id] != null;
+                      final hasSosRoute =
+                          !isSentByMe && m.lat != null && m.lng != null;
+                      final distStr = hasSosRoute
+                          ? _describeDistanceForSos(m.lat, m.lng)
+                          : null;
 
                       return Container(
                         padding: const EdgeInsets.all(10),
@@ -596,33 +590,34 @@ class _RadarScreenState extends State<RadarScreen>
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 6),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  '📏 $distStr',
-                                  style: const TextStyle(
-                                    color: Colors.cyanAccent,
-                                    fontSize: 11,
+                            if (hasSosRoute) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    '📏 $distStr',
+                                    style: const TextStyle(
+                                      color: Colors.cyanAccent,
+                                      fontSize: 11,
+                                    ),
                                   ),
-                                ),
-                                if (m.lat != null && m.lng != null)
                                   InkWell(
                                     onTap: () async {
                                       final pt = LatLng(m.lat!, m.lng!);
-                                      _startLiveTrackingForSos(
+                                      await _activateRouteAndDistanceForIncomingSos(
                                         senderName: m.sender,
                                         targetPoint: pt,
                                       );
                                       if (ctx.mounted) Navigator.pop(ctx);
-                                      await _openMapScreen(
+                                      await _openSosMapAndRoute(
                                         focusPoint: pt,
                                         senderName: m.sender,
                                       );
                                     },
                                     child: const Text(
-                                      'فتح الخريطة',
+                                      'فتح الخريطة والطريق',
                                       style: TextStyle(
                                         color: Colors.amberAccent,
                                         fontSize: 11,
@@ -630,8 +625,9 @@ class _RadarScreenState extends State<RadarScreen>
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
                       );
@@ -735,7 +731,6 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _startSystem() async {
-    // 1. أولوية مطلقة لتشغيل الإعلان والمسح فورًا
     final locStatus = await Permission.locationWhenInUse.status;
     final scanStatus = await Permission.bluetoothScan.status;
     final connStatus = await Permission.bluetoothConnect.status;
@@ -773,9 +768,7 @@ class _RadarScreenState extends State<RadarScreen>
       ]);
     }
 
-    // 2. المراقب الدوري وتحديد الموقع في الخلفية بعد بدء الاكتشاف
     _startHealthMonitor();
-    unawaited(_fetchLocation());
   }
 
   Future<void> _manualRefreshRadar() async {
@@ -796,8 +789,10 @@ class _RadarScreenState extends State<RadarScreen>
     }
     _pumpConnectQueue();
     _forwardRecentRelaysToNewLinks();
-    unawaited(_fetchLocation());
-    unawaited(_broadcastSilentLocationPing());
+
+    if (_sosRouteActive && _trackedTargetPoint != null) {
+      unawaited(_fetchLocation());
+    }
   }
 
   Future<Position?> _fetchLocation() async {
@@ -817,8 +812,8 @@ class _RadarScreenState extends State<RadarScreen>
       }
 
       final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 3),
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 4),
       );
       if (mounted) {
         _updateTrackingMetrics(pos);
@@ -829,30 +824,6 @@ class _RadarScreenState extends State<RadarScreen>
       return _myPosition;
     } finally {
       _fetchingLocation = false;
-    }
-  }
-
-  Future<void> _broadcastSilentLocationPing() async {
-    if (_linkedEndpoints.isEmpty) return;
-    final pos = _myPosition;
-    if (pos == null) return;
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final ping = MeshPacket(
-      messageId: 'loc_${_deviceId}_$now',
-      senderId: _deviceId,
-      senderName: _effectiveName,
-      targetId: 'ALL',
-      ttl: 3,
-      type: 'LOC',
-      timestampMs: now,
-      encryptedPayload: CryptoHelper.encrypt('LOC', _sharedKey),
-      lat: pos.latitude,
-      lng: pos.longitude,
-    );
-    final bytes = Uint8List.fromList(utf8.encode(ping.encodePacket()));
-    for (final ep in List.of(_linkedEndpoints)) {
-      unawaited(_sendBytes(ep as String, bytes));
     }
   }
 
@@ -957,11 +928,6 @@ class _RadarScreenState extends State<RadarScreen>
         }
       }
       _pumpConnectQueue();
-
-      if (_healthTicks % 2 == 0) {
-        unawaited(_fetchLocation());
-        unawaited(_broadcastSilentLocationPing());
-      }
     });
   }
 
@@ -1177,7 +1143,6 @@ class _RadarScreenState extends State<RadarScreen>
       _failCooldownUntil.remove(id);
       _setTargetVisual(id, Colors.cyanAccent, 'connected');
       _forwardRecentRelaysToNewLinks();
-      unawaited(_broadcastSilentLocationPing());
     } else {
       _linkedEndpoints.remove(id);
       _failCooldownUntil[id] =
@@ -1285,7 +1250,8 @@ class _RadarScreenState extends State<RadarScreen>
         isElnaseh: true,
       );
 
-      if (packet.lat != null &&
+      if (_sosRouteActive &&
+          packet.lat != null &&
           packet.lng != null &&
           _trackedSenderName == packet.senderName &&
           _trackedTargetPoint != null) {
@@ -1391,15 +1357,6 @@ class _RadarScreenState extends State<RadarScreen>
         _voiceCache[packet.messageId] = unpacked.voiceBytes!;
       }
 
-      if (packet.lat != null && packet.lng != null) {
-        final targetPt = LatLng(packet.lat!, packet.lng!);
-        _sosLocations[packet.messageId] = targetPt;
-        _startLiveTrackingForSos(
-          senderName: packet.senderName,
-          targetPoint: targetPt,
-        );
-      }
-
       final hopsCount = _estimateHops(packet.ttl);
       final baseText = unpacked.text.isNotEmpty
           ? unpacked.text
@@ -1438,7 +1395,7 @@ class _RadarScreenState extends State<RadarScreen>
         }),
       );
 
-      unawaited(_sendAck(packet));
+      unawaited(_handleArrivalLocationAndAck(packet, msg));
 
       if (packet.ttl > 1) {
         final relay = MeshPacket(
@@ -1458,18 +1415,28 @@ class _RadarScreenState extends State<RadarScreen>
           if (ep != fromId) unawaited(_sendBytes(ep as String, relayBytes));
         }
       }
-
-      _pushAlert(msg);
     } catch (_) {}
   }
 
-  Future<void> _sendAck(MeshPacket original) async {
-    final pos = _myPosition;
+  Future<void> _handleArrivalLocationAndAck(
+    MeshPacket packet,
+    SosMessage msg,
+  ) async {
+    final pos = await _fetchLocation();
+    if (packet.lat != null && packet.lng != null) {
+      final targetPt = LatLng(packet.lat!, packet.lng!);
+      _sosLocations[packet.messageId] = targetPt;
+      await _activateRouteAndDistanceForIncomingSos(
+        senderName: packet.senderName,
+        targetPoint: targetPt,
+      );
+    }
+
     final ack = MeshPacket(
-      messageId: original.messageId,
+      messageId: packet.messageId,
       senderId: _deviceId,
       senderName: _effectiveName,
-      targetId: original.senderId,
+      targetId: packet.senderId,
       ttl: _maxTtl,
       type: 'ACK',
       timestampMs: DateTime.now().millisecondsSinceEpoch,
@@ -1481,6 +1448,8 @@ class _RadarScreenState extends State<RadarScreen>
     for (final ep in List.of(_linkedEndpoints)) {
       unawaited(_sendBytes(ep as String, bytes));
     }
+
+    if (mounted) _pushAlert(msg);
   }
 
   void _pushAlert(SosMessage msg) {
@@ -1495,13 +1464,14 @@ class _RadarScreenState extends State<RadarScreen>
     _dialogOpen = true;
     final msg = _pendingSos.removeFirst() as SosMessage;
 
-    final distText = _describeDistance(msg.lat, msg.lng, isElnaseh: true);
+    final hasLoc = msg.lat != null && msg.lng != null;
+    final distText = hasLoc ? _describeDistanceForSos(msg.lat, msg.lng) : null;
     final timeText = _formatTime(msg.timestampMs);
     final hopsText = 'قفزة ${_estimateHops(msg.ttl)}';
     final hasVoice = _voiceCache[msg.id] != null;
 
     String dirSummary = '';
-    if (msg.lat != null && msg.lng != null && _myPosition != null) {
+    if (hasLoc && _myPosition != null) {
       final bearing = Geolocator.bearingBetween(
         _myPosition!.latitude,
         _myPosition!.longitude,
@@ -1534,11 +1504,14 @@ class _RadarScreenState extends State<RadarScreen>
                 '🕒 الوقت: $timeText  •  🔀 $hopsText',
                 style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
               ),
-              const SizedBox(height: 4),
-              Text(
-                '📏 المسافة الآن: $distText',
-                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-              ),
+              if (distText != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '📏 المسافة الآن: $distText',
+                  style:
+                      const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                ),
+              ],
               if (dirSummary.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
@@ -1577,22 +1550,22 @@ class _RadarScreenState extends State<RadarScreen>
               child: const Text('إيقاف الصوت والفلاش',
                   style: TextStyle(color: Colors.amberAccent)),
             ),
-            if (msg.lat != null && msg.lng != null)
+            if (hasLoc)
               TextButton(
                 onPressed: () async {
                   await _stopAllSounds();
                   final pt = LatLng(msg.lat!, msg.lng!);
-                  _startLiveTrackingForSos(
+                  await _activateRouteAndDistanceForIncomingSos(
                     senderName: msg.sender,
                     targetPoint: pt,
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
-                  await _openMapScreen(
+                  await _openSosMapAndRoute(
                     focusPoint: pt,
                     senderName: msg.sender,
                   );
                 },
-                child: const Text('فتح الخريطة',
+                child: const Text('الخريطة والطريق',
                     style: TextStyle(color: Colors.cyanAccent)),
               ),
             ElevatedButton(
@@ -1681,7 +1654,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     unawaited(_playSendAlertSound(hasVoice: false));
 
-    final pos = _myPosition;
+    final pos = await _fetchLocation();
     final now = DateTime.now().millisecondsSinceEpoch;
     final sentTimeText = _formatTime(now);
     final msgId = '${now}_${_rng.nextInt(9999)}';
@@ -1890,11 +1863,12 @@ class _RadarScreenState extends State<RadarScreen>
               icon: const Icon(Icons.history, color: Colors.amberAccent),
               onPressed: _openMessageArchive,
             ),
-            IconButton(
-              tooltip: 'شاشة الخريطة',
-              icon: const Icon(Icons.map, color: Colors.cyanAccent),
-              onPressed: () => unawaited(_openMapScreen()),
-            ),
+            if (_sosRouteActive && _trackedTargetPoint != null)
+              IconButton(
+                tooltip: 'خريطة وطريق الاستغاثة',
+                icon: const Icon(Icons.map, color: Colors.cyanAccent),
+                onPressed: () => unawaited(_openSosMapAndRoute()),
+              ),
             IconButton(
               tooltip: 'الإعدادات',
               icon: const Icon(Icons.settings, color: Colors.white70),
@@ -1914,8 +1888,10 @@ class _RadarScreenState extends State<RadarScreen>
           child: Column(
             children: [
               _buildStatusBar(),
-              if (_trackedTargetPoint != null && _trackedSenderName != null)
-                _buildLivePursuitBanner(),
+              if (_sosRouteActive &&
+                  _trackedTargetPoint != null &&
+                  _trackedSenderName != null)
+                _buildSosRouteBanner(),
               Expanded(child: _buildRadar()),
               if (_messageLog.isNotEmpty) _buildLatestCard(),
               _buildBottomBar(),
@@ -1926,7 +1902,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  Widget _buildLivePursuitBanner() {
+  Widget _buildSosRouteBanner() {
     final target = _trackedTargetPoint!;
     String distNow = 'جاري الحساب...';
     String dirText = 'بانتظار الموقع';
@@ -1966,7 +1942,7 @@ class _RadarScreenState extends State<RadarScreen>
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'تتبّع استغاثة $_trackedSenderName',
+                  'مسار وطريق استغاثة $_trackedSenderName',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
@@ -1976,18 +1952,18 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               InkWell(
                 onTap: () => unawaited(
-                  _openMapScreen(
+                  _openSosMapAndRoute(
                     focusPoint: target,
                     senderName: _trackedSenderName,
                   ),
                 ),
                 child: const Text(
-                  'خريطة • ',
+                  'الخريطة • ',
                   style: TextStyle(color: Colors.cyanAccent, fontSize: 11),
                 ),
               ),
               InkWell(
-                onTap: _stopLiveTracking,
+                onTap: _stopSosRouteAndTracking,
                 child: const Text(
                   'إنهاء',
                   style: TextStyle(color: Colors.amberAccent, fontSize: 11),
@@ -2000,7 +1976,7 @@ class _RadarScreenState extends State<RadarScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '📏 المتبقي: $distNow',
+                '📏 المسافة: $distNow',
                 style: const TextStyle(
                   color: Colors.cyanAccent,
                   fontWeight: FontWeight.bold,
@@ -2039,7 +2015,7 @@ class _RadarScreenState extends State<RadarScreen>
         children: [
           Text(
             _isScanning
-                ? '📡 Multi-Hop نشط (حتى $_maxTtl قفزات)'
+                ? '📡 رادار Multi-Hop نشط (حتى $_maxTtl قفزات)'
                 : '🔒 مشفّر • جاهز',
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
           ),
@@ -2054,10 +2030,14 @@ class _RadarScreenState extends State<RadarScreen>
 
   Widget _buildLatestCard() {
     final latest = _messageLog.first as SosMessage;
-    final distText =
-        _describeDistance(latest.lat, latest.lng, isElnaseh: true);
+    final isSentByMe = latest.sender.startsWith('أنا');
     final timeText = _formatTime(latest.timestampMs);
     final hasVoice = _voiceCache[latest.id] != null;
+    final hasIncomingSosLoc =
+        !isSentByMe && latest.lat != null && latest.lng != null;
+    final distText = hasIncomingSosLoc
+        ? _describeDistanceForSos(latest.lat, latest.lng)
+        : null;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -2082,7 +2062,21 @@ class _RadarScreenState extends State<RadarScreen>
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (hasVoice)
+              if (hasIncomingSosLoc)
+                IconButton(
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  tooltip: 'الخريطة والطريق',
+                  icon: const Icon(Icons.map, color: Colors.amberAccent),
+                  onPressed: () => unawaited(
+                    _openSosMapAndRoute(
+                      focusPoint: LatLng(latest.lat!, latest.lng!),
+                      senderName: latest.sender,
+                    ),
+                  ),
+                ),
+              if (hasVoice) ...[
+                const SizedBox(width: 6),
                 IconButton(
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
@@ -2094,11 +2088,14 @@ class _RadarScreenState extends State<RadarScreen>
                   ),
                   onPressed: () => unawaited(_playOrStopVoice(latest.id)),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 4),
           Text(
-            '🕒 $timeText  •  📏 $distText',
+            distText != null
+                ? '🕒 $timeText  •  📏 $distText'
+                : '🕒 $timeText',
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 11),
           ),
         ],
@@ -2113,7 +2110,7 @@ class _RadarScreenState extends State<RadarScreen>
       child: Row(
         children: [
           IconButton(
-            tooltip: 'تحديث البحث',
+            tooltip: 'تحديث الرادار',
             style: IconButton.styleFrom(
               backgroundColor: const Color(0xFF21262D),
               padding: const EdgeInsets.all(12),
@@ -2187,14 +2184,7 @@ class _RadarScreenState extends State<RadarScreen>
                   final color =
                       isConnected ? Colors.cyanAccent : Colors.amberAccent;
                   final name = t['name'] as String;
-                  final lat = t['lat'] as double?;
-                  final lng = t['lng'] as double?;
                   final isElnaseh = (t['isElnaseh'] as bool?) ?? false;
-                  final distLabel = _describeDistance(
-                    lat,
-                    lng,
-                    isElnaseh: isElnaseh,
-                  );
                   final statusTag = isConnected ? 'متصل' : 'مكتشف';
 
                   return Transform.translate(
@@ -2226,7 +2216,7 @@ class _RadarScreenState extends State<RadarScreen>
                                 color: Colors.white, fontSize: 11),
                           ),
                           Text(
-                            '$distLabel • $statusTag',
+                            statusTag,
                             style: TextStyle(
                               color: color,
                               fontSize: 10,
@@ -2250,7 +2240,6 @@ class MapTrackingScreen extends StatefulWidget {
   final LatLng? targetPoint;
   final String targetName;
   final String movementTrendText;
-  final List targetsWithLocation;
   final List sosLocations;
 
   MapTrackingScreen({
@@ -2259,7 +2248,6 @@ class MapTrackingScreen extends StatefulWidget {
     required this.targetPoint,
     required this.targetName,
     required this.movementTrendText,
-    required this.targetsWithLocation,
     required this.sosLocations,
   });
 
@@ -2286,7 +2274,7 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
     setState(() => _locating = true);
     try {
       final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
+        desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 4),
       );
       if (!mounted) return;
@@ -2315,18 +2303,28 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
       markers.add(
         Marker(
           point: LatLng(_currentPos!.latitude, _currentPos!.longitude),
-          width: 56,
-          height: 54,
-          child: const Column(
+          width: 96,
+          height: 62,
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
-              Text(
-                'أنا',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  backgroundColor: Colors.black54,
+              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0D1117).withValues(alpha: 0.88),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.cyanAccent, width: 1),
+                ),
+                child: const Text(
+                  'موقعك الحالي',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.cyanAccent,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -2360,36 +2358,6 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
         ),
       );
     }
-    for (final rawT in widget.targetsWithLocation) {
-      final t = rawT as Map;
-      markers.add(
-        Marker(
-          point: LatLng(t['lat'] as double, t['lng'] as double),
-          width: 68,
-          height: 54,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.person_pin_circle,
-                color: (t['color'] as Color?) ?? Colors.amberAccent,
-                size: 28,
-              ),
-              Text(
-                (t['name'] ?? 'جهاز').toString(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  backgroundColor: Colors.black54,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
     for (final rawPt in widget.sosLocations) {
       markers.add(
         Marker(
@@ -2415,21 +2383,6 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
         ),
       );
     }
-    if (_currentPos != null) {
-      for (final rawT in widget.targetsWithLocation) {
-        final t = rawT as Map;
-        lines.add(
-          Polyline(
-            points: [
-              LatLng(_currentPos!.latitude, _currentPos!.longitude),
-              LatLng(t['lat'] as double, t['lng'] as double),
-            ],
-            strokeWidth: 2.0,
-            color: Colors.cyanAccent.withValues(alpha: 0.65),
-          ),
-        );
-      }
-    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -2438,7 +2391,7 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
         appBar: AppBar(
           backgroundColor: const Color(0xFF161B22),
           title: const Text(
-            'خريطة تتبّع الاستغاثة',
+            'خريطة وطريق الاستغاثة',
             style: TextStyle(color: Colors.white, fontSize: 16),
           ),
           iconTheme: const IconThemeData(color: Colors.white),
@@ -2594,10 +2547,10 @@ class HelpScreen extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             const Text(
-              '1. يبدأ التطبيق باكتشاف الأجهزة أولًا ثم ينقل الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
-              '2. يحتفظ الأرشيف بالرسائل المرسلة والمستقبلة لمدة 24 ساعة فقط ثم يحذف القديم تلقائيًا.\n'
-              '3. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش، وتظهر المسافة والاتجاه أثناء الحركة.\n'
-              '4. تُفتح الخريطة في شاشة مستقلة بعد التواصل أو الاستغاثة لتخفيف الضغط عن الرادار.',
+              '1. يركز الرادار أولًا على اكتشاف الأجهزة والربط وبث Multi-Hop دون تعطيل الرادار مسبقًا.\n'
+              '2. يُحدَّد الموقع عند إرسال الاستغاثة وعند وصولها، وتُفعَّل المسافة والاتجاه والخريطة والطريق نحو موقع الاستغاثة.\n'
+              '3. يحتفظ الأرشيف بالرسائل المرسلة والمستقبلة لمدة 24 ساعة فقط ثم يحذف القديم تلقائيًا.\n'
+              '4. يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش عند وصول استغاثة، ويمكن إيقافها أو تشغيل الصوت بوضوح.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
             const SizedBox(height: 30),
