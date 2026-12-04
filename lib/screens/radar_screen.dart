@@ -53,6 +53,7 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isAdvertising = false;
   bool _isSosSending = false;
   bool _discoveryBusy = false;
+  bool _fetchingLocation = false;
   bool _showMapView = false;
   bool _locatingForMap = false;
   bool _dialogOpen = false;
@@ -66,6 +67,7 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _stopDiscoveryTimer;
   Timer? _resetSosTimer;
   Timer? _batteryTimer;
+  Timer? _sendSoundStopTimer;
 
   String _userName = 'مستخدم';
   String _deviceId = '';
@@ -170,8 +172,16 @@ class _RadarScreenState extends State<RadarScreen>
     return '$h:$m:$s';
   }
 
-  String? _formatDistance(double? lat, double? lng) {
-    if (_myPosition == null || lat == null || lng == null) return null;
+  String _describeDistance(double? lat, double? lng) {
+    if (lat == null || lng == null) {
+      return 'إحداثيات غير متوفرة';
+    }
+    if (_myPosition == null) {
+      if (!_fetchingLocation) {
+        _fetchLocation();
+      }
+      return 'جاري تحديد الموقع...';
+    }
     final meters = Geolocator.distanceBetween(
       _myPosition!.latitude,
       _myPosition!.longitude,
@@ -182,6 +192,37 @@ class _RadarScreenState extends State<RadarScreen>
       return '${meters.toStringAsFixed(0)} م';
     }
     return '${(meters / 1000).toStringAsFixed(2)} كم';
+  }
+
+  Future<void> _playSendAlertSound({bool hasVoice = false}) async {
+    _sendSoundStopTimer?.cancel();
+    try {
+      await _voicePlayer.stop().catchError((_) {});
+      if (mounted) setState(() => _isPlayingVoice = false);
+      await _alarmPlayer.stop().catchError((_) {});
+      await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+      final duration = Duration(seconds: hasVoice ? 4 : 2);
+      _sendSoundStopTimer = Timer(duration, () async {
+        await _alarmPlayer.stop().catchError((_) {});
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _playReceiveAlertSound() async {
+    _sendSoundStopTimer?.cancel();
+    try {
+      await _voicePlayer.stop().catchError((_) {});
+      if (mounted) setState(() => _isPlayingVoice = false);
+      await _alarmPlayer.stop().catchError((_) {});
+      await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+    } catch (_) {}
+  }
+
+  Future<void> _stopAllSounds() async {
+    _sendSoundStopTimer?.cancel();
+    await _alarmPlayer.stop().catchError((_) {});
+    await _voicePlayer.stop().catchError((_) {});
+    if (mounted) setState(() => _isPlayingVoice = false);
   }
 
   Future<void> _openMapWithCurrentLocation({LatLng? focusPoint}) async {
@@ -267,6 +308,8 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     try {
+      _sendSoundStopTimer?.cancel();
+      await _alarmPlayer.stop().catchError((_) {});
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/sos_voice_$msgId.m4a');
       await file.writeAsBytes(bytes, flush: true);
@@ -284,6 +327,7 @@ class _RadarScreenState extends State<RadarScreen>
     _stopDiscoveryTimer?.cancel();
     _resetSosTimer?.cancel();
     _batteryTimer?.cancel();
+    _sendSoundStopTimer?.cancel();
     _alarmPlayer.dispose();
     _voicePlayer.dispose();
 
@@ -333,10 +377,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<Position?> _fetchLocation() async {
+    if (_fetchingLocation) return _myPosition;
+    _fetchingLocation = true;
     try {
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 5),
+        timeLimit: const Duration(seconds: 6),
       );
       if (mounted) setState(() => _myPosition = pos);
       return pos;
@@ -344,6 +390,8 @@ class _RadarScreenState extends State<RadarScreen>
       final last = await Geolocator.getLastKnownPosition();
       if (last != null && mounted) setState(() => _myPosition = last);
       return last;
+    } finally {
+      _fetchingLocation = false;
     }
   }
 
@@ -668,11 +716,11 @@ class _RadarScreenState extends State<RadarScreen>
     _dialogOpen = true;
     final msg = _pendingSos.removeFirst() as SosMessage;
 
-    final distText = _formatDistance(msg.lat, msg.lng);
+    final distText = _describeDistance(msg.lat, msg.lng);
     final timeText = _formatTime(msg.timestampMs);
     final hasVoice = _voiceCache[msg.id] != null;
 
-    _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3')).catchError((_) {});
+    _playReceiveAlertSound();
 
     showDialog(
       context: context,
@@ -694,14 +742,11 @@ class _RadarScreenState extends State<RadarScreen>
                 '🕒 الوقت: $timeText',
                 style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
               ),
-              if (distText != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  '📏 المسافة: $distText',
-                  style:
-                      const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-                ),
-              ],
+              const SizedBox(height: 4),
+              Text(
+                '📏 المسافة: $distText',
+                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+              ),
               if (hasVoice) ...[
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
@@ -709,7 +754,6 @@ class _RadarScreenState extends State<RadarScreen>
                     backgroundColor: Colors.cyanAccent,
                   ),
                   onPressed: () async {
-                    await _alarmPlayer.stop().catchError((_) {});
                     await _playOrStopVoice(msg.id);
                     setLocal(() {});
                   },
@@ -729,18 +773,14 @@ class _RadarScreenState extends State<RadarScreen>
           ),
           actions: [
             TextButton(
-              onPressed: () async {
-                await _alarmPlayer.stop().catchError((_) {});
-                await _voicePlayer.stop().catchError((_) {});
-                if (mounted) setState(() => _isPlayingVoice = false);
-              },
+              onPressed: _stopAllSounds,
               child: const Text('إيقاف الصوت',
                   style: TextStyle(color: Colors.amberAccent)),
             ),
             if (msg.lat != null && msg.lng != null)
               TextButton(
                 onPressed: () async {
-                  await _alarmPlayer.stop().catchError((_) {});
+                  await _stopAllSounds();
                   if (ctx.mounted) Navigator.pop(ctx);
                   await _openMapWithCurrentLocation(
                     focusPoint: LatLng(msg.lat!, msg.lng!),
@@ -753,9 +793,7 @@ class _RadarScreenState extends State<RadarScreen>
               style:
                   ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
               onPressed: () async {
-                await _alarmPlayer.stop().catchError((_) {});
-                await _voicePlayer.stop().catchError((_) {});
-                if (mounted) setState(() => _isPlayingVoice = false);
+                await _stopAllSounds();
                 if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('إغلاق', style: TextStyle(color: Colors.white)),
@@ -922,6 +960,8 @@ class _RadarScreenState extends State<RadarScreen>
       _activeSosCount = list.length;
     });
 
+    await _playSendAlertSound(hasVoice: voiceData != null);
+
     final pos = await _fetchLocation();
     if (!mounted) return;
 
@@ -931,8 +971,11 @@ class _RadarScreenState extends State<RadarScreen>
     _activeSosId = msgId;
     _resetSosTimer?.cancel();
 
-    final finalContent =
-        cleanText.isNotEmpty ? cleanText : 'رسالة صوتية طارئة';
+    final finalContent = cleanText.isNotEmpty
+        ? (voiceData != null
+            ? '$cleanText (مرفق رسالة صوتية - حدّث التطبيق لسماع الصوت)'
+            : cleanText)
+        : 'رسالة صوتية طارئة (حدّث التطبيق لسماع الصوت)';
 
     final packet = MeshPacket(
       messageId: msgId,
@@ -1149,15 +1192,17 @@ class _RadarScreenState extends State<RadarScreen>
             ),
           ],
         ),
-        body: Column(
-          children: [
-            _buildStatusBar(),
-            Expanded(
-              child: _showMapView ? _buildMap() : _buildRadar(),
-            ),
-            if (_messageLog.isNotEmpty) _buildLatestCard(),
-            _buildBottomBar(),
-          ],
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildStatusBar(),
+              Expanded(
+                child: _showMapView ? _buildMap() : _buildRadar(),
+              ),
+              if (_messageLog.isNotEmpty) _buildLatestCard(),
+              _buildBottomBar(),
+            ],
+          ),
         ),
       ),
     );
@@ -1185,7 +1230,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   Widget _buildLatestCard() {
     final latest = _messageLog.first as SosMessage;
-    final distText = _formatDistance(latest.lat, latest.lng);
+    final distText = _describeDistance(latest.lat, latest.lng);
     final timeText = _formatTime(latest.timestampMs);
     final hasVoice = _voiceCache[latest.id] != null;
 
@@ -1228,9 +1273,7 @@ class _RadarScreenState extends State<RadarScreen>
           ),
           const SizedBox(height: 4),
           Text(
-            distText != null
-                ? '🕒 $timeText  •  📏 $distText'
-                : '🕒 $timeText',
+            '🕒 $timeText  •  📏 $distText',
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 11),
           ),
         ],
@@ -1240,7 +1283,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   Widget _buildBottomBar() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 18),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
       color: const Color(0xFF161B22),
       child: Row(
         children: [
@@ -1520,7 +1563,7 @@ class HelpScreen extends StatelessWidget {
             const Text(
               '1. شغّل البلوتوث وخدمة الموقع (GPS).\n'
               '2. يظهر لك الرادار الأجهزة القريبة والمرتبطة مع نسبة البطارية.\n'
-              '3. عند الضغط على "إرسال استغاثة SOS" يمكنك كتابة رسالة أو تسجيل مقطع صوتي مشفر.\n'
+              '3. عند الضغط على "إرسال استغاثة SOS" يمكنك كتابة رسالة أو تسجيل مقطع صوتي مشفر مع تنبيه صوتي في الإرسال والاستقبال.\n'
               '4. يظهر وقت الإرسال والمسافة، وعند فتح الخريطة يظهر موقعك الحالي مباشرة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
