@@ -76,7 +76,6 @@ class _RadarScreenState extends State<RadarScreen>
   int _torchBlinkCycles = 0;
   Position? _myPosition;
 
-  // بيانات تتبع الاستغاثة النشطة (مثل متابعة الأم لابنها)
   String? _trackedSenderName;
   LatLng? _trackedTargetPoint;
   double? _lastTrackedDistanceMeters;
@@ -283,9 +282,9 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
-  String _describeDistance(double? lat, double? lng) {
+  String _describeDistance(double? lat, double? lng, {bool isElnaseh = true}) {
     if (lat == null || lng == null) {
-      return 'بانتظار GPS...';
+      return isElnaseh ? 'بانتظار GPS...' : 'جهاز بلوتوث';
     }
     if (_myPosition == null) {
       if (!_fetchingLocation) {
@@ -667,6 +666,7 @@ class _RadarScreenState extends State<RadarScreen>
         strategy,
         onEndpointFound: (id, name, svcId) {
           if (svcId != serviceId) return;
+          final isAppPeer = name.startsWith('E_');
           final peerName = name.contains('_') ? name.split('_').last : name;
           final connected = _linkedEndpoints.contains(id);
           _upsertTarget(
@@ -674,6 +674,7 @@ class _RadarScreenState extends State<RadarScreen>
             name: peerName.isEmpty ? 'جهاز' : peerName,
             color: connected ? Colors.cyanAccent : Colors.amberAccent,
             state: connected ? 'connected' : 'discovered',
+            isElnaseh: isAppPeer,
           );
           if (!connected) {
             _enqueueConnect(id);
@@ -815,6 +816,7 @@ class _RadarScreenState extends State<RadarScreen>
     required String state,
     double? lat,
     double? lng,
+    bool? isElnaseh,
   }) {
     if (!mounted) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -828,6 +830,7 @@ class _RadarScreenState extends State<RadarScreen>
         t['lastSeenMs'] = now;
         if (lat != null) t['lat'] = lat;
         if (lng != null) t['lng'] = lng;
+        if (isElnaseh == true) t['isElnaseh'] = true;
       } else {
         if (_targets.length >= 28) {
           _targets.removeAt(0);
@@ -842,6 +845,7 @@ class _RadarScreenState extends State<RadarScreen>
           'lastSeenMs': now,
           'lat': lat,
           'lng': lng,
+          'isElnaseh': isElnaseh ?? false,
         });
         _recomputeRadarAngles();
       }
@@ -885,6 +889,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _onConnectInit(String id, ConnectionInfo info) async {
     _connectingEndpoints.add(id);
+    final isAppPeer = info.endpointName.startsWith('E_');
     final name = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
         : info.endpointName;
@@ -893,6 +898,7 @@ class _RadarScreenState extends State<RadarScreen>
       name: name.isEmpty ? 'جهاز' : name,
       color: Colors.amberAccent,
       state: 'discovered',
+      isElnaseh: isAppPeer,
     );
 
     try {
@@ -1008,23 +1014,25 @@ class _RadarScreenState extends State<RadarScreen>
       if (packet == null || _isPacketTooOld(packet)) return;
       if (packet.messageId.isEmpty || packet.senderId.isEmpty) return;
 
-      if (packet.lat != null && packet.lng != null) {
-        _upsertTarget(
-          id: fromId,
-          name: packet.senderName,
-          color: _linkedEndpoints.contains(fromId)
-              ? Colors.cyanAccent
-              : Colors.amberAccent,
-          state: _linkedEndpoints.contains(fromId) ? 'connected' : 'discovered',
-          lat: packet.lat,
-          lng: packet.lng,
-        );
-        if (_trackedSenderName == packet.senderName &&
-            _trackedTargetPoint != null) {
-          _trackedTargetPoint = LatLng(packet.lat!, packet.lng!);
-          if (_myPosition != null) {
-            _updateTrackingMetrics(_myPosition!);
-          }
+      _upsertTarget(
+        id: fromId,
+        name: packet.senderName,
+        color: _linkedEndpoints.contains(fromId)
+            ? Colors.cyanAccent
+            : Colors.amberAccent,
+        state: _linkedEndpoints.contains(fromId) ? 'connected' : 'discovered',
+        lat: packet.lat,
+        lng: packet.lng,
+        isElnaseh: true,
+      );
+
+      if (packet.lat != null &&
+          packet.lng != null &&
+          _trackedSenderName == packet.senderName &&
+          _trackedTargetPoint != null) {
+        _trackedTargetPoint = LatLng(packet.lat!, packet.lng!);
+        if (_myPosition != null) {
+          _updateTrackingMetrics(_myPosition!);
         }
       }
 
@@ -1220,7 +1228,7 @@ class _RadarScreenState extends State<RadarScreen>
     _dialogOpen = true;
     final msg = _pendingSos.removeFirst() as SosMessage;
 
-    final distText = _describeDistance(msg.lat, msg.lng);
+    final distText = _describeDistance(msg.lat, msg.lng, isElnaseh: true);
     final timeText = _formatTime(msg.timestampMs);
     final hopsText = 'قفزة ${_estimateHops(msg.ttl)}';
     final hasVoice = _voiceCache[msg.id] != null;
@@ -1740,6 +1748,10 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Widget _buildStatusBar() {
+    final appPeersCount = _targets
+        .where((rawT) => (rawT as Map)['isElnaseh'] == true)
+        .length;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       color: const Color(0xFF161B22),
@@ -1753,7 +1765,7 @@ class _RadarScreenState extends State<RadarScreen>
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
           ),
           Text(
-            'متصل: ${_linkedEndpoints.length} / ${_targets.length}',
+            'متصل: ${_linkedEndpoints.length} • الناصح: $appPeersCount/${_targets.length}',
             style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
         ],
@@ -1763,7 +1775,8 @@ class _RadarScreenState extends State<RadarScreen>
 
   Widget _buildLatestCard() {
     final latest = _messageLog.first as SosMessage;
-    final distText = _describeDistance(latest.lat, latest.lng);
+    final distText =
+        _describeDistance(latest.lat, latest.lng, isElnaseh: true);
     final timeText = _formatTime(latest.timestampMs);
     final hasVoice = _voiceCache[latest.id] != null;
 
@@ -1895,7 +1908,12 @@ class _RadarScreenState extends State<RadarScreen>
                   final id = t['id'] as String;
                   final lat = t['lat'] as double?;
                   final lng = t['lng'] as double?;
-                  final distText = _describeDistance(lat, lng);
+                  final isElnaseh = (t['isElnaseh'] as bool?) ?? false;
+                  final subLabel = _describeDistance(
+                    lat,
+                    lng,
+                    isElnaseh: isElnaseh,
+                  );
 
                   return Transform.translate(
                     offset: Offset(cos(angle) * radius, sin(angle) * radius),
@@ -1911,7 +1929,11 @@ class _RadarScreenState extends State<RadarScreen>
                               color: color.withValues(alpha: 0.25),
                               border: Border.all(color: color, width: 2),
                             ),
-                            child: Icon(Icons.smartphone, color: color, size: 18),
+                            child: Icon(
+                              isElnaseh ? Icons.smartphone : Icons.bluetooth,
+                              color: color,
+                              size: 18,
+                            ),
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -1920,9 +1942,13 @@ class _RadarScreenState extends State<RadarScreen>
                                 color: Colors.white, fontSize: 11),
                           ),
                           Text(
-                            distText,
-                            style: const TextStyle(
-                                color: Colors.cyanAccent, fontSize: 10),
+                            subLabel,
+                            style: TextStyle(
+                              color: isElnaseh
+                                  ? Colors.cyanAccent
+                                  : Colors.amberAccent,
+                              fontSize: 10,
+                            ),
                           ),
                         ],
                       ),
@@ -2201,8 +2227,8 @@ class HelpScreen extends StatelessWidget {
             const SizedBox(height: 20),
             const Text(
               '1. ينقل التطبيق الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
-              '2. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش للفت الانتباه عن بُعد.\n'
-              '3. عند تتبّع استغاثة، تظهر المسافة المتبقية والاتجاه وتحديث الحركة تلقائيًا أثناء السير.\n'
+              '2. يميّز الرادار بين أجهزة الناصح وأجهزة البلوتوث القريبة مع تحديث المسافة الحية عند توفر GPS.\n'
+              '3. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش، وتظهر المسافة والاتجاه أثناء الحركة.\n'
               '4. أرسل استغاثة مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
