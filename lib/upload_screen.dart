@@ -70,6 +70,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   int _batteryLevel = 100;
   int _activeConnectWorkers = 0;
+  int _healthTicks = 0;
   Position? _myPosition;
 
   Timer? _healthTimer;
@@ -183,13 +184,13 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _describeDistance(double? lat, double? lng) {
     if (lat == null || lng == null) {
-      return 'إحداثيات غير متوفرة';
+      return 'بانتظار GPS...';
     }
     if (_myPosition == null) {
       if (!_fetchingLocation) {
         _fetchLocation();
       }
-      return 'جاري تحديد الموقع...';
+      return 'جاري تحديد موقعك...';
     }
     final meters = Geolocator.distanceBetween(
       _myPosition!.latitude,
@@ -390,7 +391,7 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
 
-    _fetchLocation();
+    await _fetchLocation();
     await _ensureAdvertising(forceRestart: true);
     await _ensureDiscovery(forceRestart: true);
     _startHealthMonitor();
@@ -402,7 +403,7 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     _failCooldownUntil.clear();
-    _fetchLocation();
+    await _fetchLocation();
     await _ensureAdvertising(forceRestart: true);
     await _ensureDiscovery(forceRestart: true);
 
@@ -415,6 +416,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     _pumpConnectQueue();
     _forwardRecentRelaysToNewLinks();
+    _broadcastSilentLocationPing();
   }
 
   Future<Position?> _fetchLocation() async {
@@ -433,6 +435,30 @@ class _RadarScreenState extends State<RadarScreen>
       return last;
     } finally {
       _fetchingLocation = false;
+    }
+  }
+
+  Future<void> _broadcastSilentLocationPing() async {
+    if (_linkedEndpoints.isEmpty) return;
+    final pos = _myPosition ?? await _fetchLocation();
+    if (pos == null) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ping = MeshPacket(
+      messageId: 'loc_${_deviceId}_$now',
+      senderId: _deviceId,
+      senderName: _effectiveName,
+      targetId: 'ALL',
+      ttl: 3,
+      type: 'LOC',
+      timestampMs: now,
+      encryptedPayload: CryptoHelper.encrypt('LOC', _sharedKey),
+      lat: pos.latitude,
+      lng: pos.longitude,
+    );
+    final bytes = Uint8List.fromList(utf8.encode(ping.encodePacket()));
+    for (final ep in List.of(_linkedEndpoints)) {
+      await _sendBytes(ep, bytes);
     }
   }
 
@@ -501,13 +527,15 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _startHealthMonitor() {
     _healthTimer?.cancel();
+    _healthTicks = 0;
     final period = _batterySaver
-        ? const Duration(seconds: 22)
-        : const Duration(seconds: 9);
+        ? const Duration(seconds: 20)
+        : const Duration(seconds: 8);
 
     _healthTimer = Timer.periodic(period, (_) async {
       if (!mounted) return;
-      _fetchLocation();
+      _healthTicks++;
+      await _fetchLocation();
       _pruneStaleTargets();
       _pruneOldRelayPackets();
 
@@ -526,6 +554,10 @@ class _RadarScreenState extends State<RadarScreen>
         }
       }
       _pumpConnectQueue();
+
+      if (_healthTicks % 2 == 0) {
+        await _broadcastSilentLocationPing();
+      }
     });
   }
 
@@ -620,7 +652,7 @@ class _RadarScreenState extends State<RadarScreen>
       final idx = _targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
       if (idx != -1) {
         final t = _targets[idx] as Map;
-        t['name'] = name;
+        if (name.isNotEmpty) t['name'] = name;
         t['color'] = color;
         t['state'] = state;
         t['lastSeenMs'] = now;
@@ -715,6 +747,7 @@ class _RadarScreenState extends State<RadarScreen>
       _failCooldownUntil.remove(id);
       _setTargetVisual(id, Colors.cyanAccent, 'connected');
       _forwardRecentRelaysToNewLinks();
+      _broadcastSilentLocationPing();
     } else {
       _linkedEndpoints.remove(id);
       _failCooldownUntil[id] =
@@ -816,6 +849,32 @@ class _RadarScreenState extends State<RadarScreen>
           lat: packet.lat,
           lng: packet.lng,
         );
+      }
+
+      if (packet.type == 'LOC') {
+        if (!_processedIds.contains(packet.messageId)) {
+          _processedIds.add(packet.messageId);
+          if (packet.ttl > 1) {
+            final relayLoc = MeshPacket(
+              messageId: packet.messageId,
+              senderId: packet.senderId,
+              senderName: packet.senderName,
+              targetId: packet.targetId,
+              ttl: packet.ttl - 1,
+              type: 'LOC',
+              timestampMs: packet.timestampMs,
+              encryptedPayload: packet.encryptedPayload,
+              lat: packet.lat,
+              lng: packet.lng,
+            );
+            final locBytes =
+                Uint8List.fromList(utf8.encode(relayLoc.encodePacket()));
+            for (final ep in List.of(_linkedEndpoints)) {
+              if (ep != fromId) _sendBytes(ep, locBytes);
+            }
+          }
+        }
+        return;
       }
 
       if (packet.type == 'ACK') {
@@ -1080,136 +1139,44 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final ctrl = TextEditingController();
-    Uint8List? attachedVoice;
-    int voiceSeconds = 0;
-    Timer? recTimer;
 
-    final result = await showDialog(
+    final result = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          bool recording = recTimer != null;
-
-          Future<void> toggleVoice() async {
-            if (recording) {
-              recTimer?.cancel();
-              recTimer = null;
-              setLocal(() {
-                recording = false;
-                attachedVoice = Uint8List.fromList(
-                  List.generate(256, (i) => (i * 13) % 255),
-                );
-              });
-            } else {
-              voiceSeconds = 0;
-              setLocal(() => recording = true);
-              recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-                if (voiceSeconds >= 15) {
-                  recTimer?.cancel();
-                  recTimer = null;
-                  setLocal(() {
-                    recording = false;
-                    attachedVoice = Uint8List.fromList(
-                      List.generate(256, (i) => (i * 13) % 255),
-                    );
-                  });
-                } else {
-                  setLocal(() => voiceSeconds++);
-                }
-              });
-            }
-          }
-
-          return AlertDialog(
-            backgroundColor: const Color(0xFF1A1F2B),
-            title: Text(
-              targetName != null ? 'استغاثة إلى $targetName' : 'إرسال استغاثة SOS',
-              style: const TextStyle(color: Colors.white),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  maxLines: 3,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    hintText: 'اكتب وصف الحالة...',
-                    hintStyle: TextStyle(color: Colors.white38),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor:
-                            recording ? Colors.redAccent : Colors.cyanAccent,
-                      ),
-                      onPressed: toggleVoice,
-                      icon: Icon(
-                        recording ? Icons.stop : Icons.mic,
-                        color: recording ? Colors.white : Colors.black,
-                      ),
-                      label: Text(
-                        recording ? 'إيقاف (${voiceSeconds}ث)' : 'رسالة صوتية',
-                        style: TextStyle(
-                          color: recording ? Colors.white : Colors.black,
-                        ),
-                      ),
-                    ),
-                    if (attachedVoice != null && !recording) ...[
-                      const SizedBox(width: 8),
-                      const Text(
-                        '🎙️ جاهز',
-                        style: TextStyle(color: Colors.greenAccent),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline,
-                            color: Colors.redAccent),
-                        onPressed: () => setLocal(() => attachedVoice = null),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  recTimer?.cancel();
-                  Navigator.pop(ctx);
-                },
-                child: const Text('إلغاء',
-                    style: TextStyle(color: Colors.white54)),
-              ),
-              ElevatedButton(
-                style:
-                    ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                onPressed: () {
-                  recTimer?.cancel();
-                  Navigator.pop(ctx, {
-                    'text': ctrl.text.trim(),
-                    'voice': attachedVoice,
-                  });
-                },
-                child:
-                    const Text('إرسال', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1F2B),
+        title: Text(
+          targetName != null ? 'استغاثة إلى $targetName' : 'إرسال استغاثة SOS',
+          style: const TextStyle(color: Colors.white),
+        ),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'اكتب وصف الحالة...',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('إرسال', style: TextStyle(color: Colors.white)),
+          ),
+        ],
       ),
     );
 
-    if (result is! Map) return;
-    final cleanText = (result['text'] ?? '').toString().trim();
-    final voiceData = result['voice'] as Uint8List?;
-    if (cleanText.isEmpty && voiceData == null) {
-      _showToast('اكتب رسالة أو سجّل مقطعاً صوتياً', Colors.orange);
+    if (result == null) return;
+    final cleanText = result.trim();
+    if (cleanText.isEmpty) {
+      _showToast('اكتب وصف الحالة قبل الإرسال', Colors.orange);
       return;
     }
 
@@ -1226,7 +1193,7 @@ class _RadarScreenState extends State<RadarScreen>
       _activeSosCount = list.length;
     });
 
-    await _playSendAlertSound(hasVoice: voiceData != null);
+    await _playSendAlertSound(hasVoice: false);
 
     final pos = await _fetchLocation();
     if (!mounted) return;
@@ -1238,12 +1205,6 @@ class _RadarScreenState extends State<RadarScreen>
     _activeSosId = msgId;
     _resetSosTimer?.cancel();
 
-    final finalContent = cleanText.isNotEmpty
-        ? (voiceData != null
-            ? '$cleanText (مرفق رسالة صوتية - حدّث التطبيق لسماع الصوت)'
-            : cleanText)
-        : 'رسالة صوتية طارئة (حدّث التطبيق لسماع الصوت)';
-
     final packet = MeshPacket(
       messageId: msgId,
       senderId: _deviceId,
@@ -1252,16 +1213,13 @@ class _RadarScreenState extends State<RadarScreen>
       ttl: longRangeTtl,
       type: 'SOS',
       timestampMs: now,
-      encryptedPayload: _packPayload(finalContent, voiceBytes: voiceData),
+      encryptedPayload: _packPayload(cleanText),
       lat: pos?.latitude,
       lng: pos?.longitude,
     );
 
     _processedIds.add(msgId);
     _recentRelayPackets[msgId] = packet;
-    if (voiceData != null) {
-      _voiceCache[msgId] = voiceData;
-    }
     if (pos != null) {
       _sosLocations[msgId] = LatLng(pos.latitude, pos.longitude);
     }
@@ -1270,7 +1228,7 @@ class _RadarScreenState extends State<RadarScreen>
       id: msgId,
       sender: 'أنا ($sentTimeText)',
       ttl: longRangeTtl,
-      content: finalContent,
+      content: cleanText,
       timestampMs: now,
       type: 'SOS',
       lat: pos?.latitude,
@@ -1285,7 +1243,7 @@ class _RadarScreenState extends State<RadarScreen>
     await DatabaseHelper.instance.saveMessage({
       'id': packet.messageId,
       'sender': packet.senderName,
-      'content': finalContent,
+      'content': cleanText,
       'ttl': packet.ttl,
       'lat': packet.lat,
       'lng': packet.lng,
@@ -1851,8 +1809,8 @@ class HelpScreen extends StatelessWidget {
             const Text(
               '1. ينقل التطبيق الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
               '2. شغّل البلوتوث وخدمة الموقع (GPS) لتحقيق أفضل مدى واستقرار.\n'
-              '3. تظهر المسافة على الرادار فور توفر إحداثيات GPS للطرفين.\n'
-              '4. أرسل استغاثة نصية أو صوتية مشفّرة مع الوقت والمسافة والخريطة.',
+              '3. تُحدّث المسافة على الرادار تلقائياً عبر نبضات موقع خفيفة.\n'
+              '4. أرسل استغاثة مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
             const SizedBox(height: 30),
