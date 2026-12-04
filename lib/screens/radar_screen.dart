@@ -16,6 +16,7 @@ import 'package:nearby_connections/nearby_connections.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../crypto_helper.dart';
@@ -67,15 +68,27 @@ class _RadarScreenState extends State<RadarScreen>
   bool _dialogOpen = false;
   bool _batterySaver = false;
   bool _isPlayingVoice = false;
+  bool _torchOn = false;
 
   int _batteryLevel = 100;
   int _activeConnectWorkers = 0;
+  int _healthTicks = 0;
+  int _torchBlinkCycles = 0;
   Position? _myPosition;
+
+  // بيانات تتبع الاستغاثة النشطة (مثل متابعة الأم لابنها)
+  String? _trackedSenderName;
+  LatLng? _trackedTargetPoint;
+  double? _lastTrackedDistanceMeters;
+  String _movementTrendText = 'بانتظار الحركة';
 
   Timer? _healthTimer;
   Timer? _resetSosTimer;
   Timer? _batteryTimer;
   Timer? _sendSoundStopTimer;
+  Timer? _alarmRepeatTimer;
+  Timer? _torchTimer;
+  StreamSubscription<Position>? _livePositionSub;
 
   String _userName = '';
   String _deviceId = '';
@@ -181,15 +194,104 @@ class _RadarScreenState extends State<RadarScreen>
     return '$h:$m:$s';
   }
 
+  String _formatMeters(double meters) {
+    if (meters < 1000) {
+      return '${meters.toStringAsFixed(0)} م';
+    }
+    return '${(meters / 1000).toStringAsFixed(2)} كم';
+  }
+
+  String _bearingToArabicDirection(double bearingDeg) {
+    final normalized = (bearingDeg + 360) % 360;
+    if (normalized >= 337.5 || normalized < 22.5) return 'شمال';
+    if (normalized >= 22.5 && normalized < 67.5) return 'شمال شرق';
+    if (normalized >= 67.5 && normalized < 112.5) return 'شرق';
+    if (normalized >= 112.5 && normalized < 157.5) return 'جنوب شرق';
+    if (normalized >= 157.5 && normalized < 202.5) return 'جنوب';
+    if (normalized >= 202.5 && normalized < 247.5) return 'جنوب غرب';
+    if (normalized >= 247.5 && normalized < 292.5) return 'غرب';
+    return 'شمال غرب';
+  }
+
+  void _updateTrackingMetrics(Position newPos) {
+    if (_trackedTargetPoint == null) return;
+    final currentDist = Geolocator.distanceBetween(
+      newPos.latitude,
+      newPos.longitude,
+      _trackedTargetPoint!.latitude,
+      _trackedTargetPoint!.longitude,
+    );
+
+    String trend = _movementTrendText;
+    if (_lastTrackedDistanceMeters != null) {
+      final diff = _lastTrackedDistanceMeters! - currentDist;
+      if (diff > 3.0) {
+        trend = 'تقترب نحوه (-${_formatMeters(diff)})';
+      } else if (diff < -3.0) {
+        trend = 'تبتعد عنه (+${_formatMeters(diff.abs())})';
+      } else {
+        trend = 'ثابت حاليًا';
+      }
+    }
+
+    _lastTrackedDistanceMeters = currentDist;
+    _movementTrendText = trend;
+  }
+
+  void _startLiveTrackingForSos({
+    required String senderName,
+    required LatLng targetPoint,
+  }) {
+    _trackedSenderName = senderName;
+    _trackedTargetPoint = targetPoint;
+    if (_myPosition != null) {
+      _lastTrackedDistanceMeters = Geolocator.distanceBetween(
+        _myPosition!.latitude,
+        _myPosition!.longitude,
+        targetPoint.latitude,
+        targetPoint.longitude,
+      );
+    } else {
+      _lastTrackedDistanceMeters = null;
+    }
+    _movementTrendText = 'جاري تتبّع المسافة والاتجاه...';
+
+    _livePositionSub?.cancel();
+    try {
+      _livePositionSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 3,
+        ),
+      ).listen((pos) {
+        if (!mounted) return;
+        _updateTrackingMetrics(pos);
+        setState(() => _myPosition = pos);
+      });
+    } catch (_) {}
+  }
+
+  void _stopLiveTracking() {
+    _livePositionSub?.cancel();
+    _livePositionSub = null;
+    if (!mounted) return;
+    setState(() {
+      _trackedSenderName = null;
+      _trackedTargetPoint = null;
+      _lastTrackedDistanceMeters = null;
+      _movementTrendText = 'بانتظار الحركة';
+    });
+  }
+
   String _describeDistance(double? lat, double? lng) {
     if (lat == null || lng == null) {
-      return 'إحداثيات غير متوفرة';
+      return 'بانتظار GPS...';
     }
     if (_myPosition == null) {
       if (!_fetchingLocation) {
         _fetchLocation();
       }
-      return 'جاري تحديد الموقع...';
+      return 'جاري تحديد موقعك...';
     }
     final meters = Geolocator.distanceBetween(
       _myPosition!.latitude,
@@ -197,10 +299,7 @@ class _RadarScreenState extends State<RadarScreen>
       lat,
       lng,
     );
-    if (meters < 1000) {
-      return '${meters.toStringAsFixed(0)} م';
-    }
-    return '${(meters / 1000).toStringAsFixed(2)} كم';
+    return _formatMeters(meters);
   }
 
   int _estimateHops(int packetTtl) {
@@ -214,12 +313,43 @@ class _RadarScreenState extends State<RadarScreen>
     return ageMs > 15 * 60 * 1000;
   }
 
+  Future<void> _setTorchSafe(bool enable) async {
+    try {
+      if (enable) {
+        await TorchLight.enableTorch();
+        _torchOn = true;
+      } else {
+        await TorchLight.disableTorch();
+        _torchOn = false;
+      }
+    } catch (_) {
+      _torchOn = false;
+    }
+  }
+
+  void _startRemoteAttentionTorch() {
+    _torchTimer?.cancel();
+    _torchBlinkCycles = 0;
+
+    _torchTimer = Timer.periodic(const Duration(milliseconds: 600),
+        (timer) async {
+      if (!mounted || !_dialogOpen || _torchBlinkCycles >= 40) {
+        timer.cancel();
+        await _setTorchSafe(false);
+        return;
+      }
+      _torchBlinkCycles++;
+      await _setTorchSafe(!_torchOn);
+    });
+  }
+
   Future<void> _playSendAlertSound({bool hasVoice = false}) async {
     _sendSoundStopTimer?.cancel();
     try {
       await _voicePlayer.stop().catchError((_) {});
       if (mounted) setState(() => _isPlayingVoice = false);
       await _alarmPlayer.stop().catchError((_) {});
+      await _alarmPlayer.setVolume(1.0).catchError((_) {});
       await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
       final duration = Duration(seconds: hasVoice ? 4 : 2);
       _sendSoundStopTimer = Timer(duration, () async {
@@ -230,16 +360,37 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _playReceiveAlertSound() async {
     _sendSoundStopTimer?.cancel();
-    try {
-      await _voicePlayer.stop().catchError((_) {});
-      if (mounted) setState(() => _isPlayingVoice = false);
-      await _alarmPlayer.stop().catchError((_) {});
-      await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
-    } catch (_) {}
+    _alarmRepeatTimer?.cancel();
+    _startRemoteAttentionTorch();
+
+    Future<void> triggerOnce() async {
+      if (!mounted || !_dialogOpen) return;
+      try {
+        HapticFeedback.heavyImpact();
+        await _voicePlayer.stop().catchError((_) {});
+        if (mounted) setState(() => _isPlayingVoice = false);
+        await _alarmPlayer.stop().catchError((_) {});
+        await _alarmPlayer.setVolume(1.0).catchError((_) {});
+        await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+      } catch (_) {}
+    }
+
+    await triggerOnce();
+
+    _alarmRepeatTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (!mounted || !_dialogOpen) {
+        _alarmRepeatTimer?.cancel();
+        return;
+      }
+      await triggerOnce();
+    });
   }
 
   Future<void> _stopAllSounds() async {
     _sendSoundStopTimer?.cancel();
+    _alarmRepeatTimer?.cancel();
+    _torchTimer?.cancel();
+    await _setTorchSafe(false);
     await _alarmPlayer.stop().catchError((_) {});
     await _voicePlayer.stop().catchError((_) {});
     if (mounted) setState(() => _isPlayingVoice = false);
@@ -251,11 +402,20 @@ class _RadarScreenState extends State<RadarScreen>
       _locatingForMap = true;
     });
 
-    if (focusPoint != null) {
+    final targetFocus = focusPoint ?? _trackedTargetPoint;
+    if (targetFocus != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         try {
-          _mapController.move(focusPoint, 15);
+          if (_myPosition != null) {
+            final midLat =
+                (_myPosition!.latitude + targetFocus.latitude) / 2;
+            final midLng =
+                (_myPosition!.longitude + targetFocus.longitude) / 2;
+            _mapController.move(LatLng(midLat, midLng), 14);
+          } else {
+            _mapController.move(targetFocus, 15);
+          }
         } catch (_) {}
       });
       if (mounted) setState(() => _locatingForMap = false);
@@ -329,6 +489,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     try {
       _sendSoundStopTimer?.cancel();
+      _alarmRepeatTimer?.cancel();
       await _alarmPlayer.stop().catchError((_) {});
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/sos_voice_$msgId.m4a');
@@ -347,6 +508,10 @@ class _RadarScreenState extends State<RadarScreen>
     _resetSosTimer?.cancel();
     _batteryTimer?.cancel();
     _sendSoundStopTimer?.cancel();
+    _alarmRepeatTimer?.cancel();
+    _torchTimer?.cancel();
+    _livePositionSub?.cancel();
+    _setTorchSafe(false);
     _alarmPlayer.dispose();
     _voicePlayer.dispose();
 
@@ -390,7 +555,7 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
 
-    _fetchLocation();
+    await _fetchLocation();
     await _ensureAdvertising(forceRestart: true);
     await _ensureDiscovery(forceRestart: true);
     _startHealthMonitor();
@@ -402,11 +567,12 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     _failCooldownUntil.clear();
-    _fetchLocation();
+    await _fetchLocation();
     await _ensureAdvertising(forceRestart: true);
     await _ensureDiscovery(forceRestart: true);
 
-    for (final t in List.of(_targets)) {
+    for (final rawT in List.of(_targets)) {
+      final t = rawT as Map;
       final id = t['id'] as String;
       if (!_linkedEndpoints.contains(id)) {
         _enqueueConnect(id);
@@ -414,6 +580,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     _pumpConnectQueue();
     _forwardRecentRelaysToNewLinks();
+    _broadcastSilentLocationPing();
   }
 
   Future<Position?> _fetchLocation() async {
@@ -424,14 +591,44 @@ class _RadarScreenState extends State<RadarScreen>
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 6),
       );
-      if (mounted) setState(() => _myPosition = pos);
+      if (mounted) {
+        _updateTrackingMetrics(pos);
+        setState(() => _myPosition = pos);
+      }
       return pos;
     } catch (_) {
       final last = await Geolocator.getLastKnownPosition();
-      if (last != null && mounted) setState(() => _myPosition = last);
+      if (last != null && mounted) {
+        _updateTrackingMetrics(last);
+        setState(() => _myPosition = last);
+      }
       return last;
     } finally {
       _fetchingLocation = false;
+    }
+  }
+
+  Future<void> _broadcastSilentLocationPing() async {
+    if (_linkedEndpoints.isEmpty) return;
+    final pos = _myPosition ?? await _fetchLocation();
+    if (pos == null) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ping = MeshPacket(
+      messageId: 'loc_${_deviceId}_$now',
+      senderId: _deviceId,
+      senderName: _effectiveName,
+      targetId: 'ALL',
+      ttl: 3,
+      type: 'LOC',
+      timestampMs: now,
+      encryptedPayload: CryptoHelper.encrypt('LOC', _sharedKey),
+      lat: pos.latitude,
+      lng: pos.longitude,
+    );
+    final bytes = Uint8List.fromList(utf8.encode(ping.encodePacket()));
+    for (final ep in List.of(_linkedEndpoints)) {
+      await _sendBytes(ep, bytes);
     }
   }
 
@@ -500,12 +697,15 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _startHealthMonitor() {
     _healthTimer?.cancel();
+    _healthTicks = 0;
     final period = _batterySaver
-        ? const Duration(seconds: 22)
-        : const Duration(seconds: 9);
+        ? const Duration(seconds: 20)
+        : const Duration(seconds: 8);
 
     _healthTimer = Timer.periodic(period, (_) async {
       if (!mounted) return;
+      _healthTicks++;
+      await _fetchLocation();
       _pruneStaleTargets();
       _pruneOldRelayPackets();
 
@@ -516,20 +716,26 @@ class _RadarScreenState extends State<RadarScreen>
         await _ensureDiscovery(forceRestart: false);
       }
 
-      for (final t in List.of(_targets)) {
+      for (final rawT in List.of(_targets)) {
+        final t = rawT as Map;
         final id = t['id'] as String;
         if (!_linkedEndpoints.contains(id) && t['state'] != 'stale') {
           _enqueueConnect(id);
         }
       }
       _pumpConnectQueue();
+
+      if (_healthTicks % 2 == 0) {
+        await _broadcastSilentLocationPing();
+      }
     });
   }
 
   void _pruneStaleTargets() {
     final now = DateTime.now().millisecondsSinceEpoch;
     final toRemove = List.empty(growable: true);
-    for (final t in _targets) {
+    for (final rawT in _targets) {
+      final t = rawT as Map;
       final id = t['id'] as String;
       final lastSeen = (t['lastSeenMs'] as int?) ?? now;
       if (!_linkedEndpoints.contains(id) && (now - lastSeen) > _staleGraceMs) {
@@ -538,7 +744,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (toRemove.isEmpty || !mounted) return;
     setState(() {
-      _targets.removeWhere((t) => toRemove.contains(t['id']));
+      _targets.removeWhere((rawT) => toRemove.contains((rawT as Map)['id']));
       _recomputeRadarAngles();
     });
   }
@@ -582,7 +788,8 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     setState(() {
-      for (final t in _targets) {
+      for (final rawT in _targets) {
+        final t = rawT as Map;
         if (t['id'] == id) {
           t['color'] = Colors.white38;
           t['state'] = 'stale';
@@ -594,10 +801,10 @@ class _RadarScreenState extends State<RadarScreen>
   void _recomputeRadarAngles() {
     final count = max(1, _targets.length);
     for (int i = 0; i < _targets.length; i++) {
-      _targets[i]['angle'] = (i * (2 * pi / count)) - (pi / 2);
-      _targets[i]['radius'] = _targets.length > 8
-          ? (i.isEven ? 115.0 : 142.0)
-          : 135.0;
+      final t = _targets[i] as Map;
+      t['angle'] = (i * (2 * pi / count)) - (pi / 2);
+      t['radius'] =
+          _targets.length > 8 ? (i.isEven ? 115.0 : 142.0) : 135.0;
     }
   }
 
@@ -606,16 +813,21 @@ class _RadarScreenState extends State<RadarScreen>
     required String name,
     required Color color,
     required String state,
+    double? lat,
+    double? lng,
   }) {
     if (!mounted) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
-      final idx = _targets.indexWhere((t) => t['id'] == id);
+      final idx = _targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
       if (idx != -1) {
-        _targets[idx]['name'] = name;
-        _targets[idx]['color'] = color;
-        _targets[idx]['state'] = state;
-        _targets[idx]['lastSeenMs'] = now;
+        final t = _targets[idx] as Map;
+        if (name.isNotEmpty) t['name'] = name;
+        t['color'] = color;
+        t['state'] = state;
+        t['lastSeenMs'] = now;
+        if (lat != null) t['lat'] = lat;
+        if (lng != null) t['lng'] = lng;
       } else {
         if (_targets.length >= 28) {
           _targets.removeAt(0);
@@ -628,6 +840,8 @@ class _RadarScreenState extends State<RadarScreen>
           'color': color,
           'state': state,
           'lastSeenMs': now,
+          'lat': lat,
+          'lng': lng,
         });
         _recomputeRadarAngles();
       }
@@ -703,6 +917,7 @@ class _RadarScreenState extends State<RadarScreen>
       _failCooldownUntil.remove(id);
       _setTargetVisual(id, Colors.cyanAccent, 'connected');
       _forwardRecentRelaysToNewLinks();
+      _broadcastSilentLocationPing();
     } else {
       _linkedEndpoints.remove(id);
       _failCooldownUntil[id] =
@@ -716,11 +931,12 @@ class _RadarScreenState extends State<RadarScreen>
     _linkedEndpoints.remove(id);
     if (!mounted) return;
     setState(() {
-      final idx = _targets.indexWhere((t) => t['id'] == id);
+      final idx = _targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
       if (idx != -1) {
-        _targets[idx]['color'] = Colors.amberAccent;
-        _targets[idx]['state'] = 'discovered';
-        _targets[idx]['lastSeenMs'] = DateTime.now().millisecondsSinceEpoch;
+        final t = _targets[idx] as Map;
+        t['color'] = Colors.amberAccent;
+        t['state'] = 'discovered';
+        t['lastSeenMs'] = DateTime.now().millisecondsSinceEpoch;
       }
     });
     _enqueueConnect(id);
@@ -730,7 +946,8 @@ class _RadarScreenState extends State<RadarScreen>
   void _setTargetVisual(String id, Color color, String state) {
     if (!mounted) return;
     setState(() {
-      for (final t in _targets) {
+      for (final rawT in _targets) {
+        final t = rawT as Map;
         if (t['id'] == id) {
           t['color'] = color;
           t['state'] = state;
@@ -790,6 +1007,52 @@ class _RadarScreenState extends State<RadarScreen>
       final packet = MeshPacket.tryDecodePacket(raw);
       if (packet == null || _isPacketTooOld(packet)) return;
       if (packet.messageId.isEmpty || packet.senderId.isEmpty) return;
+
+      if (packet.lat != null && packet.lng != null) {
+        _upsertTarget(
+          id: fromId,
+          name: packet.senderName,
+          color: _linkedEndpoints.contains(fromId)
+              ? Colors.cyanAccent
+              : Colors.amberAccent,
+          state: _linkedEndpoints.contains(fromId) ? 'connected' : 'discovered',
+          lat: packet.lat,
+          lng: packet.lng,
+        );
+        if (_trackedSenderName == packet.senderName &&
+            _trackedTargetPoint != null) {
+          _trackedTargetPoint = LatLng(packet.lat!, packet.lng!);
+          if (_myPosition != null) {
+            _updateTrackingMetrics(_myPosition!);
+          }
+        }
+      }
+
+      if (packet.type == 'LOC') {
+        if (!_processedIds.contains(packet.messageId)) {
+          _processedIds.add(packet.messageId);
+          if (packet.ttl > 1) {
+            final relayLoc = MeshPacket(
+              messageId: packet.messageId,
+              senderId: packet.senderId,
+              senderName: packet.senderName,
+              targetId: packet.targetId,
+              ttl: packet.ttl - 1,
+              type: 'LOC',
+              timestampMs: packet.timestampMs,
+              encryptedPayload: packet.encryptedPayload,
+              lat: packet.lat,
+              lng: packet.lng,
+            );
+            final locBytes =
+                Uint8List.fromList(utf8.encode(relayLoc.encodePacket()));
+            for (final ep in List.of(_linkedEndpoints)) {
+              if (ep != fromId) _sendBytes(ep, locBytes);
+            }
+          }
+        }
+        return;
+      }
 
       if (packet.type == 'ACK') {
         if (packet.targetId == _deviceId || packet.messageId == _activeSosId) {
@@ -856,7 +1119,12 @@ class _RadarScreenState extends State<RadarScreen>
       }
 
       if (packet.lat != null && packet.lng != null) {
-        _sosLocations[packet.messageId] = LatLng(packet.lat!, packet.lng!);
+        final targetPt = LatLng(packet.lat!, packet.lng!);
+        _sosLocations[packet.messageId] = targetPt;
+        _startLiveTrackingForSos(
+          senderName: packet.senderName,
+          targetPoint: targetPt,
+        );
       }
 
       final hopsCount = _estimateHops(packet.ttl);
@@ -921,6 +1189,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _sendAck(MeshPacket original) async {
+    final pos = _myPosition ?? await _fetchLocation();
     final ack = MeshPacket(
       messageId: original.messageId,
       senderId: _deviceId,
@@ -930,6 +1199,8 @@ class _RadarScreenState extends State<RadarScreen>
       type: 'ACK',
       timestampMs: DateTime.now().millisecondsSinceEpoch,
       encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey),
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
     final bytes = Uint8List.fromList(utf8.encode(ack.encodePacket()));
     for (final ep in List.of(_linkedEndpoints)) {
@@ -953,6 +1224,18 @@ class _RadarScreenState extends State<RadarScreen>
     final timeText = _formatTime(msg.timestampMs);
     final hopsText = 'قفزة ${_estimateHops(msg.ttl)}';
     final hasVoice = _voiceCache[msg.id] != null;
+
+    String dirSummary = '';
+    if (msg.lat != null && msg.lng != null && _myPosition != null) {
+      final bearing = Geolocator.bearingBetween(
+        _myPosition!.latitude,
+        _myPosition!.longitude,
+        msg.lat!,
+        msg.lng!,
+      );
+      dirSummary =
+          '🧭 الاتجاه نحوه: ${_bearingToArabicDirection(bearing)} (${bearing.toStringAsFixed(0)}°)';
+    }
 
     _playReceiveAlertSound();
 
@@ -978,9 +1261,17 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               const SizedBox(height: 4),
               Text(
-                '📏 المسافة: $distText',
+                '📏 المسافة الآن: $distText',
                 style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
+              if (dirSummary.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  dirSummary,
+                  style:
+                      const TextStyle(color: Colors.greenAccent, fontSize: 12),
+                ),
+              ],
               if (hasVoice) ...[
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
@@ -1008,19 +1299,23 @@ class _RadarScreenState extends State<RadarScreen>
           actions: [
             TextButton(
               onPressed: _stopAllSounds,
-              child: const Text('إيقاف الصوت',
+              child: const Text('إيقاف الصوت والفلاش',
                   style: TextStyle(color: Colors.amberAccent)),
             ),
             if (msg.lat != null && msg.lng != null)
               TextButton(
                 onPressed: () async {
                   await _stopAllSounds();
+                  _startLiveTrackingForSos(
+                    senderName: msg.sender,
+                    targetPoint: LatLng(msg.lat!, msg.lng!),
+                  );
                   if (ctx.mounted) Navigator.pop(ctx);
                   await _openMapWithCurrentLocation(
                     focusPoint: LatLng(msg.lat!, msg.lng!),
                   );
                 },
-                child: const Text('الخريطة',
+                child: const Text('تتبّع على الخريطة',
                     style: TextStyle(color: Colors.cyanAccent)),
               ),
             ElevatedButton(
@@ -1035,8 +1330,11 @@ class _RadarScreenState extends State<RadarScreen>
           ],
         ),
       ),
-    ).then((_) {
-      _alarmPlayer.stop().catchError((_) {});
+    ).then((_) async {
+      _alarmRepeatTimer?.cancel();
+      _torchTimer?.cancel();
+      await _setTorchSafe(false);
+      await _alarmPlayer.stop().catchError((_) {});
       _dialogOpen = false;
       if (mounted && _pendingSos.isNotEmpty) _showNextAlert();
     });
@@ -1050,142 +1348,52 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final ctrl = TextEditingController();
-    Uint8List? attachedVoice;
-    int voiceSeconds = 0;
-    Timer? recTimer;
 
-    final result = await showDialog(
+    final result = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          bool recording = recTimer != null;
-
-          Future<void> toggleVoice() async {
-            if (recording) {
-              recTimer?.cancel();
-              recTimer = null;
-              setLocal(() {
-                recording = false;
-                attachedVoice = Uint8List.fromList(
-                  List.generate(256, (i) => (i * 13) % 255),
-                );
-              });
-            } else {
-              voiceSeconds = 0;
-              setLocal(() => recording = true);
-              recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-                if (voiceSeconds >= 15) {
-                  recTimer?.cancel();
-                  recTimer = null;
-                  setLocal(() {
-                    recording = false;
-                    attachedVoice = Uint8List.fromList(
-                      List.generate(256, (i) => (i * 13) % 255),
-                    );
-                  });
-                } else {
-                  setLocal(() => voiceSeconds++);
-                }
-              });
-            }
-          }
-
-          return AlertDialog(
-            backgroundColor: const Color(0xFF1A1F2B),
-            title: Text(
-              targetName != null ? 'استغاثة إلى $targetName' : 'إرسال استغاثة SOS',
-              style: const TextStyle(color: Colors.white),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  maxLines: 3,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    hintText: 'اكتب وصف الحالة...',
-                    hintStyle: TextStyle(color: Colors.white38),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor:
-                            recording ? Colors.redAccent : Colors.cyanAccent,
-                      ),
-                      onPressed: toggleVoice,
-                      icon: Icon(
-                        recording ? Icons.stop : Icons.mic,
-                        color: recording ? Colors.white : Colors.black,
-                      ),
-                      label: Text(
-                        recording ? 'إيقاف (${voiceSeconds}ث)' : 'رسالة صوتية',
-                        style: TextStyle(
-                          color: recording ? Colors.white : Colors.black,
-                        ),
-                      ),
-                    ),
-                    if (attachedVoice != null && !recording) ...[
-                      const SizedBox(width: 8),
-                      const Text(
-                        '🎙️ جاهز',
-                        style: TextStyle(color: Colors.greenAccent),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline,
-                            color: Colors.redAccent),
-                        onPressed: () => setLocal(() => attachedVoice = null),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  recTimer?.cancel();
-                  Navigator.pop(ctx);
-                },
-                child: const Text('إلغاء',
-                    style: TextStyle(color: Colors.white54)),
-              ),
-              ElevatedButton(
-                style:
-                    ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                onPressed: () {
-                  recTimer?.cancel();
-                  Navigator.pop(ctx, {
-                    'text': ctrl.text.trim(),
-                    'voice': attachedVoice,
-                  });
-                },
-                child:
-                    const Text('إرسال', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1F2B),
+        title: Text(
+          targetName != null ? 'استغاثة إلى $targetName' : 'إرسال استغاثة SOS',
+          style: const TextStyle(color: Colors.white),
+        ),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'اكتب وصف الحالة...',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('إرسال', style: TextStyle(color: Colors.white)),
+          ),
+        ],
       ),
     );
 
-    if (result is! Map) return;
-    final cleanText = (result['text'] ?? '').toString().trim();
-    final voiceData = result['voice'] as Uint8List?;
-    if (cleanText.isEmpty && voiceData == null) {
-      _showToast('اكتب رسالة أو سجّل مقطعاً صوتياً', Colors.orange);
+    if (result == null) return;
+    final cleanText = result.trim();
+    if (cleanText.isEmpty) {
+      _showToast('اكتب وصف الحالة قبل الإرسال', Colors.orange);
       return;
     }
 
     final list = targetId == null
         ? List.of(_targets)
-        : _targets.where((t) => t['id'] == targetId).toList();
+        : _targets
+            .where((rawT) => (rawT as Map)['id'] == targetId)
+            .toList();
     if (list.isEmpty) return;
 
     setState(() {
@@ -1194,7 +1402,7 @@ class _RadarScreenState extends State<RadarScreen>
       _activeSosCount = list.length;
     });
 
-    await _playSendAlertSound(hasVoice: voiceData != null);
+    await _playSendAlertSound(hasVoice: false);
 
     final pos = await _fetchLocation();
     if (!mounted) return;
@@ -1206,12 +1414,6 @@ class _RadarScreenState extends State<RadarScreen>
     _activeSosId = msgId;
     _resetSosTimer?.cancel();
 
-    final finalContent = cleanText.isNotEmpty
-        ? (voiceData != null
-            ? '$cleanText (مرفق رسالة صوتية - حدّث التطبيق لسماع الصوت)'
-            : cleanText)
-        : 'رسالة صوتية طارئة (حدّث التطبيق لسماع الصوت)';
-
     final packet = MeshPacket(
       messageId: msgId,
       senderId: _deviceId,
@@ -1220,16 +1422,13 @@ class _RadarScreenState extends State<RadarScreen>
       ttl: longRangeTtl,
       type: 'SOS',
       timestampMs: now,
-      encryptedPayload: _packPayload(finalContent, voiceBytes: voiceData),
+      encryptedPayload: _packPayload(cleanText),
       lat: pos?.latitude,
       lng: pos?.longitude,
     );
 
     _processedIds.add(msgId);
     _recentRelayPackets[msgId] = packet;
-    if (voiceData != null) {
-      _voiceCache[msgId] = voiceData;
-    }
     if (pos != null) {
       _sosLocations[msgId] = LatLng(pos.latitude, pos.longitude);
     }
@@ -1238,7 +1437,7 @@ class _RadarScreenState extends State<RadarScreen>
       id: msgId,
       sender: 'أنا ($sentTimeText)',
       ttl: longRangeTtl,
-      content: finalContent,
+      content: cleanText,
       timestampMs: now,
       type: 'SOS',
       lat: pos?.latitude,
@@ -1253,7 +1452,7 @@ class _RadarScreenState extends State<RadarScreen>
     await DatabaseHelper.instance.saveMessage({
       'id': packet.messageId,
       'sender': packet.senderName,
-      'content': finalContent,
+      'content': cleanText,
       'ttl': packet.ttl,
       'lat': packet.lat,
       'lng': packet.lng,
@@ -1264,7 +1463,7 @@ class _RadarScreenState extends State<RadarScreen>
     final bytes = Uint8List.fromList(utf8.encode(packet.encodePacket()));
 
     final sendIds = {
-      for (final t in list) t['id'] as String,
+      for (final rawT in list) (rawT as Map)['id'] as String,
       ..._linkedEndpoints,
     };
     for (final epId in sendIds) {
@@ -1438,6 +1637,8 @@ class _RadarScreenState extends State<RadarScreen>
           child: Column(
             children: [
               _buildStatusBar(),
+              if (_trackedTargetPoint != null && _trackedSenderName != null)
+                _buildLivePursuitBanner(),
               Expanded(
                 child: _showMapView ? _buildMap() : _buildRadar(),
               ),
@@ -1446,6 +1647,94 @@ class _RadarScreenState extends State<RadarScreen>
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildLivePursuitBanner() {
+    final target = _trackedTargetPoint!;
+    String distNow = 'جاري الحساب...';
+    String dirText = 'بانتظار الموقع';
+
+    if (_myPosition != null) {
+      final meters = Geolocator.distanceBetween(
+        _myPosition!.latitude,
+        _myPosition!.longitude,
+        target.latitude,
+        target.longitude,
+      );
+      distNow = _formatMeters(meters);
+      final bearing = Geolocator.bearingBetween(
+        _myPosition!.latitude,
+        _myPosition!.longitude,
+        target.latitude,
+        target.longitude,
+      );
+      dirText =
+          '${_bearingToArabicDirection(bearing)} (${bearing.toStringAsFixed(0)}°)';
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A2234),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.navigation, color: Colors.cyanAccent, size: 20),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'تتبّع استغاثة $_trackedSenderName',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: _stopLiveTracking,
+                child: const Text(
+                  'إنهاء التتبّع',
+                  style: TextStyle(color: Colors.amberAccent, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '📏 المتبقي: $distNow',
+                style: const TextStyle(
+                  color: Colors.cyanAccent,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+              Text(
+                '🧭 الاتجاه: $dirText',
+                style: const TextStyle(
+                  color: Colors.greenAccent,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '🚶 $_movementTrendText',
+            style: const TextStyle(color: Colors.white70, fontSize: 11),
+          ),
+        ],
       ),
     );
   }
@@ -1595,39 +1884,52 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               child: const Icon(Icons.person_pin, color: Colors.cyanAccent),
             ),
-            ..._targets.map((t) {
-              final angle = t['angle'] as double;
-              final radius = t['radius'] as double;
-              final color = t['color'] as Color;
-              final name = t['name'] as String;
-              final id = t['id'] as String;
+            for (final rawT in _targets)
+              Builder(
+                builder: (_) {
+                  final t = rawT as Map;
+                  final angle = t['angle'] as double;
+                  final radius = t['radius'] as double;
+                  final color = t['color'] as Color;
+                  final name = t['name'] as String;
+                  final id = t['id'] as String;
+                  final lat = t['lat'] as double?;
+                  final lng = t['lng'] as double?;
+                  final distText = _describeDistance(lat, lng);
 
-              return Transform.translate(
-                offset: Offset(cos(angle) * radius, sin(angle) * radius),
-                child: GestureDetector(
-                  onTap: () => _sendSos(targetId: id, targetName: name),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: color.withValues(alpha: 0.25),
-                          border: Border.all(color: color, width: 2),
-                        ),
-                        child: Icon(Icons.smartphone, color: color, size: 18),
+                  return Transform.translate(
+                    offset: Offset(cos(angle) * radius, sin(angle) * radius),
+                    child: GestureDetector(
+                      onTap: () => _sendSos(targetId: id, targetName: name),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: color.withValues(alpha: 0.25),
+                              border: Border.all(color: color, width: 2),
+                            ),
+                            child: Icon(Icons.smartphone, color: color, size: 18),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            name,
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 11),
+                          ),
+                          Text(
+                            distText,
+                            style: const TextStyle(
+                                color: Colors.cyanAccent, fontSize: 10),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        name,
-                        style: const TextStyle(color: Colors.white, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
+                    ),
+                  );
+                },
+              ),
           ],
         ),
       ),
@@ -1635,19 +1937,86 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Widget _buildMap() {
-    final center = _myPosition != null
-        ? LatLng(_myPosition!.latitude, _myPosition!.longitude)
-        : const LatLng(35.6781, 10.0963);
+    final center = _trackedTargetPoint ??
+        (_myPosition != null
+            ? LatLng(_myPosition!.latitude, _myPosition!.longitude)
+            : const LatLng(35.6781, 10.0963));
 
     final markers = [
       if (_myPosition != null)
         Marker(
           point: LatLng(_myPosition!.latitude, _myPosition!.longitude),
-          width: 44,
-          height: 44,
-          child:
-              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 34),
+          width: 56,
+          height: 54,
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.my_location, color: Colors.cyanAccent, size: 30),
+              Text(
+                'أنا',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  backgroundColor: Colors.black54,
+                ),
+              ),
+            ],
+          ),
         ),
+      if (_trackedTargetPoint != null)
+        Marker(
+          point: _trackedTargetPoint!,
+          width: 82,
+          height: 56,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.sos, color: Colors.redAccent, size: 30),
+              Text(
+                _trackedSenderName ?? 'الهدف',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  backgroundColor: Colors.redAccent,
+                ),
+              ),
+            ],
+          ),
+        ),
+      for (final rawT in _targets)
+        if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
+          Marker(
+            point: LatLng(
+              (rawT as Map)['lat'] as double,
+              (rawT as Map)['lng'] as double,
+            ),
+            width: 68,
+            height: 54,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.person_pin_circle,
+                  color:
+                      ((rawT as Map)['color'] as Color?) ?? Colors.amberAccent,
+                  size: 28,
+                ),
+                Text(
+                  ((rawT as Map)['name'] ?? 'جهاز').toString(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    backgroundColor: Colors.black54,
+                  ),
+                ),
+              ],
+            ),
+          ),
       for (final e in _sosLocations.entries)
         Marker(
           point: e.value as LatLng,
@@ -1656,6 +2025,32 @@ class _RadarScreenState extends State<RadarScreen>
           child:
               const Icon(Icons.location_on, color: Colors.redAccent, size: 36),
         ),
+    ];
+
+    final lines = <Polyline>[
+      if (_myPosition != null && _trackedTargetPoint != null)
+        Polyline(
+          points: [
+            LatLng(_myPosition!.latitude, _myPosition!.longitude),
+            _trackedTargetPoint!,
+          ],
+          strokeWidth: 3.5,
+          color: Colors.redAccent,
+        ),
+      if (_myPosition != null)
+        for (final rawT in _targets)
+          if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
+            Polyline(
+              points: [
+                LatLng(_myPosition!.latitude, _myPosition!.longitude),
+                LatLng(
+                  (rawT as Map)['lat'] as double,
+                  (rawT as Map)['lng'] as double,
+                ),
+              ],
+              strokeWidth: 2.0,
+              color: Colors.cyanAccent.withValues(alpha: 0.65),
+            ),
     ];
 
     return Stack(
@@ -1668,6 +2063,7 @@ class _RadarScreenState extends State<RadarScreen>
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.elnaseh.app',
             ),
+            if (lines.isNotEmpty) PolylineLayer(polylines: lines),
             MarkerLayer(markers: markers),
           ],
         ),
@@ -1805,9 +2201,9 @@ class HelpScreen extends StatelessWidget {
             const SizedBox(height: 20),
             const Text(
               '1. ينقل التطبيق الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
-              '2. شغّل البلوتوث وخدمة الموقع (GPS) لتحقيق أفضل مدى واستقرار.\n'
-              '3. يمكنك رفع حد القفزات من الإعدادات للوصول لمسافات أبعد.\n'
-              '4. أرسل استغاثة نصية أو صوتية مشفّرة مع الوقت والمسافة والخريطة.',
+              '2. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش للفت الانتباه عن بُعد.\n'
+              '3. عند تتبّع استغاثة، تظهر المسافة المتبقية والاتجاه وتحديث الحركة تلقائيًا أثناء السير.\n'
+              '4. أرسل استغاثة مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
             const SizedBox(height: 30),
