@@ -33,12 +33,14 @@ class _RadarScreenState extends State<RadarScreen>
   late AnimationController _sweepController;
   late AnimationController _pulseController;
 
-  final _targets = [];
+  final List> _targets = [];
   final _messageLog = [];
   final _sosLocations = {};
   final _voiceCache = {};
   final _linkedEndpoints = <String>{};
   final _connectingEndpoints = <String>{};
+  final _connectQueue = Queue<String>();
+  final _failCooldownUntil = <String, int>{};
   final _processedIds = LinkedHashSet<String>();
   final _ackedNames = <String>{};
   final _pendingSos = Queue<dynamic>();
@@ -48,6 +50,10 @@ class _RadarScreenState extends State<RadarScreen>
   final AudioPlayer _voicePlayer = AudioPlayer();
   final Battery _battery = Battery();
   final MapController _mapController = MapController();
+
+  static const int _maxConcurrentConnects = 2;
+  static const int _maxActiveLinks = 6;
+  static const int _staleGraceMs = 40000;
 
   bool _isScanning = false;
   bool _isAdvertising = false;
@@ -61,15 +67,15 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isPlayingVoice = false;
 
   int _batteryLevel = 100;
+  int _activeConnectWorkers = 0;
   Position? _myPosition;
 
-  Timer? _discoveryTimer;
-  Timer? _stopDiscoveryTimer;
+  Timer? _healthTimer;
   Timer? _resetSosTimer;
   Timer? _batteryTimer;
   Timer? _sendSoundStopTimer;
 
-  String _userName = 'مستخدم';
+  String _userName = '';
   String _deviceId = '';
   String _sharedKey = 'Elnaseh_Key_1';
   int _maxTtl = 5;
@@ -79,12 +85,15 @@ class _RadarScreenState extends State<RadarScreen>
   final Strategy strategy = Strategy.P2P_CLUSTER;
   final String serviceId = 'com.elnaseh.app';
 
+  String get _effectiveName =>
+      _userName.trim().isEmpty ? 'مستخدم' : _userName.trim();
+
   String get _advertiseName {
     final shortId =
         _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId;
     final prefix = 'E_${shortId}_';
     final left = max(0, 17 - prefix.runes.length);
-    final safeName = String.fromCharCodes(_userName.runes.take(left));
+    final safeName = String.fromCharCodes(_effectiveName.runes.take(left));
     return '$prefix$safeName';
   }
 
@@ -105,11 +114,14 @@ class _RadarScreenState extends State<RadarScreen>
       if (mounted) setState(() => _isPlayingVoice = false);
     });
 
-    _loadSettings().then((_) {
-      if (!mounted) return;
-      _startBatteryWatch();
-      _startSystem();
-    });
+    _initializeApp();
+  }
+
+  Future<void> _initializeApp() async {
+    await _loadSettings();
+    if (!mounted) return;
+    _startBatteryWatch();
+    _startSystem();
   }
 
   Future<void> _loadSettings() async {
@@ -129,23 +141,12 @@ class _RadarScreenState extends State<RadarScreen>
 
     if (!mounted) return;
     setState(() {
-      _userName = prefs.getString('userName') ?? 'مستخدم';
+      _userName = (prefs.getString('userName') ?? '').trim();
       _maxTtl = prefs.getInt('maxTtl') ?? 5;
       _batterySaver = prefs.getBool('batterySaver') ?? false;
       _deviceId = id!;
       _sharedKey = key!;
     });
-
-    final showHelp = prefs.getBool('showInstructions') ?? true;
-    if (showHelp) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const HelpScreen()),
-        );
-      });
-    }
   }
 
   void _startBatteryWatch() {
@@ -323,8 +324,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   @override
   void dispose() {
-    _discoveryTimer?.cancel();
-    _stopDiscoveryTimer?.cancel();
+    _healthTimer?.cancel();
     _resetSosTimer?.cancel();
     _batteryTimer?.cancel();
     _sendSoundStopTimer?.cancel();
@@ -372,8 +372,28 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     _fetchLocation();
-    await _beginAdvertising();
-    _beginDiscoveryLoop();
+    await _ensureAdvertising(forceRestart: true);
+    await _ensureDiscovery(forceRestart: true);
+    _startHealthMonitor();
+  }
+
+  Future<void> _manualRefreshRadar() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      _showToast('يرجى تشغيل GPS', Colors.red);
+      return;
+    }
+    _failCooldownUntil.clear();
+    _fetchLocation();
+    await _ensureAdvertising(forceRestart: true);
+    await _ensureDiscovery(forceRestart: true);
+
+    for (final t in List.of(_targets)) {
+      final id = t['id'] as String;
+      if (!_linkedEndpoints.contains(id)) {
+        _enqueueConnect(id);
+      }
+    }
+    _pumpConnectQueue();
   }
 
   Future<Position?> _fetchLocation() async {
@@ -395,9 +415,13 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _beginAdvertising() async {
-    if (_isAdvertising) return;
+  Future<void> _ensureAdvertising({bool forceRestart = false}) async {
+    if (_isAdvertising && !forceRestart) return;
     try {
+      if (forceRestart) {
+        await Nearby().stopAdvertising().catchError((_) {});
+        _isAdvertising = false;
+      }
       await Nearby().startAdvertising(
         _advertiseName,
         strategy,
@@ -412,22 +436,15 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  void _beginDiscoveryLoop() {
-    _discoveryTimer?.cancel();
-    _runDiscoveryOnce();
-    final interval = _batterySaver
-        ? const Duration(minutes: 3)
-        : const Duration(seconds: 35);
-    _discoveryTimer = Timer.periodic(interval, (_) => _runDiscoveryOnce());
-  }
-
-  Future<void> _runDiscoveryOnce() async {
+  Future<void> _ensureDiscovery({bool forceRestart = false}) async {
     if (_discoveryBusy || !mounted) return;
+    if (_isScanning && !forceRestart) return;
     _discoveryBusy = true;
     try {
-      await Nearby().stopDiscovery().catchError((_) {});
-      if (mounted) setState(() => _isScanning = true);
-
+      if (forceRestart) {
+        await Nearby().stopDiscovery().catchError((_) {});
+        _isScanning = false;
+      }
       await Nearby().startDiscovery(
         _advertiseName,
         strategy,
@@ -439,33 +456,19 @@ class _RadarScreenState extends State<RadarScreen>
             id: id,
             name: peerName.isEmpty ? 'جهاز' : peerName,
             color: connected ? Colors.cyanAccent : Colors.amberAccent,
+            state: connected ? 'connected' : 'discovered',
           );
-
-          if (!connected && !_connectingEndpoints.contains(id)) {
-            Future.delayed(Duration(milliseconds: 300 + _rng.nextInt(700)), () {
-              if (mounted &&
-                  !_linkedEndpoints.contains(id) &&
-                  !_connectingEndpoints.contains(id)) {
-                _connectTo(id);
-              }
-            });
+          if (!connected) {
+            _enqueueConnect(id);
+            _pumpConnectQueue();
           }
         },
         onEndpointLost: (id) {
-          _connectingEndpoints.remove(id);
-          _linkedEndpoints.remove(id);
-          if (mounted) {
-            setState(() => _targets.removeWhere((t) => t['id'] == id));
-          }
+          _markTargetStaleOrRemove(id);
         },
         serviceId: serviceId,
       );
-
-      _stopDiscoveryTimer?.cancel();
-      _stopDiscoveryTimer = Timer(const Duration(seconds: 25), () async {
-        await Nearby().stopDiscovery().catchError((_) {});
-        if (mounted) setState(() => _isScanning = false);
-      });
+      if (mounted) setState(() => _isScanning = true);
     } catch (_) {
       if (mounted) setState(() => _isScanning = false);
     } finally {
@@ -473,31 +476,142 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  void _startHealthMonitor() {
+    _healthTimer?.cancel();
+    final period = _batterySaver
+        ? const Duration(seconds: 25)
+        : const Duration(seconds: 10);
+
+    _healthTimer = Timer.periodic(period, (_) async {
+      if (!mounted) return;
+      _pruneStaleTargets();
+
+      if (!_isAdvertising) {
+        await _ensureAdvertising(forceRestart: false);
+      }
+      if (!_isScanning) {
+        await _ensureDiscovery(forceRestart: false);
+      }
+
+      for (final t in List.of(_targets)) {
+        final id = t['id'] as String;
+        if (!_linkedEndpoints.contains(id) && t['state'] != 'stale') {
+          _enqueueConnect(id);
+        }
+      }
+      _pumpConnectQueue();
+    });
+  }
+
+  void _pruneStaleTargets() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final toRemove = <String>[];
+    for (final t in _targets) {
+      final id = t['id'] as String;
+      final lastSeen = (t['lastSeenMs'] as int?) ?? now;
+      if (!_linkedEndpoints.contains(id) && (now - lastSeen) > _staleGraceMs) {
+        toRemove.add(id);
+      }
+    }
+    if (toRemove.isEmpty || !mounted) return;
+    setState(() {
+      _targets.removeWhere((t) => toRemove.contains(t['id']));
+      _recomputeRadarAngles();
+    });
+  }
+
+  void _markTargetStaleOrRemove(String id) {
+    if (!mounted) return;
+    if (_linkedEndpoints.contains(id)) {
+      _setTargetVisual(id, Colors.amberAccent, 'stale');
+      return;
+    }
+    setState(() {
+      for (final t in _targets) {
+        if (t['id'] == id) {
+          t['color'] = Colors.white38;
+          t['state'] = 'stale';
+        }
+      }
+    });
+  }
+
+  void _recomputeRadarAngles() {
+    final count = max(1, _targets.length);
+    for (int i = 0; i < _targets.length; i++) {
+      _targets[i]['angle'] = (i * (2 * pi / count)) - (pi / 2);
+      _targets[i]['radius'] = _targets.length > 8
+          ? (i.isEven ? 115.0 : 142.0)
+          : 135.0;
+    }
+  }
+
   void _upsertTarget({
     required String id,
     required String name,
     required Color color,
+    required String state,
   }) {
     if (!mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
       final idx = _targets.indexWhere((t) => t['id'] == id);
       if (idx != -1) {
         _targets[idx]['name'] = name;
         _targets[idx]['color'] = color;
+        _targets[idx]['state'] = state;
+        _targets[idx]['lastSeenMs'] = now;
       } else {
-        if (_targets.length >= 20) {
+        if (_targets.length >= 24) {
           _targets.removeAt(0);
         }
-        final angle = (_targets.length * (2 * pi / 8)) - (pi / 2);
         _targets.add({
           'id': id,
           'name': name,
-          'angle': angle,
+          'angle': 0.0,
           'radius': 135.0,
           'color': color,
+          'state': state,
+          'lastSeenMs': now,
         });
+        _recomputeRadarAngles();
       }
     });
+  }
+
+  void _enqueueConnect(String id) {
+    if (_linkedEndpoints.contains(id) || _connectingEndpoints.contains(id)) {
+      return;
+    }
+    if (_linkedEndpoints.length >= _maxActiveLinks) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cooldown = _failCooldownUntil[id] ?? 0;
+    if (now < cooldown) return;
+    if (!_connectQueue.contains(id)) {
+      _connectQueue.addLast(id);
+    }
+  }
+
+  void _pumpConnectQueue() {
+    while (_activeConnectWorkers < _maxConcurrentConnects &&
+        _connectQueue.isNotEmpty &&
+        _linkedEndpoints.length < _maxActiveLinks &&
+        mounted) {
+      final nextId = _connectQueue.removeFirst();
+      if (_linkedEndpoints.contains(nextId) ||
+          _connectingEndpoints.contains(nextId)) {
+        continue;
+      }
+      _activeConnectWorkers++;
+      Future.delayed(Duration(milliseconds: 80 + _rng.nextInt(180)), () async {
+        try {
+          await _connectTo(nextId);
+        } finally {
+          _activeConnectWorkers = max(0, _activeConnectWorkers - 1);
+          if (mounted) _pumpConnectQueue();
+        }
+      });
+    }
   }
 
   void _onConnectInit(String id, ConnectionInfo info) async {
@@ -509,6 +623,7 @@ class _RadarScreenState extends State<RadarScreen>
       id: id,
       name: name.isEmpty ? 'جهاز' : name,
       color: Colors.amberAccent,
+      state: 'discovered',
     );
 
     try {
@@ -530,26 +645,41 @@ class _RadarScreenState extends State<RadarScreen>
     _connectingEndpoints.remove(id);
     if (status == Status.CONNECTED) {
       _linkedEndpoints.add(id);
-      _setTargetColor(id, Colors.cyanAccent);
+      _failCooldownUntil.remove(id);
+      _setTargetVisual(id, Colors.cyanAccent, 'connected');
     } else {
       _linkedEndpoints.remove(id);
-      _setTargetColor(id, Colors.amberAccent);
+      _failCooldownUntil[id] =
+          DateTime.now().millisecondsSinceEpoch + 4500;
+      _setTargetVisual(id, Colors.amberAccent, 'discovered');
     }
   }
 
   void _onDisconnect(String id) {
     _connectingEndpoints.remove(id);
     _linkedEndpoints.remove(id);
-    if (mounted) {
-      setState(() => _targets.removeWhere((t) => t['id'] == id));
-    }
+    if (!mounted) return;
+    setState(() {
+      final idx = _targets.indexWhere((t) => t['id'] == id);
+      if (idx != -1) {
+        _targets[idx]['color'] = Colors.amberAccent;
+        _targets[idx]['state'] = 'discovered';
+        _targets[idx]['lastSeenMs'] = DateTime.now().millisecondsSinceEpoch;
+      }
+    });
+    _enqueueConnect(id);
+    _pumpConnectQueue();
   }
 
-  void _setTargetColor(String id, Color color) {
+  void _setTargetVisual(String id, Color color, String state) {
     if (!mounted) return;
     setState(() {
       for (final t in _targets) {
-        if (t['id'] == id) t['color'] = color;
+        if (t['id'] == id) {
+          t['color'] = color;
+          t['state'] = state;
+          t['lastSeenMs'] = DateTime.now().millisecondsSinceEpoch;
+        }
       }
     });
   }
@@ -566,13 +696,15 @@ class _RadarScreenState extends State<RadarScreen>
         onConnectionResult: _onConnectResult,
         onDisconnected: _onDisconnect,
       );
-      for (int i = 0; i < 10; i++) {
+      for (int i = 0; i < 12; i++) {
         if (_linkedEndpoints.contains(id)) return true;
         await Future.delayed(const Duration(milliseconds: 200));
       }
       return _linkedEndpoints.contains(id);
     } catch (_) {
       _connectingEndpoints.remove(id);
+      _failCooldownUntil[id] =
+          DateTime.now().millisecondsSinceEpoch + 4500;
       return false;
     }
   }
@@ -583,14 +715,14 @@ class _RadarScreenState extends State<RadarScreen>
         if (!_linkedEndpoints.contains(epId)) {
           final ok = await _connectTo(epId);
           if (!ok) {
-            await Future.delayed(const Duration(milliseconds: 300));
+            await Future.delayed(const Duration(milliseconds: 250));
             continue;
           }
         }
         await Nearby().sendBytesPayload(epId, bytes);
         return true;
       } catch (_) {
-        await Future.delayed(const Duration(milliseconds: 300));
+        await Future.delayed(const Duration(milliseconds: 250));
       }
     }
     return false;
@@ -691,7 +823,7 @@ class _RadarScreenState extends State<RadarScreen>
     final ack = MeshPacket(
       messageId: original.messageId,
       senderId: _deviceId,
-      senderName: _userName,
+      senderName: _effectiveName,
       targetId: original.senderId,
       ttl: _maxTtl,
       type: 'ACK',
@@ -980,7 +1112,7 @@ class _RadarScreenState extends State<RadarScreen>
     final packet = MeshPacket(
       messageId: msgId,
       senderId: _deviceId,
-      senderName: _userName,
+      senderName: _effectiveName,
       targetId: 'ALL',
       ttl: _maxTtl,
       type: 'SOS',
@@ -1059,7 +1191,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _openSettings() async {
-    final nameCtrl = TextEditingController(text: _userName);
+    final nameCtrl = TextEditingController(text: _effectiveName);
     int ttl = _maxTtl;
     bool saver = _batterySaver;
 
@@ -1076,7 +1208,7 @@ class _RadarScreenState extends State<RadarScreen>
                 controller: nameCtrl,
                 style: const TextStyle(color: Colors.white),
                 decoration: const InputDecoration(
-                  labelText: 'الاسم',
+                  labelText: 'الاسم الظاهر على الرادار',
                   labelStyle: TextStyle(color: Colors.cyanAccent),
                 ),
               ),
@@ -1128,7 +1260,9 @@ class _RadarScreenState extends State<RadarScreen>
                   _maxTtl = ttl;
                   _batterySaver = saver;
                 });
-                if (changed) _beginDiscoveryLoop();
+                await _ensureAdvertising(forceRestart: true);
+                await _ensureDiscovery(forceRestart: true);
+                if (changed) _startHealthMonitor();
                 if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('حفظ', style: TextStyle(color: Colors.black)),
@@ -1216,7 +1350,7 @@ class _RadarScreenState extends State<RadarScreen>
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            _isScanning ? '🔍 جاري المسح...' : '🔒 مشفّر • جاهز',
+            _isScanning ? '📡 رادار نشط • مسح مستمر' : '🔒 مشفّر • جاهز',
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
           ),
           Text(
@@ -1293,7 +1427,7 @@ class _RadarScreenState extends State<RadarScreen>
               backgroundColor: const Color(0xFF21262D),
               padding: const EdgeInsets.all(12),
             ),
-            onPressed: _runDiscoveryOnce,
+            onPressed: _manualRefreshRadar,
             icon: const Icon(Icons.refresh, color: Colors.cyanAccent),
           ),
           const SizedBox(width: 10),
@@ -1562,9 +1696,9 @@ class HelpScreen extends StatelessWidget {
             const SizedBox(height: 20),
             const Text(
               '1. شغّل البلوتوث وخدمة الموقع (GPS).\n'
-              '2. يظهر لك الرادار الأجهزة القريبة والمرتبطة مع نسبة البطارية.\n'
-              '3. عند الضغط على "إرسال استغاثة SOS" يمكنك كتابة رسالة أو تسجيل مقطع صوتي مشفر مع تنبيه صوتي في الإرسال والاستقبال.\n'
-              '4. يظهر وقت الإرسال والمسافة، وعند فتح الخريطة يظهر موقعك الحالي مباشرة.',
+              '2. اترك الرادار مفتوحاً لاكتشاف الأجهزة القريبة تلقائياً.\n'
+              '3. يمكنك تغيير اسمك الظاهر على الرادار من الإعدادات.\n'
+              '4. أرسل استغاثة نصية أو صوتية مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
             const SizedBox(height: 30),
