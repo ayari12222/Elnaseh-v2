@@ -52,7 +52,6 @@ class _RadarScreenState extends State<RadarScreen>
   final AudioPlayer _alarmPlayer = AudioPlayer();
   final AudioPlayer _voicePlayer = AudioPlayer();
   final Battery _battery = Battery();
-  final MapController _mapController = MapController();
 
   static const int _maxConcurrentConnects = 3;
   static const int _maxActiveLinks = 8;
@@ -65,8 +64,6 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isSosSending = false;
   bool _discoveryBusy = false;
   bool _fetchingLocation = false;
-  bool _showMapView = false;
-  bool _locatingForMap = false;
   bool _dialogOpen = false;
   bool _batterySaver = false;
   bool _isPlayingVoice = false;
@@ -424,56 +421,49 @@ class _RadarScreenState extends State<RadarScreen>
     if (mounted) setState(() => _isPlayingVoice = false);
   }
 
-  Future<void> _openMapWithCurrentLocation({LatLng? focusPoint}) async {
-    setState(() {
-      _showMapView = true;
-      _locatingForMap = true;
-    });
-
-    final targetFocus = focusPoint ?? _trackedTargetPoint;
-    if (targetFocus != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        try {
-          if (_myPosition != null) {
-            final midLat =
-                (_myPosition!.latitude + targetFocus.latitude) / 2;
-            final midLng =
-                (_myPosition!.longitude + targetFocus.longitude) / 2;
-            _mapController.move(LatLng(midLat, midLng), 14);
-          } else {
-            _mapController.move(targetFocus, 15);
-          }
-        } catch (_) {}
-      });
-      if (mounted) setState(() => _locatingForMap = false);
-      return;
-    }
-
-    if (_myPosition != null) {
-      final current = LatLng(_myPosition!.latitude, _myPosition!.longitude);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        try {
-          _mapController.move(current, 15);
-        } catch (_) {}
-      });
-    }
-
-    final pos = await _fetchLocation();
+  Future<void> _openMapScreen({
+    LatLng? focusPoint,
+    String? senderName,
+  }) async {
     if (!mounted) return;
-    setState(() => _locatingForMap = false);
-
-    if (pos != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        try {
-          _mapController.move(LatLng(pos.latitude, pos.longitude), 15);
-        } catch (_) {}
-      });
-    } else {
-      _showToast('تعذر تحديد الموقع الحالي، تأكد من تفعيل GPS', Colors.orange);
+    if (_myPosition == null && !_fetchingLocation) {
+      unawaited(_fetchLocation());
     }
+
+    final targetPt = focusPoint ?? _trackedTargetPoint;
+    final nameLabel = senderName ?? _trackedSenderName ?? 'الهدف';
+
+    final mapTargets = >[];
+    for (final rawT in _targets) {
+      final t = rawT as Map;
+      if (t['lat'] != null && t['lng'] != null) {
+        mapTargets.add({
+          'name': (t['name'] ?? 'جهاز').toString(),
+          'lat': t['lat'] as double,
+          'lng': t['lng'] as double,
+          'color': (t['color'] as Color?) ?? Colors.amberAccent,
+        });
+      }
+    }
+
+    final sosPts = <LatLng>[];
+    for (final v in _sosLocations.values) {
+      if (v is LatLng) sosPts.add(v);
+    }
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MapTrackingScreen(
+          myPosition: _myPosition,
+          targetPoint: targetPt,
+          targetName: nameLabel,
+          movementTrendText: _movementTrendText,
+          targetsWithLocation: mapTargets,
+          sosLocations: sosPts,
+        ),
+      ),
+    );
   }
 
   void _openMessageArchive() {
@@ -619,17 +609,19 @@ class _RadarScreenState extends State<RadarScreen>
                                 if (m.lat != null && m.lng != null)
                                   InkWell(
                                     onTap: () async {
+                                      final pt = LatLng(m.lat!, m.lng!);
                                       _startLiveTrackingForSos(
                                         senderName: m.sender,
-                                        targetPoint: LatLng(m.lat!, m.lng!),
+                                        targetPoint: pt,
                                       );
                                       if (ctx.mounted) Navigator.pop(ctx);
-                                      await _openMapWithCurrentLocation(
-                                        focusPoint: LatLng(m.lat!, m.lng!),
+                                      await _openMapScreen(
+                                        focusPoint: pt,
+                                        senderName: m.sender,
                                       );
                                     },
                                     child: const Text(
-                                      'تتبّع على الخريطة',
+                                      'فتح الخريطة',
                                       style: TextStyle(
                                         color: Colors.amberAccent,
                                         fontSize: 11,
@@ -1575,16 +1567,18 @@ class _RadarScreenState extends State<RadarScreen>
               TextButton(
                 onPressed: () async {
                   await _stopAllSounds();
+                  final pt = LatLng(msg.lat!, msg.lng!);
                   _startLiveTrackingForSos(
                     senderName: msg.sender,
-                    targetPoint: LatLng(msg.lat!, msg.lng!),
+                    targetPoint: pt,
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
-                  await _openMapWithCurrentLocation(
-                    focusPoint: LatLng(msg.lat!, msg.lng!),
+                  await _openMapScreen(
+                    focusPoint: pt,
+                    senderName: msg.sender,
                   );
                 },
-                child: const Text('تتبّع على الخريطة',
+                child: const Text('فتح الخريطة',
                     style: TextStyle(color: Colors.cyanAccent)),
               ),
             ElevatedButton(
@@ -1879,18 +1873,9 @@ class _RadarScreenState extends State<RadarScreen>
               onPressed: _openMessageArchive,
             ),
             IconButton(
-              tooltip: _showMapView ? 'الرادار' : 'الخريطة',
-              icon: Icon(
-                _showMapView ? Icons.radar : Icons.map,
-                color: Colors.cyanAccent,
-              ),
-              onPressed: () {
-                if (_showMapView) {
-                  setState(() => _showMapView = false);
-                } else {
-                  unawaited(_openMapWithCurrentLocation());
-                }
-              },
+              tooltip: 'شاشة الخريطة',
+              icon: const Icon(Icons.map, color: Colors.cyanAccent),
+              onPressed: () => unawaited(_openMapScreen()),
             ),
             IconButton(
               tooltip: 'الإعدادات',
@@ -1913,9 +1898,7 @@ class _RadarScreenState extends State<RadarScreen>
               _buildStatusBar(),
               if (_trackedTargetPoint != null && _trackedSenderName != null)
                 _buildLivePursuitBanner(),
-              Expanded(
-                child: _showMapView ? _buildMap() : _buildRadar(),
-              ),
+              Expanded(child: _buildRadar()),
               if (_messageLog.isNotEmpty) _buildLatestCard(),
               _buildBottomBar(),
             ],
@@ -1974,9 +1957,21 @@ class _RadarScreenState extends State<RadarScreen>
                 ),
               ),
               InkWell(
+                onTap: () => unawaited(
+                  _openMapScreen(
+                    focusPoint: target,
+                    senderName: _trackedSenderName,
+                  ),
+                ),
+                child: const Text(
+                  'خريطة • ',
+                  style: TextStyle(color: Colors.cyanAccent, fontSize: 11),
+                ),
+              ),
+              InkWell(
                 onTap: _stopLiveTracking,
                 child: const Text(
-                  'إنهاء التتبّع',
+                  'إنهاء',
                   style: TextStyle(color: Colors.amberAccent, fontSize: 11),
                 ),
               ),
@@ -2230,17 +2225,77 @@ class _RadarScreenState extends State<RadarScreen>
       ),
     );
   }
+}
 
-  Widget _buildMap() {
-    final center = _trackedTargetPoint ??
-        (_myPosition != null
-            ? LatLng(_myPosition!.latitude, _myPosition!.longitude)
+class MapTrackingScreen extends StatefulWidget {
+  final Position? myPosition;
+  final LatLng? targetPoint;
+  final String targetName;
+  final String movementTrendText;
+  final List> targetsWithLocation;
+  final List<LatLng> sosLocations;
+
+  const MapTrackingScreen({
+    super.key,
+    required this.myPosition,
+    required this.targetPoint,
+    required this.targetName,
+    required this.movementTrendText,
+    required this.targetsWithLocation,
+    required this.sosLocations,
+  });
+
+  @override
+  State<MapTrackingScreen> createState() => _MapTrackingScreenState();
+}
+
+class _MapTrackingScreenState extends State<MapTrackingScreen> {
+  final MapController _mapController = MapController();
+  Position? _currentPos;
+  bool _locating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentPos = widget.myPosition;
+    if (_currentPos == null) {
+      unawaited(_refreshMyLocation());
+    }
+  }
+
+  Future<void> _refreshMyLocation() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.medium,
+        timeLimit: const Duration(seconds: 4),
+      );
+      if (!mounted) return;
+      setState(() => _currentPos = pos);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        try {
+          _mapController.move(LatLng(pos.latitude, pos.longitude), 15);
+        } catch (_) {}
+      });
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final center = widget.targetPoint ??
+        (_currentPos != null
+            ? LatLng(_currentPos!.latitude, _currentPos!.longitude)
             : const LatLng(35.6781, 10.0963));
 
     final markers = [
-      if (_myPosition != null)
+      if (_currentPos != null)
         Marker(
-          point: LatLng(_myPosition!.latitude, _myPosition!.longitude),
+          point: LatLng(_currentPos!.latitude, _currentPos!.longitude),
           width: 56,
           height: 54,
           child: const Column(
@@ -2258,9 +2313,9 @@ class _RadarScreenState extends State<RadarScreen>
             ],
           ),
         ),
-      if (_trackedTargetPoint != null)
+      if (widget.targetPoint != null)
         Marker(
-          point: _trackedTargetPoint!,
+          point: widget.targetPoint!,
           width: 82,
           height: 56,
           child: Column(
@@ -2268,7 +2323,7 @@ class _RadarScreenState extends State<RadarScreen>
             children: [
               const Icon(Icons.sos, color: Colors.redAccent, size: 30),
               Text(
-                _trackedSenderName ?? 'الهدف',
+                widget.targetName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -2281,40 +2336,35 @@ class _RadarScreenState extends State<RadarScreen>
             ],
           ),
         ),
-      for (final rawT in _targets)
-        if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
-          Marker(
-            point: LatLng(
-              (rawT as Map)['lat'] as double,
-              (rawT as Map)['lng'] as double,
-            ),
-            width: 68,
-            height: 54,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.person_pin_circle,
-                  color:
-                      ((rawT as Map)['color'] as Color?) ?? Colors.amberAccent,
-                  size: 28,
-                ),
-                Text(
-                  ((rawT as Map)['name'] ?? 'جهاز').toString(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    backgroundColor: Colors.black54,
-                  ),
-                ),
-              ],
-            ),
-          ),
-      for (final e in _sosLocations.entries)
+      for (final t in widget.targetsWithLocation)
         Marker(
-          point: e.value as LatLng,
+          point: LatLng(t['lat'] as double, t['lng'] as double),
+          width: 68,
+          height: 54,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.person_pin_circle,
+                color: (t['color'] as Color?) ?? Colors.amberAccent,
+                size: 28,
+              ),
+              Text(
+                (t['name'] ?? 'جهاز').toString(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  backgroundColor: Colors.black54,
+                ),
+              ),
+            ],
+          ),
+        ),
+      for (final pt in widget.sosLocations)
+        Marker(
+          point: pt,
           width: 40,
           height: 40,
           child:
@@ -2323,104 +2373,115 @@ class _RadarScreenState extends State<RadarScreen>
     ];
 
     final lines = <Polyline>[
-      if (_myPosition != null && _trackedTargetPoint != null)
+      if (_currentPos != null && widget.targetPoint != null)
         Polyline(
           points: [
-            LatLng(_myPosition!.latitude, _myPosition!.longitude),
-            _trackedTargetPoint!,
+            LatLng(_currentPos!.latitude, _currentPos!.longitude),
+            widget.targetPoint!,
           ],
           strokeWidth: 3.5,
           color: Colors.redAccent,
         ),
-      if (_myPosition != null)
-        for (final rawT in _targets)
-          if ((rawT as Map)['lat'] != null && (rawT as Map)['lng'] != null)
-            Polyline(
-              points: [
-                LatLng(_myPosition!.latitude, _myPosition!.longitude),
-                LatLng(
-                  (rawT as Map)['lat'] as double,
-                  (rawT as Map)['lng'] as double,
-                ),
-              ],
-              strokeWidth: 2.0,
-              color: Colors.cyanAccent.withValues(alpha: 0.65),
-            ),
+      if (_currentPos != null)
+        for (final t in widget.targetsWithLocation)
+          Polyline(
+            points: [
+              LatLng(_currentPos!.latitude, _currentPos!.longitude),
+              LatLng(t['lat'] as double, t['lng'] as double),
+            ],
+            strokeWidth: 2.0,
+            color: Colors.cyanAccent.withValues(alpha: 0.65),
+          ),
     ];
 
-    return Stack(
-      children: [
-        FlutterMap(
-          mapController: _mapController,
-          options: MapOptions(initialCenter: center, initialZoom: 15),
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0D1117),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF161B22),
+          title: const Text(
+            'خريطة تتبّع الاستغاثة',
+            style: TextStyle(color: Colors.white, fontSize: 16),
+          ),
+          iconTheme: const IconThemeData(color: Colors.white),
+        ),
+        body: Stack(
           children: [
-            TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.elnaseh.app',
+            FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(initialCenter: center, initialZoom: 15),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.elnaseh.app',
+                ),
+                if (lines.isNotEmpty) PolylineLayer(polylines: lines),
+                MarkerLayer(markers: markers),
+              ],
             ),
-            if (lines.isNotEmpty) PolylineLayer(polylines: lines),
-            MarkerLayer(markers: markers),
+            if (_locating)
+              Positioned(
+                top: 12,
+                right: 12,
+                left: 12,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A1F2B).withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.cyanAccent,
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Text(
+                        'جاري تحديد موقعك الحالي...',
+                        style: TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Positioned(
+              bottom: 14,
+              right: 14,
+              child: FloatingActionButton.small(
+                tooltip: 'موقعي الآن',
+                backgroundColor: const Color(0xFF1A1F2B),
+                onPressed: () => unawaited(_refreshMyLocation()),
+                child: const Icon(Icons.my_location, color: Colors.cyanAccent),
+              ),
+            ),
+            Positioned(
+              bottom: 14,
+              left: 14,
+              child: FloatingActionButton.small(
+                tooltip: 'فتح في الخرائط الخارجية',
+                backgroundColor: const Color(0xFF1A1F2B),
+                onPressed: () async {
+                  final uri = Uri.parse(
+                    'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
+                  );
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                },
+                child: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
+              ),
+            ),
           ],
         ),
-        if (_locatingForMap)
-          Positioned(
-            top: 12,
-            right: 12,
-            left: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1A1F2B).withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.cyanAccent,
-                    ),
-                  ),
-                  SizedBox(width: 8),
-                  Text(
-                    'جاري تحديد موقعك الحالي...',
-                    style: TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        Positioned(
-          bottom: 14,
-          right: 14,
-          child: FloatingActionButton.small(
-            tooltip: 'موقعي الآن',
-            backgroundColor: const Color(0xFF1A1F2B),
-            onPressed: () => unawaited(_openMapWithCurrentLocation()),
-            child: const Icon(Icons.my_location, color: Colors.cyanAccent),
-          ),
-        ),
-        Positioned(
-          bottom: 14,
-          left: 14,
-          child: FloatingActionButton.small(
-            tooltip: 'فتح في الخرائط',
-            backgroundColor: const Color(0xFF1A1F2B),
-            onPressed: () async {
-              final uri = Uri.parse(
-                'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
-              );
-              if (await canLaunchUrl(uri)) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              }
-            },
-            child: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -2498,7 +2559,7 @@ class HelpScreen extends StatelessWidget {
               '1. يبدأ التطبيق باكتشاف الأجهزة أولًا ثم ينقل الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
               '2. يحتفظ الأرشيف بالرسائل المرسلة والمستقبلة لمدة 24 ساعة فقط ثم يحذف القديم تلقائيًا.\n'
               '3. عند وصول استغاثة يتكرر صوت الإنذار والاهتزاز مع وميض مؤقت للفلاش، وتظهر المسافة والاتجاه أثناء الحركة.\n'
-              '4. يدعم الرسائل الصوتية وتشغيلها وإيقافها من التنبيه أو الأرشيف مع إرسال استغاثة مشفّرة وخريطة تتبّع.',
+              '4. تُفتح الخريطة في شاشة مستقلة بعد التواصل أو الاستغاثة لتخفيف الضغط عن الرادار.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
             const SizedBox(height: 30),
