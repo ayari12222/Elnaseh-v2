@@ -33,17 +33,18 @@ class _RadarScreenState extends State<RadarScreen>
   late AnimationController _sweepController;
   late AnimationController _pulseController;
 
-  final _targets = >[];
-  final _messageLog = [];
+  final _targets = List.empty(growable: true);
+  final _messageLog = List.empty(growable: true);
   final _sosLocations = {};
   final _voiceCache = {};
   final _linkedEndpoints = <String>{};
   final _connectingEndpoints = <String>{};
-  final _connectQueue = Queue<String>();
-  final _failCooldownUntil = <String, int>{};
-  final _processedIds = LinkedHashSet<String>();
+  final _connectQueue = Queue();
+  final _failCooldownUntil = {};
+  final _processedIds = LinkedHashSet();
+  final _recentRelayPackets = {};
   final _ackedNames = <String>{};
-  final _pendingSos = Queue<dynamic>();
+  final _pendingSos = Queue();
 
   final Random _rng = Random();
   final AudioPlayer _alarmPlayer = AudioPlayer();
@@ -51,9 +52,10 @@ class _RadarScreenState extends State<RadarScreen>
   final Battery _battery = Battery();
   final MapController _mapController = MapController();
 
-  static const int _maxConcurrentConnects = 2;
-  static const int _maxActiveLinks = 6;
-  static const int _staleGraceMs = 40000;
+  static const int _maxConcurrentConnects = 3;
+  static const int _maxActiveLinks = 8;
+  static const int _staleGraceMs = 50000;
+  static const int _defaultLongRangeTtl = 10;
 
   bool _isScanning = false;
   bool _isAdvertising = false;
@@ -78,7 +80,7 @@ class _RadarScreenState extends State<RadarScreen>
   String _userName = '';
   String _deviceId = '';
   String _sharedKey = 'Elnaseh_Key_1';
-  int _maxTtl = 5;
+  int _maxTtl = _defaultLongRangeTtl;
   String? _activeSosId;
   int _activeSosCount = 0;
 
@@ -139,10 +141,16 @@ class _RadarScreenState extends State<RadarScreen>
       await prefs.setString('sharedKey', key);
     }
 
+    final savedTtl = prefs.getInt('maxTtl');
+    final effectiveTtl =
+        (savedTtl == null || savedTtl < _defaultLongRangeTtl)
+            ? _defaultLongRangeTtl
+            : savedTtl;
+
     if (!mounted) return;
     setState(() {
       _userName = (prefs.getString('userName') ?? '').trim();
-      _maxTtl = prefs.getInt('maxTtl') ?? 5;
+      _maxTtl = effectiveTtl;
       _batterySaver = prefs.getBool('batterySaver') ?? false;
       _deviceId = id!;
       _sharedKey = key!;
@@ -193,6 +201,17 @@ class _RadarScreenState extends State<RadarScreen>
       return '${meters.toStringAsFixed(0)} م';
     }
     return '${(meters / 1000).toStringAsFixed(2)} كم';
+  }
+
+  int _estimateHops(int packetTtl) {
+    final base = max(_maxTtl, packetTtl);
+    return max(1, base - packetTtl + 1);
+  }
+
+  bool _isPacketTooOld(MeshPacket packet) {
+    final ageMs =
+        DateTime.now().millisecondsSinceEpoch - packet.timestampMs;
+    return ageMs > 15 * 60 * 1000;
   }
 
   Future<void> _playSendAlertSound({bool hasVoice = false}) async {
@@ -394,6 +413,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
     }
     _pumpConnectQueue();
+    _forwardRecentRelaysToNewLinks();
   }
 
   Future<Position?> _fetchLocation() async {
@@ -481,12 +501,13 @@ class _RadarScreenState extends State<RadarScreen>
   void _startHealthMonitor() {
     _healthTimer?.cancel();
     final period = _batterySaver
-        ? const Duration(seconds: 25)
-        : const Duration(seconds: 10);
+        ? const Duration(seconds: 22)
+        : const Duration(seconds: 9);
 
     _healthTimer = Timer.periodic(period, (_) async {
       if (!mounted) return;
       _pruneStaleTargets();
+      _pruneOldRelayPackets();
 
       if (!_isAdvertising) {
         await _ensureAdvertising(forceRestart: false);
@@ -507,7 +528,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStaleTargets() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final toRemove = <String>[];
+    final toRemove = List.empty(growable: true);
     for (final t in _targets) {
       final id = t['id'] as String;
       final lastSeen = (t['lastSeenMs'] as int?) ?? now;
@@ -520,6 +541,38 @@ class _RadarScreenState extends State<RadarScreen>
       _targets.removeWhere((t) => toRemove.contains(t['id']));
       _recomputeRadarAngles();
     });
+  }
+
+  void _pruneOldRelayPackets() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _recentRelayPackets.removeWhere(
+      (_, pkt) => (now - (pkt as MeshPacket).timestampMs) > 10 * 60 * 1000,
+    );
+  }
+
+  void _forwardRecentRelaysToNewLinks() {
+    if (_linkedEndpoints.isEmpty || _recentRelayPackets.isEmpty) return;
+    for (final rawPkt in List.of(_recentRelayPackets.values)) {
+      final pkt = rawPkt as MeshPacket;
+      if (pkt.ttl > 1) {
+        final relay = MeshPacket(
+          messageId: pkt.messageId,
+          senderId: pkt.senderId,
+          senderName: pkt.senderName,
+          targetId: pkt.targetId,
+          ttl: pkt.ttl - 1,
+          type: pkt.type,
+          timestampMs: pkt.timestampMs,
+          encryptedPayload: pkt.encryptedPayload,
+          lat: pkt.lat,
+          lng: pkt.lng,
+        );
+        final relayBytes = Uint8List.fromList(utf8.encode(relay.encodePacket()));
+        for (final ep in List.of(_linkedEndpoints)) {
+          _sendBytes(ep, relayBytes);
+        }
+      }
+    }
   }
 
   void _markTargetStaleOrRemove(String id) {
@@ -564,7 +617,7 @@ class _RadarScreenState extends State<RadarScreen>
         _targets[idx]['state'] = state;
         _targets[idx]['lastSeenMs'] = now;
       } else {
-        if (_targets.length >= 24) {
+        if (_targets.length >= 28) {
           _targets.removeAt(0);
         }
         _targets.add({
@@ -587,7 +640,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (_linkedEndpoints.length >= _maxActiveLinks) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final cooldown = _failCooldownUntil[id] ?? 0;
+    final cooldown = (_failCooldownUntil[id] as int?) ?? 0;
     if (now < cooldown) return;
     if (!_connectQueue.contains(id)) {
       _connectQueue.addLast(id);
@@ -599,13 +652,13 @@ class _RadarScreenState extends State<RadarScreen>
         _connectQueue.isNotEmpty &&
         _linkedEndpoints.length < _maxActiveLinks &&
         mounted) {
-      final nextId = _connectQueue.removeFirst();
+      final nextId = _connectQueue.removeFirst() as String;
       if (_linkedEndpoints.contains(nextId) ||
           _connectingEndpoints.contains(nextId)) {
         continue;
       }
       _activeConnectWorkers++;
-      Future.delayed(Duration(milliseconds: 80 + _rng.nextInt(180)), () async {
+      Future.delayed(Duration(milliseconds: 60 + _rng.nextInt(150)), () async {
         try {
           await _connectTo(nextId);
         } finally {
@@ -649,10 +702,11 @@ class _RadarScreenState extends State<RadarScreen>
       _linkedEndpoints.add(id);
       _failCooldownUntil.remove(id);
       _setTargetVisual(id, Colors.cyanAccent, 'connected');
+      _forwardRecentRelaysToNewLinks();
     } else {
       _linkedEndpoints.remove(id);
       _failCooldownUntil[id] =
-          DateTime.now().millisecondsSinceEpoch + 4500;
+          DateTime.now().millisecondsSinceEpoch + 4000;
       _setTargetVisual(id, Colors.amberAccent, 'discovered');
     }
   }
@@ -706,7 +760,7 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {
       _connectingEndpoints.remove(id);
       _failCooldownUntil[id] =
-          DateTime.now().millisecondsSinceEpoch + 4500;
+          DateTime.now().millisecondsSinceEpoch + 4000;
       return false;
     }
   }
@@ -734,23 +788,65 @@ class _RadarScreenState extends State<RadarScreen>
     try {
       final raw = utf8.decode(bytes);
       final packet = MeshPacket.tryDecodePacket(raw);
-      if (packet == null || packet.isExpired()) return;
+      if (packet == null || _isPacketTooOld(packet)) return;
       if (packet.messageId.isEmpty || packet.senderId.isEmpty) return;
 
       if (packet.type == 'ACK') {
         if (packet.targetId == _deviceId || packet.messageId == _activeSosId) {
           if (mounted) setState(() => _ackedNames.add(packet.senderName));
         }
+        final ackKey = 'ack_${packet.messageId}_${packet.senderId}';
+        if (!_processedIds.contains(ackKey) && packet.ttl > 1) {
+          _processedIds.add(ackKey);
+          final relayAck = MeshPacket(
+            messageId: packet.messageId,
+            senderId: packet.senderId,
+            senderName: packet.senderName,
+            targetId: packet.targetId,
+            ttl: packet.ttl - 1,
+            type: 'ACK',
+            timestampMs: packet.timestampMs,
+            encryptedPayload: packet.encryptedPayload,
+          );
+          final ackBytes =
+              Uint8List.fromList(utf8.encode(relayAck.encodePacket()));
+          for (final ep in List.of(_linkedEndpoints)) {
+            if (ep != fromId) _sendBytes(ep, ackBytes);
+          }
+        }
         return;
       }
 
       if (packet.senderId == _deviceId) return;
-      if (_processedIds.contains(packet.messageId)) return;
 
-      if (_processedIds.length >= 1000) {
+      if (_processedIds.contains(packet.messageId)) {
+        if (packet.ttl > 1) {
+          final relay = MeshPacket(
+            messageId: packet.messageId,
+            senderId: packet.senderId,
+            senderName: packet.senderName,
+            targetId: packet.targetId,
+            ttl: packet.ttl - 1,
+            type: packet.type,
+            timestampMs: packet.timestampMs,
+            encryptedPayload: packet.encryptedPayload,
+            lat: packet.lat,
+            lng: packet.lng,
+          );
+          final relayBytes =
+              Uint8List.fromList(utf8.encode(relay.encodePacket()));
+          for (final ep in List.of(_linkedEndpoints)) {
+            if (ep != fromId) _sendBytes(ep, relayBytes);
+          }
+        }
+        return;
+      }
+
+      if (_processedIds.length >= 1500) {
         _processedIds.remove(_processedIds.first);
       }
       _processedIds.add(packet.messageId);
+      _recentRelayPackets[packet.messageId] = packet;
 
       final unpacked = _unpackPayload(packet.encryptedPayload);
       if (unpacked == null) return;
@@ -763,9 +859,12 @@ class _RadarScreenState extends State<RadarScreen>
         _sosLocations[packet.messageId] = LatLng(packet.lat!, packet.lng!);
       }
 
-      final displayText = unpacked.text.isNotEmpty
+      final hopsCount = _estimateHops(packet.ttl);
+      final baseText = unpacked.text.isNotEmpty
           ? unpacked.text
           : (unpacked.voiceBytes != null ? 'رسالة صوتية طارئة' : '');
+      final displayText =
+          hopsCount > 1 ? '$baseText • [قفزة $hopsCount]' : baseText;
 
       final msg = SosMessage(
         id: packet.messageId,
@@ -812,7 +911,7 @@ class _RadarScreenState extends State<RadarScreen>
           lng: packet.lng,
         );
         final relayBytes = Uint8List.fromList(utf8.encode(relay.encodePacket()));
-        for (final ep in _linkedEndpoints) {
+        for (final ep in List.of(_linkedEndpoints)) {
           if (ep != fromId) _sendBytes(ep, relayBytes);
         }
       }
@@ -852,6 +951,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     final distText = _describeDistance(msg.lat, msg.lng);
     final timeText = _formatTime(msg.timestampMs);
+    final hopsText = 'قفزة ${_estimateHops(msg.ttl)}';
     final hasVoice = _voiceCache[msg.id] != null;
 
     _playReceiveAlertSound();
@@ -873,7 +973,7 @@ class _RadarScreenState extends State<RadarScreen>
               Text(msg.content, style: const TextStyle(color: Colors.white70)),
               const SizedBox(height: 10),
               Text(
-                '🕒 الوقت: $timeText',
+                '🕒 الوقت: $timeText  •  🔀 $hopsText',
                 style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
               ),
               const SizedBox(height: 4),
@@ -1102,6 +1202,7 @@ class _RadarScreenState extends State<RadarScreen>
     final now = DateTime.now().millisecondsSinceEpoch;
     final sentTimeText = _formatTime(now);
     final msgId = '${now}_${_rng.nextInt(9999)}';
+    final longRangeTtl = max(_maxTtl, _defaultLongRangeTtl);
     _activeSosId = msgId;
     _resetSosTimer?.cancel();
 
@@ -1115,8 +1216,8 @@ class _RadarScreenState extends State<RadarScreen>
       messageId: msgId,
       senderId: _deviceId,
       senderName: _effectiveName,
-      targetId: 'ALL',
-      ttl: _maxTtl,
+      targetId: targetId ?? 'ALL',
+      ttl: longRangeTtl,
       type: 'SOS',
       timestampMs: now,
       encryptedPayload: _packPayload(finalContent, voiceBytes: voiceData),
@@ -1125,6 +1226,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
 
     _processedIds.add(msgId);
+    _recentRelayPackets[msgId] = packet;
     if (voiceData != null) {
       _voiceCache[msgId] = voiceData;
     }
@@ -1135,7 +1237,7 @@ class _RadarScreenState extends State<RadarScreen>
     final sentMsg = SosMessage(
       id: msgId,
       sender: 'أنا ($sentTimeText)',
-      ttl: _maxTtl,
+      ttl: longRangeTtl,
       content: finalContent,
       timestampMs: now,
       type: 'SOS',
@@ -1160,8 +1262,13 @@ class _RadarScreenState extends State<RadarScreen>
     });
 
     final bytes = Uint8List.fromList(utf8.encode(packet.encodePacket()));
-    for (final t in list) {
-      await _sendBytes(t['id'] as String, bytes);
+
+    final sendIds = {
+      for (final t in list) t['id'] as String,
+      ..._linkedEndpoints,
+    };
+    for (final epId in sendIds) {
+      await _sendBytes(epId, bytes);
     }
 
     await Future.delayed(const Duration(seconds: 5));
@@ -1170,7 +1277,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     _showToast(
       _ackedNames.isEmpty
-          ? 'أُرسلت الساعة $sentTimeText (لم يصل تأكيد بعد)'
+          ? 'أُرسلت الساعة $sentTimeText (مدى متعدد القفزات • بانتظار التأكيد)'
           : 'أُرسلت الساعة $sentTimeText • تأكيد من ${_ackedNames.length}/$_activeSosCount',
       _ackedNames.isEmpty ? Colors.orange : Colors.green,
     );
@@ -1221,10 +1328,9 @@ class _RadarScreenState extends State<RadarScreen>
                 isExpanded: true,
                 style: const TextStyle(color: Colors.white),
                 items: const [
-                  DropdownMenuItem(value: 3, child: Text('قريب جداً (3)')),
-                  DropdownMenuItem(value: 5, child: Text('متوازن (5)')),
-                  DropdownMenuItem(value: 10, child: Text('بعيد (10)')),
-                  DropdownMenuItem(value: 15, child: Text('طوارئ قصوى (15)')),
+                  DropdownMenuItem(value: 8, child: Text('مدى متوسط (8 قفزات)')),
+                  DropdownMenuItem(value: 10, child: Text('مدى طويل (10 قفزات)')),
+                  DropdownMenuItem(value: 15, child: Text('طوارئ قصوى (15 قفزة)')),
                 ],
                 onChanged: (v) {
                   if (v != null) setLocal(() => ttl = v);
@@ -1352,7 +1458,9 @@ class _RadarScreenState extends State<RadarScreen>
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            _isScanning ? '📡 رادار نشط • مسح مستمر' : '🔒 مشفّر • جاهز',
+            _isScanning
+                ? '📡 Multi-Hop نشط (حتى $_maxTtl قفزات)'
+                : '🔒 مشفّر • جاهز',
             style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
           ),
           Text(
@@ -1531,7 +1639,7 @@ class _RadarScreenState extends State<RadarScreen>
         ? LatLng(_myPosition!.latitude, _myPosition!.longitude)
         : const LatLng(35.6781, 10.0963);
 
-    final markers = <Marker>[
+    final markers = [
       if (_myPosition != null)
         Marker(
           point: LatLng(_myPosition!.latitude, _myPosition!.longitude),
@@ -1540,15 +1648,14 @@ class _RadarScreenState extends State<RadarScreen>
           child:
               const Icon(Icons.my_location, color: Colors.cyanAccent, size: 34),
         ),
-      ..._sosLocations.entries.map(
-        (e) => Marker(
+      for (final e in _sosLocations.entries)
+        Marker(
           point: e.value as LatLng,
           width: 40,
           height: 40,
           child:
               const Icon(Icons.location_on, color: Colors.redAccent, size: 36),
         ),
-      ),
     ];
 
     return Stack(
@@ -1697,9 +1804,9 @@ class HelpScreen extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             const Text(
-              '1. شغّل البلوتوث وخدمة الموقع (GPS).\n'
-              '2. اترك الرادار مفتوحاً لاكتشاف الأجهزة القريبة تلقائياً.\n'
-              '3. يمكنك تغيير اسمك الظاهر على الرادار من الإعدادات.\n'
+              '1. ينقل التطبيق الاستغاثات والتأكيدات عبر عدة قفزات (Multi-Hop) لتوسيع المدى دون إنترنت.\n'
+              '2. شغّل البلوتوث وخدمة الموقع (GPS) لتحقيق أفضل مدى واستقرار.\n'
+              '3. يمكنك رفع حد القفزات من الإعدادات للوصول لمسافات أبعد.\n'
               '4. أرسل استغاثة نصية أو صوتية مشفّرة مع الوقت والمسافة والخريطة.',
               style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.7),
             ),
