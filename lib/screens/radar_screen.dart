@@ -377,7 +377,6 @@ class _RadarScreenState extends State<RadarScreen>
       onConnectionInitiated: _onConnectInit,
       onConnectionResult: _onConnectResult,
       onDisconnected: _onDisconnect,
-      serviceId: serviceId,
     )
         .catchError((_) {
       connectingEndpoints.remove(id);
