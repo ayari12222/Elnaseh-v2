@@ -456,7 +456,7 @@ class _RadarScreenState extends State<RadarScreen>
       final ch = client.channel('elnaseh_radar_v1');
       ch.onBroadcast(
         event: 'radar_packet',
-        callback: (payload, _) {
+        callback: (payload) {
           final raw = payload['packet'];
           if (raw is String) {
             final pkt = MeshPacket.tryDecodePacket(raw);
