@@ -35,7 +35,7 @@ class _RadarScreenState extends State<RadarScreen>
   late AnimationController _pulseController;
   late AnimationController _recordController;
 
-  final List> _targets = [];
+  final List> _targets = >[];
   final Random _rng = Random();
 
   bool _isScanning = false;
@@ -47,11 +47,11 @@ class _RadarScreenState extends State<RadarScreen>
   bool _showMapView = false;
 
   final LinkedHashSet<String> _processedMessageIds = LinkedHashSet<String>();
-  final List<SosMessage> _messageLog = [];
-  final Map<String, Uint8List> _voiceCacheByMsgId = {};
-  final Set<String> _linkedEndpoints = {};
-  final Set<String> _connectingEndpoints = {};
-  final Map<String, LatLng> _sosLocations = {};
+  final List<SosMessage> _messageLog = <SosMessage>[];
+  final Map<String, Uint8List> _voiceCacheByMsgId = <String, Uint8List>{};
+  final Set<String> _linkedEndpoints = <String>{};
+  final Set<String> _connectingEndpoints = <String>{};
+  final Map<String, LatLng> _sosLocations = <String, LatLng>{};
   Position? _myLastPosition;
   int _myBatteryLevel = 100;
 
@@ -84,7 +84,7 @@ class _RadarScreenState extends State<RadarScreen>
     return "$prefix$safeUser";
   }
 
-  static const Map<String, int> _ttlOptions = {
+  static const Map<String, int> _ttlOptions = <String, int>{
     'قريب جداً (3)': 3,
     'متوازن (5)': 5,
     'بعيد (10)': 10,
@@ -102,7 +102,7 @@ class _RadarScreenState extends State<RadarScreen>
   static const Duration _ackTimeout = Duration(seconds: 5);
 
   String? _activeSosId;
-  final Set<String> _ackedNames = {};
+  final Set<String> _ackedNames = <String>{};
   int _activeSosTargetCount = 0;
 
   @override
@@ -240,7 +240,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _initNearby() async {
-    final statuses = await [
+    final statuses = await <Permission>[
       Permission.locationWhenInUse,
       Permission.bluetoothScan,
       Permission.bluetoothAdvertise,
@@ -439,7 +439,7 @@ class _RadarScreenState extends State<RadarScreen>
           _targets.removeAt(removeIdx >= 0 ? removeIdx : 0);
         }
         final angle = (_targets.length * (2 * pi / 8)) - (pi / 2);
-        _targets.add({
+        _targets.add(<String, dynamic>{
           'id': id,
           'name': name ?? 'جهاز',
           'angle': angle + _rng.nextDouble() * 0.15,
@@ -661,7 +661,7 @@ class _RadarScreenState extends State<RadarScreen>
         });
       }
 
-      DatabaseHelper.instance.saveMessage({
+      DatabaseHelper.instance.saveMessage(<String, dynamic>{
         'id': sosMsg.id,
         'sender': sosMsg.sender,
         'content': sosMsg.content,
@@ -710,7 +710,8 @@ class _RadarScreenState extends State<RadarScreen>
       encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey),
     );
     final data = Uint8List.fromList(utf8.encode(ackPacket.encodePacket()));
-    for (final ep in List<String>.from(_linkedEndpoints)) {
+    final peers = _linkedEndpoints.toList();
+    for (final ep in peers) {
       await _sendWithRetry(ep, data);
     }
   }
@@ -1022,9 +1023,12 @@ class _RadarScreenState extends State<RadarScreen>
       customMessage = '🎙️ رسالة صوتية';
     }
 
-    final targetsCopy = specificTargetId != null
-        ? _targets.where((t) => t['id'] == specificTargetId).toList()
-        : List>.from(_targets);
+    final targetsCopy = >[];
+    for (final t in _targets) {
+      if (specificTargetId == null || t['id'] == specificTargetId) {
+        targetsCopy.add(t);
+      }
+    }
 
     if (targetsCopy.isEmpty) return;
 
@@ -1069,7 +1073,7 @@ class _RadarScreenState extends State<RadarScreen>
       _sosLocations[messageId] = LatLng(pos.latitude, pos.longitude);
     }
 
-    await DatabaseHelper.instance.saveMessage({
+    await DatabaseHelper.instance.saveMessage(<String, dynamic>{
       'id': packet.messageId,
       'sender': packet.senderName,
       'content': customMessage,
@@ -1081,7 +1085,12 @@ class _RadarScreenState extends State<RadarScreen>
     });
 
     final data = Uint8List.fromList(utf8.encode(packet.encodePacket()));
-    await Future.wait(targetsCopy.map((t) => _sendWithRetry(t['id'], data)));
+    final sendFutures = <Future<bool>>[];
+    for (final t in targetsCopy) {
+      final epId = t['id'] as String;
+      sendFutures.add(_sendWithRetry(epId, data));
+    }
+    await Future.wait(sendFutures);
     await Future.delayed(_ackTimeout);
 
     if (!mounted) return;
@@ -1542,7 +1551,7 @@ class _RadarPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
 
-    for (final factor in [0.33, 0.66, 1.0]) {
+    for (final factor in <double>[0.33, 0.66, 1.0]) {
       canvas.drawCircle(center, maxR * factor * pulseScale, ringPaint);
     }
 
@@ -1551,7 +1560,7 @@ class _RadarPainter extends CustomPainter {
         center: Alignment.center,
         startAngle: 0,
         endAngle: pi / 2,
-        colors: [
+        colors: <Color>[
           Colors.cyanAccent.withOpacity(0.0),
           Colors.cyanAccent.withOpacity(0.32),
         ],
