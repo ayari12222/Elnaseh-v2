@@ -15,6 +15,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:torch_light/torch_light.dart';
@@ -143,6 +144,7 @@ class _RadarScreenState extends State<RadarScreen>
       Permission.bluetoothAdvertise,
       Permission.bluetoothConnect,
       Permission.nearbyWifiDevices,
+      Permission.microphone,
     ].request();
 
     unawaited(_fetchLocation());
@@ -780,13 +782,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     final bytes = voiceCache[msgId] as Uint8List?;
     if (bytes == null || bytes.isEmpty) {
-      try {
-        await _alarmPlayer.stop().catchError((_) {});
-        if (mounted) setState(() => _playingVoice = true);
-        await _voicePlayer.play(AssetSource('war-alarm-sound-long.mp3'));
-      } catch (_) {
-        if (mounted) setState(() => _playingVoice = false);
-      }
+      _showToast('لا يوجد مقطع صوتي');
       return;
     }
     try {
@@ -899,62 +895,153 @@ class _RadarScreenState extends State<RadarScreen>
   Future<void> _sendSos() async {
     if (_isSending) return;
     final ctrl = TextEditingController();
-    bool attachVoiceSignal = false;
+    final recorder = AudioRecorder();
+    Uint8List? voiceBytes;
+    bool isRecording = false;
+    String? tempPath;
 
-    final result = await showDialog<({String text, bool voiceSignal})>(
+    final result = await showDialog<({String text, Uint8List? voice})>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: _cardDark,
-          title: const Text('إرسال استغاثة SOS',
-              style: TextStyle(color: Colors.white)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: ctrl,
-                maxLines: 3,
-                autofocus: true,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
-                  hintText: 'اكتب وصف الحالة أو فعّل تنبيه صوتي...',
-                  hintStyle: TextStyle(color: Colors.white38),
+        builder: (ctx, setLocal) {
+          Future<void> toggleRecord() async {
+            if (!isRecording) {
+              final ok = await recorder.hasPermission();
+              if (!ok) {
+                _showToast('يرجى السماح بصلاحية الميكروفون');
+                return;
+              }
+              final dir = await getTemporaryDirectory();
+              tempPath =
+                  '${dir.path}/sos_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+              await recorder.start(
+                const RecordConfig(encoder: AudioEncoder.aacLc),
+                path: tempPath!,
+              );
+              setLocal(() => isRecording = true);
+            } else {
+              final path = await recorder.stop();
+              setLocal(() => isRecording = false);
+              final targetPath = path ?? tempPath;
+              if (targetPath != null) {
+                final f = File(targetPath);
+                if (await f.exists()) {
+                  final raw = await f.readAsBytes();
+                  if (raw.isNotEmpty) {
+                    setLocal(() => voiceBytes = raw);
+                  }
+                }
+              }
+            }
+          }
+
+          return AlertDialog(
+            backgroundColor: _cardDark,
+            title: const Text('إرسال استغاثة SOS',
+                style: TextStyle(color: Colors.white)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  maxLines: 3,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    hintText: 'اكتب وصف الحالة أو سجّل رسالة صوتية...',
+                    hintStyle: TextStyle(color: Colors.white38),
+                  ),
                 ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(
+                            color: isRecording ? _sosRed : Colors.cyanAccent,
+                          ),
+                        ),
+                        onPressed: () => unawaited(toggleRecord()),
+                        icon: Icon(
+                          isRecording ? Icons.stop : Icons.mic,
+                          color: isRecording ? _sosRed : Colors.cyanAccent,
+                        ),
+                        label: Text(
+                          isRecording ? 'إيقاف التسجيل' : 'تسجيل صوتي',
+                          style: TextStyle(
+                            color: isRecording ? _sosRed : Colors.cyanAccent,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (voiceBytes != null) ...[
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'حذف التسجيل',
+                        icon: const Icon(Icons.delete_outline,
+                            color: Colors.amberAccent),
+                        onPressed: () => setLocal(() => voiceBytes = null),
+                      ),
+                    ],
+                  ],
+                ),
+                if (voiceBytes != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      'تم تسجيل مقطع صوتي (${(voiceBytes!.length / 1024).toStringAsFixed(1)} ك.ب)',
+                      style: const TextStyle(
+                          color: Colors.lightGreenAccent, fontSize: 11),
+                    ),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  if (isRecording) await recorder.stop().catchError((_) {});
+                  await recorder.dispose().catchError((_) {});
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child:
+                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
               ),
-              const SizedBox(height: 10),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: attachVoiceSignal,
-                activeColor: _sosRed,
-                title: const Text('إرفاق تنبيه صوتي طارئ',
-                    style: TextStyle(color: Colors.white, fontSize: 13)),
-                onChanged: (v) => setLocal(() => attachVoiceSignal = v),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
+                onPressed: () async {
+                  if (isRecording) {
+                    final path = await recorder.stop().catchError((_) => null);
+                    final targetPath = path ?? tempPath;
+                    if (targetPath != null) {
+                      final f = File(targetPath);
+                      if (await f.exists()) {
+                        final raw = await f.readAsBytes();
+                        if (raw.isNotEmpty) voiceBytes = raw;
+                      }
+                    }
+                  }
+                  await recorder.dispose().catchError((_) {});
+                  if (ctx.mounted) {
+                    Navigator.pop(
+                      ctx,
+                      (text: ctrl.text.trim(), voice: voiceBytes),
+                    );
+                  }
+                },
+                child:
+                    const Text('إرسال', style: TextStyle(color: Colors.white)),
               ),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child:
-                  const Text('إلغاء', style: TextStyle(color: Colors.white54)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
-              onPressed: () => Navigator.pop(
-                ctx,
-                (text: ctrl.text.trim(), voiceSignal: attachVoiceSignal),
-              ),
-              child:
-                  const Text('إرسال', style: TextStyle(color: Colors.white)),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
 
     if (result == null) return;
-    if (result.text.isEmpty && !result.voiceSignal) return;
+    if (result.text.isEmpty && result.voice == null) return;
 
     setState(() => _isSending = true);
     unawaited(_playSendAlert());
@@ -963,6 +1050,7 @@ class _RadarScreenState extends State<RadarScreen>
     final now = DateTime.now().millisecondsSinceEpoch;
     final id = '${now}_${_rng.nextInt(9999)}';
     _markProcessed(id);
+    if (result.voice != null) voiceCache[id] = result.voice!;
 
     final displayBody =
         result.text.isNotEmpty ? result.text : 'رسالة صوتية طارئة';
@@ -975,11 +1063,7 @@ class _RadarScreenState extends State<RadarScreen>
       ttl: _maxTtl,
       type: 'SOS',
       timestampMs: now,
-      encryptedPayload: _packPayload(
-        result.voiceSignal && result.text.isEmpty
-            ? 'رسالة صوتية طارئة'
-            : result.text,
-      ),
+      encryptedPayload: _packPayload(result.text, voice: result.voice),
       lat: _myPosition?.latitude,
       lng: _myPosition?.longitude,
     );
@@ -1028,14 +1112,28 @@ class _RadarScreenState extends State<RadarScreen>
                     itemCount: messageLog.length,
                     itemBuilder: (_, i) {
                       final m = messageLog[i] as SosMessage;
+                      final hasV = voiceCache[m.id] != null;
                       return ListTile(
                         title: Text('${m.sender} • ${_fmtTime(m.timestampMs)}',
                             style: const TextStyle(
                                 color: Colors.cyanAccent, fontSize: 12)),
                         subtitle: Text(m.content,
                             style: const TextStyle(color: Colors.white)),
-                        trailing: m.lat != null && m.lng != null
-                            ? IconButton(
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasV)
+                              IconButton(
+                                icon: Icon(
+                                  _playingVoice
+                                      ? Icons.stop
+                                      : Icons.play_arrow,
+                                  color: Colors.cyanAccent,
+                                ),
+                                onPressed: () => unawaited(_toggleVoice(m.id)),
+                              ),
+                            if (m.lat != null && m.lng != null)
+                              IconButton(
                                 icon: const Icon(Icons.map,
                                     color: Colors.amberAccent),
                                 onPressed: () {
@@ -1047,8 +1145,9 @@ class _RadarScreenState extends State<RadarScreen>
                                     ),
                                   );
                                 },
-                              )
-                            : null,
+                              ),
+                          ],
+                        ),
                       );
                     },
                   ),
@@ -1544,6 +1643,16 @@ class _RadarScreenState extends State<RadarScreen>
                               color: Colors.white, fontSize: 12),
                         ),
                       ),
+                      if (voiceCache[latestMsg.id] != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            _playingVoice ? Icons.stop : Icons.volume_up,
+                            color: Colors.cyanAccent,
+                            size: 20,
+                          ),
+                          onPressed: () => unawaited(_toggleVoice(latestMsg.id)),
+                        ),
                     ],
                   ),
                 ),
