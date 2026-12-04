@@ -42,6 +42,10 @@ class _RadarScreenState extends State<RadarScreen>
   final Battery _battery = Battery();
   final Random _rng = Random();
 
+  static const Color _bgDark = Color(0xFF121212);
+  static const Color _cardDark = Color(0xFF1E1E1E);
+  static const Color _royalBlue = Color(0xFF1E88E5);
+  static const Color _sosRed = Color(0xFFD32F2F);
   static const int _retentionMs = 24 * 60 * 60 * 1000;
 
   final targets = List.empty(growable: true);
@@ -100,11 +104,11 @@ class _RadarScreenState extends State<RadarScreen>
     super.initState();
     _sweepController = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 3),
+      duration: const Duration(seconds: 4),
     )..repeat();
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1600),
+      duration: const Duration(milliseconds: 1800),
     )..repeat(reverse: true);
     _voicePlayer.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _playingVoice = false);
@@ -287,7 +291,7 @@ class _RadarScreenState extends State<RadarScreen>
           if (svcId != serviceId) return;
           final existed = targets.any((rawT) => (rawT as Map)['id'] == id);
           final peerName = name.contains('_') ? name.split('_').last : name;
-          final cleanName = peerName.isEmpty ? 'جهاز' : peerName;
+          final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
             _addTrust(cleanName, 'قريب', 70, 'تم العثور عليه', null);
@@ -334,7 +338,7 @@ class _RadarScreenState extends State<RadarScreen>
     for (int i = 0; i < targets.length; i++) {
       final t = targets[i] as Map;
       t['angle'] = (i * (2 * pi / n)) - (pi / 2);
-      t['radius'] = 132.0;
+      t['radius'] = 118.0;
     }
   }
 
@@ -342,6 +346,7 @@ class _RadarScreenState extends State<RadarScreen>
     required String id,
     required String name,
     required bool connected,
+    double? distMeters,
   }) {
     final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
     if (idx == -1) {
@@ -349,14 +354,16 @@ class _RadarScreenState extends State<RadarScreen>
         'id': id,
         'name': name,
         'connected': connected,
+        'dist': distMeters,
         'angle': 0.0,
-        'radius': 132.0,
+        'radius': 118.0,
       });
       _recomputeAngles();
     } else {
       final t = targets[idx] as Map;
       t['name'] = name;
       t['connected'] = connected;
+      if (distMeters != null) t['dist'] = distMeters;
     }
     if (mounted) setState(() {});
   }
@@ -385,7 +392,7 @@ class _RadarScreenState extends State<RadarScreen>
     final peerName = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
         : info.endpointName;
-    final cleanName = peerName.isEmpty ? 'جهاز' : peerName;
+    final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
     _upsertPeer(id: id, name: cleanName, connected: false);
     if (!existed) {
       _addTrust(cleanName, 'قريب', 70, 'تم العثور عليه', null);
@@ -411,7 +418,7 @@ class _RadarScreenState extends State<RadarScreen>
     connectingEndpoints.remove(id);
     final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
     final name =
-        idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'جهاز';
+        idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'مستخدم';
     if (status == Status.CONNECTED) {
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       _upsertPeer(id: id, name: name, connected: true);
@@ -515,6 +522,24 @@ class _RadarScreenState extends State<RadarScreen>
 
     final pt =
         (pkt.lat != null && pkt.lng != null) ? LatLng(pkt.lat!, pkt.lng!) : null;
+
+    double? distM;
+    if (_myPosition != null && pt != null) {
+      distM = Geolocator.distanceBetween(
+        _myPosition!.latitude,
+        _myPosition!.longitude,
+        pt.latitude,
+        pt.longitude,
+      );
+      if (fromEpId != null) {
+        _upsertPeer(
+          id: fromEpId,
+          name: pkt.senderName,
+          connected: true,
+          distMeters: distM,
+        );
+      }
+    }
 
     if (fromEpId == null && !onlinePeers.containsKey(pkt.senderId)) {
       onlinePeers[pkt.senderId] = {
@@ -740,7 +765,7 @@ class _RadarScreenState extends State<RadarScreen>
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFF1A1F2B),
+          backgroundColor: _cardDark,
           title: Text('استغاثة من ${msg.sender}',
               style: const TextStyle(color: Colors.white)),
           content: Column(
@@ -754,17 +779,16 @@ class _RadarScreenState extends State<RadarScreen>
               if (hasVoice) ...[
                 const SizedBox(height: 10),
                 ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.cyanAccent),
+                  style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
                   onPressed: () async {
                     await _toggleVoice(msg.id);
                     setLocal(() {});
                   },
                   icon: Icon(_playingVoice ? Icons.stop : Icons.play_arrow,
-                      color: Colors.black),
+                      color: Colors.white),
                   label: Text(
                     _playingVoice ? 'إيقاف الصوت' : 'تشغيل الصوت',
-                    style: const TextStyle(color: Colors.black),
+                    style: const TextStyle(color: Colors.white),
                   ),
                 ),
               ],
@@ -790,7 +814,7 @@ class _RadarScreenState extends State<RadarScreen>
                     style: TextStyle(color: Colors.cyanAccent)),
               ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+              style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
               onPressed: () async {
                 await _stopAlerts();
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -813,7 +837,7 @@ class _RadarScreenState extends State<RadarScreen>
     final text = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1F2B),
+        backgroundColor: _cardDark,
         title: const Text('إرسال استغاثة SOS',
             style: TextStyle(color: Colors.white)),
         content: TextField(
@@ -832,7 +856,7 @@ class _RadarScreenState extends State<RadarScreen>
             child: const Text('إلغاء', style: TextStyle(color: Colors.white54)),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             child: const Text('إرسال', style: TextStyle(color: Colors.white)),
           ),
@@ -888,7 +912,7 @@ class _RadarScreenState extends State<RadarScreen>
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          backgroundColor: const Color(0xFF1A1F2B),
+          backgroundColor: _cardDark,
           title: Text('الأرشيف (${messageLog.length})',
               style: const TextStyle(color: Colors.white, fontSize: 16)),
           content: SizedBox(
@@ -950,7 +974,7 @@ class _RadarScreenState extends State<RadarScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFF1A1F2B),
+          backgroundColor: _cardDark,
           title:
               const Text('الإعدادات', style: TextStyle(color: Colors.white)),
           content: Column(
@@ -968,7 +992,7 @@ class _RadarScreenState extends State<RadarScreen>
               DropdownButton<int>(
                 value: ttl,
                 isExpanded: true,
-                dropdownColor: const Color(0xFF1A1F2B),
+                dropdownColor: _cardDark,
                 style: const TextStyle(color: Colors.white),
                 items: const [
                   DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
@@ -980,14 +1004,14 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               SwitchListTile(
                 value: online,
-                activeColor: Colors.cyanAccent,
+                activeColor: _royalBlue,
                 title: const Text('الاتصال بالشبكة',
                     style: TextStyle(color: Colors.white)),
                 onChanged: (v) => setLocal(() => online = v),
               ),
               SwitchListTile(
                 value: saver,
-                activeColor: Colors.cyanAccent,
+                activeColor: _royalBlue,
                 title: const Text('توفير البطارية',
                     style: TextStyle(color: Colors.white)),
                 onChanged: (v) => setLocal(() => saver = v),
@@ -1000,8 +1024,7 @@ class _RadarScreenState extends State<RadarScreen>
               child: const Text('إلغاء', style: TextStyle(color: Colors.white54)),
             ),
             ElevatedButton(
-              style:
-                  ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent),
+              style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
               onPressed: () async {
                 final prefs = await SharedPreferences.getInstance();
                 final clean = nameCtrl.text.trim().isEmpty
@@ -1028,7 +1051,7 @@ class _RadarScreenState extends State<RadarScreen>
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: const Text('حفظ', style: TextStyle(color: Colors.black)),
+              child: const Text('حفظ', style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
@@ -1070,6 +1093,55 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  Widget _topAction({
+    required IconData icon,
+    required Color color,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: SizedBox(
+        width: 42,
+        height: 42,
+        child: Material(
+          color: _cardDark,
+          borderRadius: BorderRadius.circular(12),
+          child: IconButton(
+            tooltip: tooltip,
+            padding: EdgeInsets.zero,
+            icon: Icon(icon, color: color, size: 20),
+            onPressed: onTap,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomCircleBtn({
+    required IconData icon,
+    required Color color,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return SizedBox(
+      width: 52,
+      height: 52,
+      child: Material(
+        color: _cardDark,
+        shape: CircleBorder(
+          side: BorderSide(color: color.withValues(alpha: 0.45), width: 1.2),
+        ),
+        child: IconButton(
+          tooltip: tooltip,
+          padding: EdgeInsets.zero,
+          icon: Icon(icon, color: color, size: 22),
+          onPressed: onTap,
+        ),
+      ),
+    );
+  }
+
   void _showToast(String txt) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -1095,107 +1167,185 @@ class _RadarScreenState extends State<RadarScreen>
   @override
   Widget build(BuildContext context) {
     final foundCount = targets.length + onlinePeers.length;
-    final searchText = foundCount == 0
-        ? 'جاري البحث...'
-        : 'تم العثور على $foundCount';
+    final searchText =
+        foundCount == 0 ? 'جاري المسح...' : 'تم العثور على $foundCount';
+    final latestMsg =
+        messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
+    final media = MediaQuery.of(context);
+    final bottomPad =
+        max(media.padding.bottom, media.viewPadding.bottom) + 22.0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0D1117),
+        backgroundColor: _bgDark,
         appBar: AppBar(
-          backgroundColor: const Color(0xFF161B22),
-          title: Text('الناصح • $_batteryLevel%',
-              style: const TextStyle(color: Colors.white, fontSize: 16)),
+          backgroundColor: _bgDark,
+          elevation: 0,
+          titleSpacing: 14,
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: _royalBlue.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _royalBlue.withValues(alpha: 0.5)),
+                ),
+                child: const Icon(Icons.shield,
+                    color: Colors.cyanAccent, size: 19),
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'الناصح',
+                softWrap: false,
+                overflow: TextOverflow.visible,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: _cardDark,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$_batteryLevel%',
+                  softWrap: false,
+                  style: TextStyle(
+                    color: _batteryLevel > 20
+                        ? Colors.lightGreenAccent
+                        : Colors.redAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
           actions: [
-            IconButton(
+            _topAction(
+              icon: Icons.map_outlined,
+              color: Colors.cyanAccent,
               tooltip: 'خريطة الموقع الحالي',
-              icon: const Icon(Icons.my_location, color: Colors.cyanAccent),
-              onPressed: () => unawaited(_openCurrentLocationMap()),
+              onTap: () => unawaited(_openCurrentLocationMap()),
             ),
-            IconButton(
+            _topAction(
+              icon: Icons.verified_user_outlined,
+              color: Colors.lightGreenAccent,
               tooltip: 'خريطة الثقة',
-              icon: const Icon(Icons.verified_user, color: Colors.greenAccent),
-              onPressed: () => unawaited(_openTrustMap()),
+              onTap: () => unawaited(_openTrustMap()),
             ),
-            IconButton(
+            _topAction(
+              icon: Icons.history,
+              color: Colors.amberAccent,
               tooltip: 'الأرشيف',
-              icon: const Icon(Icons.history, color: Colors.amberAccent),
-              onPressed: () => unawaited(_openArchive()),
+              onTap: () => unawaited(_openArchive()),
             ),
-            IconButton(
+            _topAction(
+              icon: Icons.settings,
+              color: Colors.white70,
               tooltip: 'الإعدادات',
-              icon: const Icon(Icons.settings, color: Colors.white70),
-              onPressed: () => unawaited(_openSettings()),
+              onTap: () => unawaited(_openSettings()),
             ),
+            const SizedBox(width: 8),
           ],
         ),
         body: Column(
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              color: const Color(0xFF161B22),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      if (foundCount == 0) ...[
-                        const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: Colors.cyanAccent,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: _cardDark,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white10),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: foundCount > 0
+                                ? Colors.lightGreenAccent
+                                : Colors.cyanAccent,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        searchText,
-                        style: const TextStyle(
+                        const SizedBox(width: 8),
+                        Text(
+                          searchText,
+                          style: const TextStyle(
                             color: Colors.cyanAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    '${_isOnline ? 'شبكة' : 'قريب'} • متصل: ${linkedEndpoints.length}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                ],
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'متصل: ${linkedEndpoints.length} • ${_isOnline ? 'شبكة' : 'قريب'}',
+                      style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500),
+                    ),
+                  ],
+                ),
               ),
             ),
             Expanded(
               child: Center(
                 child: SizedBox(
-                  width: 300,
-                  height: 300,
+                  width: 304,
+                  height: 304,
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
                       AnimatedBuilder(
                         animation: _sweepController,
                         builder: (_, __) => CustomPaint(
-                          size: const Size(300, 300),
+                          size: const Size(304, 304),
                           painter: _SweepPainter(
                             _sweepController.value * 2 * pi,
-                            0.85 + (_pulseController.value * 0.15),
+                            0.9 + (_pulseController.value * 0.1),
                           ),
                         ),
                       ),
                       GestureDetector(
                         onTap: () => unawaited(_openCurrentLocationMap()),
-                        child: const Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.person_pin,
-                                color: Colors.cyanAccent, size: 34),
-                            Text('موقعك الحالي',
-                                style: TextStyle(
-                                    color: Colors.cyanAccent, fontSize: 11)),
-                          ],
+                        child: Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _bgDark,
+                            border:
+                                Border.all(color: Colors.cyanAccent, width: 2.2),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.cyanAccent.withValues(alpha: 0.35),
+                                blurRadius: 12,
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.person_pin_circle,
+                            color: Colors.cyanAccent,
+                            size: 28,
+                          ),
                         ),
                       ),
                       for (final rawT in targets)
@@ -1205,6 +1355,7 @@ class _RadarScreenState extends State<RadarScreen>
                             final ang = t['angle'] as double;
                             final rad = t['radius'] as double;
                             final conn = (t['connected'] as bool?) ?? false;
+                            final dist = t['dist'] as double?;
                             final col =
                                 conn ? Colors.cyanAccent : Colors.amberAccent;
                             return Transform.translate(
@@ -1212,13 +1363,33 @@ class _RadarScreenState extends State<RadarScreen>
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.smartphone, color: col, size: 22),
-                                  Text(t['name'] as String,
-                                      style: const TextStyle(
-                                          color: Colors.white, fontSize: 11)),
-                                  Text(conn ? 'متصل' : 'تم العثور عليه',
-                                      style:
-                                          TextStyle(color: col, fontSize: 10)),
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: _cardDark,
+                                      border:
+                                          Border.all(color: col, width: 2),
+                                    ),
+                                    child: Icon(Icons.smartphone,
+                                        color: col, size: 18),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    t['name'] as String,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    dist != null
+                                        ? _fmtDist(dist)
+                                        : (conn ? 'متصل' : 'مكتشف'),
+                                    style:
+                                        TextStyle(color: col, fontSize: 10),
+                                  ),
                                 ],
                               ),
                             );
@@ -1229,42 +1400,96 @@ class _RadarScreenState extends State<RadarScreen>
                 ),
               ),
             ),
+            if (latestMsg != null)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: _cardDark,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                        color: _sosRed.withValues(alpha: 0.65)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _sosRed,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('SOS',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${latestMsg.sender}: ${latestMsg.content}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Container(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
-              color: const Color(0xFF161B22),
+              color: _bgDark,
+              padding: EdgeInsets.fromLTRB(14, 10, 14, bottomPad),
               child: Row(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.refresh, color: Colors.cyanAccent),
-                    onPressed: () async {
-                      _showToast('جاري البحث...');
-                      await _restartNearby();
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.my_location,
-                        color: Colors.cyanAccent),
-                    onPressed: () => unawaited(_openCurrentLocationMap()),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.verified_user,
-                        color: Colors.greenAccent),
-                    onPressed: () => unawaited(_openTrustMap()),
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.redAccent,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                      ),
-                      onPressed: _isSending ? null : () => unawaited(_sendSos()),
-                      icon: const Icon(Icons.sos, color: Colors.white),
-                      label: Text(
-                        _isSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS',
-                        style: const TextStyle(color: Colors.white),
+                    child: SizedBox(
+                      height: 54,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _sosRed,
+                          elevation: 3,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                        ),
+                        onPressed:
+                            _isSending ? null : () => unawaited(_sendSos()),
+                        icon: const Icon(Icons.sos,
+                            color: Colors.white, size: 22),
+                        label: Text(
+                          _isSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
                     ),
+                  ),
+                  const SizedBox(width: 10),
+                  _bottomCircleBtn(
+                    icon: Icons.my_location,
+                    color: Colors.cyanAccent,
+                    tooltip: 'الموقع الحالي',
+                    onTap: () => unawaited(_openCurrentLocationMap()),
+                  ),
+                  const SizedBox(width: 10),
+                  _bottomCircleBtn(
+                    icon: Icons.refresh,
+                    color: Colors.lightGreenAccent,
+                    tooltip: 'إعادة المسح',
+                    onTap: () async {
+                      _showToast('جاري المسح...');
+                      await _restartNearby();
+                    },
                   ),
                 ],
               ),
@@ -1347,7 +1572,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0D1117).withValues(alpha: 0.88),
+                  color: const Color(0xFF121212).withValues(alpha: 0.9),
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(color: Colors.cyanAccent, width: 1),
                 ),
@@ -1373,7 +1598,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
           height: 54,
           child: Column(
             children: [
-              const Icon(Icons.sos, color: Colors.redAccent, size: 28),
+              const Icon(Icons.sos, color: Color(0xFFD32F2F), size: 28),
               Text(widget.targetLabel,
                   style: const TextStyle(color: Colors.white, fontSize: 10)),
             ],
@@ -1385,9 +1610,9 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0D1117),
+        backgroundColor: const Color(0xFF121212),
         appBar: AppBar(
-          backgroundColor: const Color(0xFF161B22),
+          backgroundColor: const Color(0xFF1E1E1E),
           title: const Text('خريطة الموقع الحالي',
               style: TextStyle(color: Colors.white, fontSize: 16)),
           actions: [
@@ -1413,11 +1638,13 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              color: const Color(0xFF161B22),
+              color: const Color(0xFF1E1E1E),
               child: Text(
                 widget.target != null
                     ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText}'
-                    : (_locating ? 'جاري تحديد موقعك الحالي...' : widget.trendText),
+                    : (_locating
+                        ? 'جاري تحديد موقعك الحالي...'
+                        : widget.trendText),
                 style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
             ),
@@ -1440,7 +1667,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                             widget.target!,
                           ],
                           strokeWidth: 3.5,
-                          color: Colors.redAccent,
+                          color: const Color(0xFFD32F2F),
                         ),
                       ],
                     ),
@@ -1471,15 +1698,15 @@ class _TrustMapScreen extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0D1117),
+        backgroundColor: const Color(0xFF121212),
         appBar: AppBar(
-          backgroundColor: const Color(0xFF161B22),
+          backgroundColor: const Color(0xFF1E1E1E),
           title: const Text('خريطة الثقة',
               style: TextStyle(color: Colors.white, fontSize: 16)),
         ),
         body: records.isEmpty
             ? const Center(
-                child: Text('جاري البحث... لا توجد أجهزة بعد',
+                child: Text('جاري المسح... لا توجد أجهزة بعد',
                     style: TextStyle(color: Colors.white54)),
               )
             : ListView.builder(
@@ -1489,12 +1716,12 @@ class _TrustMapScreen extends StatelessWidget {
                   final r = records[i] as Map;
                   final score = (r['score'] as int?) ?? 50;
                   final pt = r['point'] as LatLng?;
-                  final name = (r['name'] as String?) ?? 'جهاز';
+                  final name = (r['name'] as String?) ?? 'مستخدم';
                   return Card(
-                    color: const Color(0xFF161B22),
+                    color: const Color(0xFF1E1E1E),
                     child: ListTile(
                       leading: const Icon(Icons.verified_user,
-                          color: Colors.greenAccent),
+                          color: Colors.lightGreenAccent),
                       title: Text('$name • ثقة $score%',
                           style: const TextStyle(color: Colors.white)),
                       subtitle: Text(
@@ -1529,20 +1756,24 @@ class _SweepPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
     final r = size.width / 2;
+    final bg = Paint()..color = const Color(0xFF0E383A).withValues(alpha: 0.68);
+    canvas.drawCircle(c, r, bg);
+
     final ring = Paint()
-      ..color = Colors.cyanAccent.withValues(alpha: 0.2)
-      ..style = PaintingStyle.stroke;
-    canvas.drawCircle(c, r * 0.4 * scale, ring);
-    canvas.drawCircle(c, r * 0.75 * scale, ring);
-    canvas.drawCircle(c, r * scale, ring);
+      ..color = Colors.cyanAccent.withValues(alpha: 0.25)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    canvas.drawCircle(c, r * 0.35 * scale, ring);
+    canvas.drawCircle(c, r * 0.68 * scale, ring);
+    canvas.drawCircle(c, r, ring);
 
     final sweep = Paint()
       ..shader = SweepGradient(
         center: Alignment.center,
         endAngle: pi / 2,
         colors: [
-          Colors.cyanAccent.withValues(alpha: 0.0),
-          Colors.cyanAccent.withValues(alpha: 0.3),
+          Colors.black.withValues(alpha: 0.45),
+          const Color(0xFF1E88E5).withValues(alpha: 0.28),
         ],
         transform: GradientRotation(angle),
       ).createShader(Rect.fromCircle(center: c, radius: r));
