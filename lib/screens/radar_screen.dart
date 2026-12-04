@@ -39,13 +39,13 @@ class _RadarScreenState extends State<RadarScreen>
   final _sosLocations = {};
   final _senderLocations = {};
   final _voiceCache = {};
-  final _linkedEndpoints = <String>{};
-  final _connectingEndpoints = <String>{};
+  final _linkedEndpoints = List.empty(growable: true);
+  final _connectingEndpoints = List.empty(growable: true);
   final _connectQueue = Queue();
   final _failCooldownUntil = {};
   final _processedIds = LinkedHashSet();
   final _recentRelayPackets = {};
-  final _ackedNames = <String>{};
+  final _ackedNames = List.empty(growable: true);
   final _pendingSos = Queue();
 
   final Random _rng = Random();
@@ -53,9 +53,9 @@ class _RadarScreenState extends State<RadarScreen>
   final AudioPlayer _voicePlayer = AudioPlayer();
   final Battery _battery = Battery();
 
-  static const int _maxConcurrentConnects = 3;
-  static const int _maxActiveLinks = 8;
-  static const int _staleGraceMs = 50000;
+  static const int _maxConcurrentConnects = 4;
+  static const int _maxActiveLinks = 10;
+  static const int _staleGraceMs = 60000;
   static const int _defaultLongRangeTtl = 10;
   static const int _archiveRetentionMs = 24 * 60 * 60 * 1000;
 
@@ -73,6 +73,7 @@ class _RadarScreenState extends State<RadarScreen>
   int _activeConnectWorkers = 0;
   int _healthTicks = 0;
   int _torchBlinkCycles = 0;
+  int _lastDiscoveryRefreshMs = 0;
   Position? _myPosition;
 
   String? _trackedSenderName;
@@ -433,7 +434,7 @@ class _RadarScreenState extends State<RadarScreen>
     final targetPt = focusPoint ?? _trackedTargetPoint;
     final nameLabel = senderName ?? _trackedSenderName ?? 'الهدف';
 
-    final mapTargets = >[];
+    final mapTargets = List.empty(growable: true);
     for (final rawT in _targets) {
       final t = rawT as Map;
       if (t['lat'] != null && t['lng'] != null) {
@@ -446,7 +447,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
     }
 
-    final sosPts = <LatLng>[];
+    final sosPts = List.empty(growable: true);
     for (final v in _sosLocations.values) {
       if (v is LatLng) sosPts.add(v);
     }
@@ -734,7 +735,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _startSystem() async {
-    // 1. أولًا: بدء الإعلان والمسح فورًا بأولوية قصوى
+    // 1. أولوية مطلقة لتشغيل الإعلان والمسح فورًا
     final locStatus = await Permission.locationWhenInUse.status;
     final scanStatus = await Permission.bluetoothScan.status;
     final connStatus = await Permission.bluetoothConnect.status;
@@ -772,7 +773,7 @@ class _RadarScreenState extends State<RadarScreen>
       ]);
     }
 
-    // 2. ثانيًا: تشغيل المراقب الدوري وتحديد الموقع في الخلفية بعد بدء الاكتشاف
+    // 2. المراقب الدوري وتحديد الموقع في الخلفية بعد بدء الاكتشاف
     _startHealthMonitor();
     unawaited(_fetchLocation());
   }
@@ -781,18 +782,16 @@ class _RadarScreenState extends State<RadarScreen>
     _failCooldownUntil.clear();
     _pruneExpiredArchiveMessages();
 
-    if (!_isAdvertising) {
-      unawaited(_ensureAdvertising(forceRestart: false));
-    }
-    if (!_isScanning) {
-      unawaited(_ensureDiscovery(forceRestart: false));
-    }
+    await Future.wait([
+      _ensureAdvertising(forceRestart: !_isAdvertising),
+      _ensureDiscovery(forceRestart: true),
+    ]);
 
     for (final rawT in List.of(_targets)) {
       final t = rawT as Map;
       final id = t['id'] as String;
       if (!_linkedEndpoints.contains(id)) {
-        _enqueueConnect(id);
+        _enqueueConnect(id, highPriority: t['isElnaseh'] == true);
       }
     }
     _pumpConnectQueue();
@@ -853,7 +852,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
     final bytes = Uint8List.fromList(utf8.encode(ping.encodePacket()));
     for (final ep in List.of(_linkedEndpoints)) {
-      unawaited(_sendBytes(ep, bytes));
+      unawaited(_sendBytes(ep as String, bytes));
     }
   }
 
@@ -903,7 +902,7 @@ class _RadarScreenState extends State<RadarScreen>
             isElnaseh: isAppPeer,
           );
           if (!connected) {
-            _enqueueConnect(id);
+            _enqueueConnect(id, highPriority: isAppPeer);
             _pumpConnectQueue();
           }
         },
@@ -914,6 +913,7 @@ class _RadarScreenState extends State<RadarScreen>
         },
         serviceId: serviceId,
       );
+      _lastDiscoveryRefreshMs = DateTime.now().millisecondsSinceEpoch;
       if (mounted) setState(() => _isScanning = true);
     } catch (_) {
       if (mounted) setState(() => _isScanning = false);
@@ -926,8 +926,8 @@ class _RadarScreenState extends State<RadarScreen>
     _healthTimer?.cancel();
     _healthTicks = 0;
     final period = _batterySaver
-        ? const Duration(seconds: 20)
-        : const Duration(seconds: 8);
+        ? const Duration(seconds: 15)
+        : const Duration(seconds: 6);
 
     _healthTimer = Timer.periodic(period, (_) async {
       if (!mounted) return;
@@ -941,15 +941,19 @@ class _RadarScreenState extends State<RadarScreen>
       if (!_isAdvertising) {
         await _ensureAdvertising(forceRestart: false);
       }
-      if (!_isScanning) {
-        await _ensureDiscovery(forceRestart: false);
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final discoveryStale =
+          (now - _lastDiscoveryRefreshMs) > (_batterySaver ? 90000 : 45000);
+      if (!_isScanning || (discoveryStale && _targets.isEmpty)) {
+        await _ensureDiscovery(forceRestart: true);
       }
 
       for (final rawT in List.of(_targets)) {
         final t = rawT as Map;
         final id = t['id'] as String;
         if (!_linkedEndpoints.contains(id) && t['state'] != 'stale') {
-          _enqueueConnect(id);
+          _enqueueConnect(id, highPriority: t['isElnaseh'] == true);
         }
       }
       _pumpConnectQueue();
@@ -1005,7 +1009,7 @@ class _RadarScreenState extends State<RadarScreen>
         );
         final relayBytes = Uint8List.fromList(utf8.encode(relay.encodePacket()));
         for (final ep in List.of(_linkedEndpoints)) {
-          unawaited(_sendBytes(ep, relayBytes));
+          unawaited(_sendBytes(ep as String, relayBytes));
         }
       }
     }
@@ -1098,7 +1102,7 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
-  void _enqueueConnect(String id) {
+  void _enqueueConnect(String id, {bool highPriority = false}) {
     if (_linkedEndpoints.contains(id) || _connectingEndpoints.contains(id)) {
       return;
     }
@@ -1107,7 +1111,11 @@ class _RadarScreenState extends State<RadarScreen>
     final cooldown = (_failCooldownUntil[id] as int?) ?? 0;
     if (now < cooldown) return;
     if (!_connectQueue.contains(id)) {
-      _connectQueue.addLast(id);
+      if (highPriority) {
+        _connectQueue.addFirst(id);
+      } else {
+        _connectQueue.addLast(id);
+      }
     }
   }
 
@@ -1134,7 +1142,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _onConnectInit(String id, ConnectionInfo info) async {
-    _connectingEndpoints.add(id);
+    if (!_connectingEndpoints.contains(id)) _connectingEndpoints.add(id);
     final isAppPeer = info.endpointName.startsWith('E_');
     final name = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
@@ -1165,7 +1173,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _onConnectResult(String id, Status status) {
     _connectingEndpoints.remove(id);
     if (status == Status.CONNECTED) {
-      _linkedEndpoints.add(id);
+      if (!_linkedEndpoints.contains(id)) _linkedEndpoints.add(id);
       _failCooldownUntil.remove(id);
       _setTargetVisual(id, Colors.cyanAccent, 'connected');
       _forwardRecentRelaysToNewLinks();
@@ -1173,7 +1181,7 @@ class _RadarScreenState extends State<RadarScreen>
     } else {
       _linkedEndpoints.remove(id);
       _failCooldownUntil[id] =
-          DateTime.now().millisecondsSinceEpoch + 3000;
+          DateTime.now().millisecondsSinceEpoch + 2000;
       _setTargetVisual(id, Colors.amberAccent, 'discovered');
     }
   }
@@ -1191,7 +1199,7 @@ class _RadarScreenState extends State<RadarScreen>
         t['lastSeenMs'] = DateTime.now().millisecondsSinceEpoch;
       }
     });
-    _enqueueConnect(id);
+    _enqueueConnect(id, highPriority: true);
     _pumpConnectQueue();
   }
 
@@ -1229,7 +1237,7 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {
       _connectingEndpoints.remove(id);
       _failCooldownUntil[id] =
-          DateTime.now().millisecondsSinceEpoch + 3000;
+          DateTime.now().millisecondsSinceEpoch + 2000;
       return false;
     }
   }
@@ -1306,7 +1314,7 @@ class _RadarScreenState extends State<RadarScreen>
             final locBytes =
                 Uint8List.fromList(utf8.encode(relayLoc.encodePacket()));
             for (final ep in List.of(_linkedEndpoints)) {
-              if (ep != fromId) unawaited(_sendBytes(ep, locBytes));
+              if (ep != fromId) unawaited(_sendBytes(ep as String, locBytes));
             }
           }
         }
@@ -1315,7 +1323,13 @@ class _RadarScreenState extends State<RadarScreen>
 
       if (packet.type == 'ACK') {
         if (packet.targetId == _deviceId || packet.messageId == _activeSosId) {
-          if (mounted) setState(() => _ackedNames.add(packet.senderName));
+          if (mounted) {
+            setState(() {
+              if (!_ackedNames.contains(packet.senderName)) {
+                _ackedNames.add(packet.senderName);
+              }
+            });
+          }
         }
         final ackKey = 'ack_${packet.messageId}_${packet.senderId}';
         if (!_processedIds.contains(ackKey) && packet.ttl > 1) {
@@ -1333,7 +1347,7 @@ class _RadarScreenState extends State<RadarScreen>
           final ackBytes =
               Uint8List.fromList(utf8.encode(relayAck.encodePacket()));
           for (final ep in List.of(_linkedEndpoints)) {
-            if (ep != fromId) unawaited(_sendBytes(ep, ackBytes));
+            if (ep != fromId) unawaited(_sendBytes(ep as String, ackBytes));
           }
         }
         return;
@@ -1358,7 +1372,7 @@ class _RadarScreenState extends State<RadarScreen>
           final relayBytes =
               Uint8List.fromList(utf8.encode(relay.encodePacket()));
           for (final ep in List.of(_linkedEndpoints)) {
-            if (ep != fromId) unawaited(_sendBytes(ep, relayBytes));
+            if (ep != fromId) unawaited(_sendBytes(ep as String, relayBytes));
           }
         }
         return;
@@ -1441,7 +1455,7 @@ class _RadarScreenState extends State<RadarScreen>
         );
         final relayBytes = Uint8List.fromList(utf8.encode(relay.encodePacket()));
         for (final ep in List.of(_linkedEndpoints)) {
-          if (ep != fromId) unawaited(_sendBytes(ep, relayBytes));
+          if (ep != fromId) unawaited(_sendBytes(ep as String, relayBytes));
         }
       }
 
@@ -1465,7 +1479,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
     final bytes = Uint8List.fromList(utf8.encode(ack.encodePacket()));
     for (final ep in List.of(_linkedEndpoints)) {
-      unawaited(_sendBytes(ep, bytes));
+      unawaited(_sendBytes(ep as String, bytes));
     }
   }
 
@@ -1725,12 +1739,16 @@ class _RadarScreenState extends State<RadarScreen>
 
     final bytes = Uint8List.fromList(utf8.encode(packet.encodePacket()));
 
-    final sendIds = {
-      for (final rawT in list) (rawT as Map)['id'] as String,
-      ..._linkedEndpoints,
-    };
+    final sendIds = List.empty(growable: true);
+    for (final rawT in list) {
+      final epId = (rawT as Map)['id'] as String;
+      if (!sendIds.contains(epId)) sendIds.add(epId);
+    }
+    for (final epId in _linkedEndpoints) {
+      if (!sendIds.contains(epId)) sendIds.add(epId);
+    }
     for (final epId in sendIds) {
-      unawaited(_sendBytes(epId, bytes));
+      unawaited(_sendBytes(epId as String, bytes));
     }
 
     await Future.delayed(const Duration(seconds: 3));
@@ -2232,10 +2250,10 @@ class MapTrackingScreen extends StatefulWidget {
   final LatLng? targetPoint;
   final String targetName;
   final String movementTrendText;
-  final List> targetsWithLocation;
-  final List<LatLng> sosLocations;
+  final List targetsWithLocation;
+  final List sosLocations;
 
-  const MapTrackingScreen({
+  MapTrackingScreen({
     super.key,
     required this.myPosition,
     required this.targetPoint,
@@ -2292,8 +2310,9 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
             ? LatLng(_currentPos!.latitude, _currentPos!.longitude)
             : const LatLng(35.6781, 10.0963));
 
-    final markers = [
-      if (_currentPos != null)
+    final markers = List.empty(growable: true);
+    if (_currentPos != null) {
+      markers.add(
         Marker(
           point: LatLng(_currentPos!.latitude, _currentPos!.longitude),
           width: 56,
@@ -2313,7 +2332,10 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
             ],
           ),
         ),
-      if (widget.targetPoint != null)
+      );
+    }
+    if (widget.targetPoint != null) {
+      markers.add(
         Marker(
           point: widget.targetPoint!,
           width: 82,
@@ -2336,7 +2358,11 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
             ],
           ),
         ),
-      for (final t in widget.targetsWithLocation)
+      );
+    }
+    for (final rawT in widget.targetsWithLocation) {
+      final t = rawT as Map;
+      markers.add(
         Marker(
           point: LatLng(t['lat'] as double, t['lng'] as double),
           width: 68,
@@ -2362,18 +2388,23 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
             ],
           ),
         ),
-      for (final pt in widget.sosLocations)
+      );
+    }
+    for (final rawPt in widget.sosLocations) {
+      markers.add(
         Marker(
-          point: pt,
+          point: rawPt as LatLng,
           width: 40,
           height: 40,
           child:
               const Icon(Icons.location_on, color: Colors.redAccent, size: 36),
         ),
-    ];
+      );
+    }
 
-    final lines = <Polyline>[
-      if (_currentPos != null && widget.targetPoint != null)
+    final lines = List.empty(growable: true);
+    if (_currentPos != null && widget.targetPoint != null) {
+      lines.add(
         Polyline(
           points: [
             LatLng(_currentPos!.latitude, _currentPos!.longitude),
@@ -2382,8 +2413,12 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
           strokeWidth: 3.5,
           color: Colors.redAccent,
         ),
-      if (_currentPos != null)
-        for (final t in widget.targetsWithLocation)
+      );
+    }
+    if (_currentPos != null) {
+      for (final rawT in widget.targetsWithLocation) {
+        final t = rawT as Map;
+        lines.add(
           Polyline(
             points: [
               LatLng(_currentPos!.latitude, _currentPos!.longitude),
@@ -2392,7 +2427,9 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
             strokeWidth: 2.0,
             color: Colors.cyanAccent.withValues(alpha: 0.65),
           ),
-    ];
+        );
+      }
+    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -2416,8 +2453,9 @@ class _MapTrackingScreenState extends State<MapTrackingScreen> {
                   urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.elnaseh.app',
                 ),
-                if (lines.isNotEmpty) PolylineLayer(polylines: lines),
-                MarkerLayer(markers: markers),
+                if (lines.isNotEmpty)
+                  PolylineLayer(polylines: List.castFrom(lines)),
+                MarkerLayer(markers: List.castFrom(markers)),
               ],
             ),
             if (_locating)
