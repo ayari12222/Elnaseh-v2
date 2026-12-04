@@ -14,7 +14,6 @@ import 'package:latlong2/latlong.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:torch_light/torch_light.dart';
 
 import '../crypto_helper.dart';
@@ -37,15 +36,14 @@ class _RadarScreenState extends State<RadarScreen>
   final Battery _battery = Battery();
   final Random _rng = Random();
 
-  final targets = List.empty(growable: true);
-  final linkedEndpoints = List.empty(growable: true);
-  final connectingEndpoints = List.empty(growable: true);
-  final processedIds = LinkedHashSet();
-  final onlinePeers = {};
-  final trustMap = {};
-  final messageLog = List.empty(growable: true);
+  final List> targets = [];
+  final Set<String> linkedEndpoints = {};
+  final Set<String> connectingEndpoints = {};
+  final Map<String, DateTime> connectionAttemptAt = {};
+  final LinkedHashSet<String> processedIds = LinkedHashSet<String>();
+  final Map<String, Map<String, dynamic>> trustMap = {};
+  final List<SosMessage> messageLog = [];
 
-  RealtimeChannel? _channel;
   Timer? _healthTimer;
   Timer? _sendSoundTimer;
   Timer? _receiveRepeatTimer;
@@ -58,7 +56,7 @@ class _RadarScreenState extends State<RadarScreen>
   int _batteryLevel = 100;
   bool _isScanning = false;
   bool _isAdvertising = false;
-  bool _isOnline = false;
+  bool _isRestartingNearby = false;
   bool _isSending = false;
   bool _dialogOpen = false;
   bool _torchOn = false;
@@ -87,11 +85,19 @@ class _RadarScreenState extends State<RadarScreen>
     final prefs = await SharedPreferences.getInstance();
     _userName = (prefs.getString('userName') ?? 'مستخدم').trim();
     if (_userName.isEmpty) _userName = 'مستخدم';
-    _deviceId = prefs.getString('deviceId') ??
-        CryptoHelper.generateRandomKey().substring(0, 8);
-    await prefs.setString('deviceId', _deviceId);
-    _sharedKey = prefs.getString('sharedKey') ?? CryptoHelper.generateRandomKey();
-    await prefs.setString('sharedKey', _sharedKey);
+
+    _deviceId = prefs.getString('deviceId') ?? '';
+    if (_deviceId.isEmpty) {
+      _deviceId = CryptoHelper.generateRandomKey().substring(0, 8);
+      await prefs.setString('deviceId', _deviceId);
+    }
+
+    _sharedKey = prefs.getString('sharedKey') ?? '';
+    if (_sharedKey.isEmpty) {
+      _sharedKey = CryptoHelper.generateRandomKey();
+      await prefs.setString('sharedKey', _sharedKey);
+    }
+
     _maxTtl = prefs.getInt('maxTtl') ?? 10;
 
     try {
@@ -108,7 +114,6 @@ class _RadarScreenState extends State<RadarScreen>
 
     unawaited(_fetchLocation());
     await _restartNearby();
-    unawaited(_startOnlineChannel());
     _startHealthTimer();
     if (mounted) setState(() {});
   }
@@ -116,23 +121,35 @@ class _RadarScreenState extends State<RadarScreen>
   Future<void> _fetchLocation() async {
     try {
       final last = await Geolocator.getLastKnownPosition();
-      if (last != null && mounted) setState(() => _myPosition = last);
+      if (last != null && mounted) {
+        setState(() => _myPosition = last);
+      }
       final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
+        desiredAccuracy: LocationAccuracy.medium,
         timeLimit: const Duration(seconds: 4),
       );
-      if (mounted) setState(() => _myPosition = pos);
+      if (mounted) {
+        setState(() => _myPosition = pos);
+      }
     } catch (_) {}
   }
 
   Future<void> _restartNearby() async {
+    if (_isRestartingNearby) return;
+    _isRestartingNearby = true;
+
     try {
       await Nearby().stopAdvertising().catchError((_) {});
       await Nearby().stopDiscovery().catchError((_) {});
       await Nearby().stopAllEndpoints().catchError((_) {});
     } catch (_) {}
+
     linkedEndpoints.clear();
     connectingEndpoints.clear();
+    connectionAttemptAt.clear();
+    for (final t in targets) {
+      t['connected'] = false;
+    }
     _isAdvertising = false;
     _isScanning = false;
 
@@ -146,9 +163,11 @@ class _RadarScreenState extends State<RadarScreen>
         serviceId: serviceId,
       );
       _isAdvertising = true;
-    } catch (_) {}
+    } catch (_) {
+      _isAdvertising = false;
+    }
 
-    await Future.delayed(const Duration(milliseconds: 500));
+    await Future.delayed(const Duration(milliseconds: 350));
 
     try {
       await Nearby().startDiscovery(
@@ -156,9 +175,9 @@ class _RadarScreenState extends State<RadarScreen>
         strategy,
         onEndpointFound: (id, name, svcId) {
           if (svcId != serviceId) return;
-          final existed = targets.any((rawT) => (rawT as Map)['id'] == id);
+          final existed = targets.any((t) => t['id'] == id);
           final peerName = name.contains('_') ? name.split('_').last : name;
-          final cleanName = peerName.isEmpty ? 'جهاز' : peerName;
+          final cleanName = peerName.trim().isEmpty ? 'جهاز' : peerName.trim();
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
             _addTrust(cleanName, 'قريب', 65, 'تم العثور عليه', null);
@@ -168,8 +187,10 @@ class _RadarScreenState extends State<RadarScreen>
         },
         onEndpointLost: (id) {
           if (id != null) {
-            targets.removeWhere((rawT) => (rawT as Map)['id'] == id);
+            targets.removeWhere((t) => t['id'] == id);
             linkedEndpoints.remove(id);
+            connectingEndpoints.remove(id);
+            connectionAttemptAt.remove(id);
             _recomputeAngles();
             if (mounted) setState(() {});
           }
@@ -177,25 +198,44 @@ class _RadarScreenState extends State<RadarScreen>
         serviceId: serviceId,
       );
       _isScanning = true;
-    } catch (_) {}
+    } catch (_) {
+      _isScanning = false;
+    }
 
+    _isRestartingNearby = false;
     if (mounted) setState(() {});
   }
 
   void _startHealthTimer() {
     _healthTimer?.cancel();
-    _healthTimer = Timer.periodic(const Duration(seconds: 7), (_) async {
+    _healthTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
+      if (!mounted) return;
       try {
         final lvl = await _battery.batteryLevel;
-        if (mounted) _batteryLevel = lvl;
+        _batteryLevel = lvl;
       } catch (_) {}
-      if (!_isAdvertising || !_isScanning) {
+
+      if (!_isRestartingNearby && (!_isAdvertising || !_isScanning)) {
         await _restartNearby();
+        return;
       }
-      for (final rawT in List.of(targets)) {
-        final id = (rawT as Map)['id'] as String;
-        if (!linkedEndpoints.contains(id)) _requestLink(id);
+
+      final now = DateTime.now();
+      for (final t in List>.from(targets)) {
+        final id = t['id'] as String;
+        if (linkedEndpoints.contains(id)) continue;
+
+        if (connectingEndpoints.contains(id)) {
+          final lastTry = connectionAttemptAt[id];
+          if (lastTry != null && now.difference(lastTry).inSeconds > 12) {
+            connectingEndpoints.remove(id);
+          } else {
+            continue;
+          }
+        }
+        _requestLink(id);
       }
+
       if (mounted) setState(() {});
     });
   }
@@ -203,9 +243,8 @@ class _RadarScreenState extends State<RadarScreen>
   void _recomputeAngles() {
     final n = max(1, targets.length);
     for (int i = 0; i < targets.length; i++) {
-      final t = targets[i] as Map;
-      t['angle'] = (i * (2 * pi / n)) - (pi / 2);
-      t['radius'] = 132.0;
+      targets[i]['angle'] = (i * (2 * pi / n)) - (pi / 2);
+      targets[i]['radius'] = 128.0;
     }
   }
 
@@ -214,20 +253,19 @@ class _RadarScreenState extends State<RadarScreen>
     required String name,
     required bool connected,
   }) {
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
+    final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx == -1) {
       targets.add({
         'id': id,
         'name': name,
         'connected': connected,
         'angle': 0.0,
-        'radius': 132.0,
+        'radius': 128.0,
       });
       _recomputeAngles();
     } else {
-      final t = targets[idx] as Map;
-      t['name'] = name;
-      t['connected'] = connected;
+      targets[idx]['name'] = name;
+      targets[idx]['connected'] = connected;
     }
     if (mounted) setState(() {});
   }
@@ -239,8 +277,8 @@ class _RadarScreenState extends State<RadarScreen>
     String status,
     LatLng? pt,
   ) {
-    final prev = (trustMap[name] as Map?)?['score'] as int? ?? 40;
-    final prevPt = (trustMap[name] as Map?)?['point'] as LatLng?;
+    final prev = (trustMap[name]?['score'] as int?) ?? 40;
+    final prevPt = trustMap[name]?['point'] as LatLng?;
     trustMap[name] = {
       'name': name,
       'source': source,
@@ -251,18 +289,21 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _onConnectInit(String id, ConnectionInfo info) async {
-    if (!connectingEndpoints.contains(id)) connectingEndpoints.add(id);
+    connectingEndpoints.add(id);
+    connectionAttemptAt[id] = DateTime.now();
+
     final peerName = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
         : info.endpointName;
-    final cleanName = peerName.isEmpty ? 'جهاز' : peerName;
+    final cleanName = peerName.trim().isEmpty ? 'جهاز' : peerName.trim();
     _upsertPeer(id: id, name: cleanName, connected: false);
+
     try {
       await Nearby().acceptConnection(
         id,
         onPayLoadRecieved: (epId, payload) {
           if (payload.type == PayloadType.BYTES && payload.bytes != null) {
-            _onBytes(epId, payload.bytes!, isLocal: true);
+            _onBytes(epId, payload.bytes!);
           }
         },
         onPayloadTransferUpdate: (_, __) {},
@@ -274,11 +315,13 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _onConnectResult(String id, Status status) {
     connectingEndpoints.remove(id);
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
-    final name =
-        idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'جهاز';
+    connectionAttemptAt.remove(id);
+
+    final idx = targets.indexWhere((t) => t['id'] == id);
+    final name = idx != -1 ? (targets[idx]['name'] as String) : 'جهاز';
+
     if (status == Status.CONNECTED) {
-      if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
+      linkedEndpoints.add(id);
       _upsertPeer(id: id, name: name, connected: true);
       _addTrust(name, 'قريب', 90, 'متصل الآن', null);
     } else {
@@ -289,10 +332,11 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _onDisconnect(String id) {
     connectingEndpoints.remove(id);
+    connectionAttemptAt.remove(id);
     linkedEndpoints.remove(id);
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
+    final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx != -1) {
-      (targets[idx] as Map)['connected'] = false;
+      targets[idx]['connected'] = false;
     }
     if (mounted) setState(() {});
   }
@@ -302,6 +346,8 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     connectingEndpoints.add(id);
+    connectionAttemptAt[id] = DateTime.now();
+
     Nearby()
         .requestConnection(
       _advName,
@@ -309,65 +355,38 @@ class _RadarScreenState extends State<RadarScreen>
       onConnectionInitiated: _onConnectInit,
       onConnectionResult: _onConnectResult,
       onDisconnected: _onDisconnect,
+      serviceId: serviceId,
     )
         .catchError((_) {
       connectingEndpoints.remove(id);
+      connectionAttemptAt.remove(id);
     });
   }
 
-  Future<void> _startOnlineChannel() async {
-    try {
-      final client = Supabase.instance.client;
-      await _channel?.unsubscribe().catchError((_) {});
-      final ch = client.channel('elnaseh_radar_v1');
-      ch.onBroadcast(
-        event: 'radar_packet',
-        callback: (payload, _) {
-          final raw = payload['packet'];
-          if (raw is String) {
-            final pkt = MeshPacket.tryDecodePacket(raw);
-            if (pkt != null) _handlePacket(pkt, fromEpId: null);
-          }
-        },
-      );
-      ch.subscribe((status, _) {
-        _isOnline = status == RealtimeSubscribeStatus.subscribed;
-        if (mounted) setState(() {});
-      });
-      _channel = ch;
-    } catch (_) {
-      _isOnline = false;
-    }
-  }
-
-  void _onBytes(String fromId, Uint8List bytes, {required bool isLocal}) {
+  void _onBytes(String fromId, Uint8List bytes) {
     try {
       final pkt = MeshPacket.tryDecodePacket(utf8.decode(bytes));
-      if (pkt != null) _handlePacket(pkt, fromEpId: isLocal ? fromId : null);
+      if (pkt != null) _handlePacket(pkt, fromEpId: fromId);
     } catch (_) {}
   }
 
-  void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
+  void _handlePacket(MeshPacket pkt, {required String fromEpId}) {
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
-    if (processedIds.contains(pkt.messageId)) return;
-    if (processedIds.length >= 1000) processedIds.remove(processedIds.first);
-    processedIds.add(pkt.messageId);
 
-    final pt =
-        (pkt.lat != null && pkt.lng != null) ? LatLng(pkt.lat!, pkt.lng!) : null;
-
-    if (fromEpId == null && !onlinePeers.containsKey(pkt.senderId)) {
-      onlinePeers[pkt.senderId] = {
-        'name': pkt.senderName,
-        'point': pt,
-        'seenMs': DateTime.now().millisecondsSinceEpoch,
-      };
-      _showToast('تم العثور على جهاز: ${pkt.senderName}');
+    final dedupKey = '${pkt.type}_${pkt.messageId}_${pkt.senderId}';
+    if (processedIds.contains(dedupKey)) return;
+    if (processedIds.length >= 1000) {
+      processedIds.remove(processedIds.first);
     }
+    processedIds.add(dedupKey);
+
+    final pt = (pkt.lat != null && pkt.lng != null)
+        ? LatLng(pkt.lat!, pkt.lng!)
+        : null;
 
     _addTrust(
       pkt.senderName,
-      fromEpId != null ? 'قريب' : 'شبكة',
+      'قريب',
       pkt.type == 'ACK' ? 98 : 80,
       pkt.type == 'ACK' ? 'أكد الاستلام' : 'نشط',
       pt,
@@ -420,7 +439,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
     _sendPacketToAll(ack);
 
-    if (fromEpId != null && pkt.ttl > 1) {
+    if (pkt.ttl > 1) {
       final relay = MeshPacket(
         messageId: pkt.messageId,
         senderId: pkt.senderId,
@@ -440,19 +459,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendPacketToAll(MeshPacket pkt, {String? skipEpId}) {
-    final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
-    for (final ep in List.of(linkedEndpoints)) {
+    final encoded = pkt.encodePacket();
+    final raw = Uint8List.fromList(utf8.encode(encoded));
+    for (final ep in List<String>.from(linkedEndpoints)) {
       if (ep != skipEpId) {
-        Nearby().sendBytesPayload(ep as String, raw).catchError((_) {});
+        Nearby().sendBytesPayload(ep, raw).catchError((_) {});
       }
-    }
-    if (_channel != null) {
-      _channel!
-          .sendBroadcastMessage(
-        event: 'radar_packet',
-        payload: {'packet': pkt.encodePacket()},
-      )
-          .catchError((_) {});
     }
   }
 
@@ -471,6 +483,7 @@ class _RadarScreenState extends State<RadarScreen>
   Future<void> _startReceiveAlert() async {
     _receiveRepeatTimer?.cancel();
     _torchTimer?.cancel();
+
     Future<void> ringOnce() async {
       if (!_dialogOpen || !mounted) return;
       try {
@@ -489,6 +502,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
       ringOnce();
     });
+
     _torchTimer = Timer.periodic(const Duration(milliseconds: 600), (_) async {
       if (!_dialogOpen || !mounted) return;
       _torchOn = !_torchOn;
@@ -554,8 +568,10 @@ class _RadarScreenState extends State<RadarScreen>
         actions: [
           TextButton(
             onPressed: _stopAlerts,
-            child: const Text('إيقاف الصوت',
-                style: TextStyle(color: Colors.amberAccent)),
+            child: const Text(
+              'إيقاف الصوت',
+              style: TextStyle(color: Colors.amberAccent),
+            ),
           ),
           if (msg.lat != null && msg.lng != null)
             TextButton(
@@ -567,8 +583,10 @@ class _RadarScreenState extends State<RadarScreen>
                   label: msg.sender,
                 );
               },
-              child: const Text('خريطة الموقع',
-                  style: TextStyle(color: Colors.cyanAccent)),
+              child: const Text(
+                'خريطة الموقع',
+                style: TextStyle(color: Colors.cyanAccent),
+              ),
             ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
@@ -593,8 +611,10 @@ class _RadarScreenState extends State<RadarScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1F2B),
-        title: const Text('إرسال استغاثة SOS',
-            style: TextStyle(color: Colors.white)),
+        title: const Text(
+          'إرسال استغاثة SOS',
+          style: TextStyle(color: Colors.white),
+        ),
         content: TextField(
           controller: ctrl,
           maxLines: 3,
@@ -617,14 +637,18 @@ class _RadarScreenState extends State<RadarScreen>
         ],
       ),
     );
+    ctrl.dispose();
     if (text == null || text.isEmpty) return;
 
     setState(() => _isSending = true);
     unawaited(_playSendSound());
-    await _fetchLocation();
+    unawaited(_fetchLocation());
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final id = '${now}_${_rng.nextInt(9999)}';
+    final lat = _myPosition?.latitude;
+    final lng = _myPosition?.longitude;
+
     final pkt = MeshPacket(
       messageId: id,
       senderId: _deviceId,
@@ -634,8 +658,8 @@ class _RadarScreenState extends State<RadarScreen>
       type: 'SOS',
       timestampMs: now,
       encryptedPayload: CryptoHelper.encrypt(text, _sharedKey),
-      lat: _myPosition?.latitude,
-      lng: _myPosition?.longitude,
+      lat: lat,
+      lng: lng,
     );
 
     messageLog.insert(
@@ -647,13 +671,27 @@ class _RadarScreenState extends State<RadarScreen>
         content: text,
         timestampMs: now,
         type: 'SOS',
-        lat: _myPosition?.latitude,
-        lng: _myPosition?.longitude,
+        lat: lat,
+        lng: lng,
       ),
     );
+
+    unawaited(
+      DatabaseHelper.instance.saveMessage({
+        'id': id,
+        'sender': 'أنا',
+        'content': text,
+        'ttl': _maxTtl,
+        'lat': lat,
+        'lng': lng,
+        'timestampMs': now,
+        'type': 'SOS',
+      }),
+    );
+
     _sendPacketToAll(pkt);
 
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(const Duration(seconds: 1));
     if (mounted) setState(() => _isSending = false);
     _showToast('تم إرسال الاستغاثة');
   }
@@ -662,7 +700,7 @@ class _RadarScreenState extends State<RadarScreen>
     LatLng? target,
     String label = 'الهدف',
   }) async {
-    await _fetchLocation();
+    unawaited(_fetchLocation());
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -678,7 +716,8 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _openTrustMap() async {
     if (!mounted) return;
-    final list = trustMap.values.map((e) => Map.of(e as Map)).toList();
+    final list =
+        trustMap.values.map((e) => Map<String, dynamic>.from(e)).toList();
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -704,7 +743,6 @@ class _RadarScreenState extends State<RadarScreen>
     unawaited(_stopAlerts());
     _alarmPlayer.dispose();
     _sweepController.dispose();
-    _channel?.unsubscribe().catchError((_) {});
     Nearby().stopAdvertising().catchError((_) {});
     Nearby().stopDiscovery().catchError((_) {});
     super.dispose();
@@ -712,10 +750,9 @@ class _RadarScreenState extends State<RadarScreen>
 
   @override
   Widget build(BuildContext context) {
-    final foundCount = targets.length + onlinePeers.length;
-    final searchText = foundCount == 0
-        ? 'جاري البحث...'
-        : 'تم العثور على $foundCount';
+    final foundCount = targets.length;
+    final searchText =
+        foundCount == 0 ? 'جاري البحث...' : 'تم العثور على $foundCount';
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -723,8 +760,10 @@ class _RadarScreenState extends State<RadarScreen>
         backgroundColor: const Color(0xFF0D1117),
         appBar: AppBar(
           backgroundColor: const Color(0xFF161B22),
-          title: Text('الناصح • $_batteryLevel%',
-              style: const TextStyle(color: Colors.white, fontSize: 16)),
+          title: Text(
+            'الناصح • $_batteryLevel%',
+            style: const TextStyle(color: Colors.white, fontSize: 16),
+          ),
           actions: [
             IconButton(
               tooltip: 'خريطة الموقع الحالي',
@@ -746,11 +785,15 @@ class _RadarScreenState extends State<RadarScreen>
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(searchText,
-                      style: const TextStyle(
-                          color: Colors.cyanAccent, fontSize: 12)),
                   Text(
-                    '${_isOnline ? 'شبكة' : 'قريب'} • متصل: ${linkedEndpoints.length}',
+                    searchText,
+                    style: const TextStyle(
+                      color: Colors.cyanAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    'قريب • متصل: ${linkedEndpoints.length}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 ],
@@ -776,36 +819,53 @@ class _RadarScreenState extends State<RadarScreen>
                         child: const Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.person_pin,
-                                color: Colors.cyanAccent, size: 34),
-                            Text('موقعك الحالي',
-                                style: TextStyle(
-                                    color: Colors.cyanAccent, fontSize: 11)),
+                            Icon(
+                              Icons.person_pin,
+                              color: Colors.cyanAccent,
+                              size: 34,
+                            ),
+                            Text(
+                              'موقعك الحالي',
+                              style: TextStyle(
+                                color: Colors.cyanAccent,
+                                fontSize: 11,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      for (final rawT in targets)
+                      for (final t in targets)
                         Builder(
                           builder: (_) {
-                            final t = rawT as Map;
-                            final ang = t['angle'] as double;
-                            final rad = t['radius'] as double;
+                            final ang = (t['angle'] as double?) ?? 0.0;
+                            final rad = (t['radius'] as double?) ?? 128.0;
                             final conn = (t['connected'] as bool?) ?? false;
+                            final name = (t['name'] as String?) ?? 'جهاز';
                             final col =
                                 conn ? Colors.cyanAccent : Colors.amberAccent;
                             return Transform.translate(
                               offset: Offset(cos(ang) * rad, sin(ang) * rad),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.smartphone, color: col, size: 22),
-                                  Text(t['name'] as String,
+                              child: GestureDetector(
+                                onTap: () => _showToast(
+                                  '$name • ${conn ? 'متصل' : 'مكتشف'}',
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.smartphone, color: col, size: 22),
+                                    Text(
+                                      name,
                                       style: const TextStyle(
-                                          color: Colors.white, fontSize: 11)),
-                                  Text(conn ? 'متصل' : 'مكتشف',
-                                      style:
-                                          TextStyle(color: col, fontSize: 10)),
-                                ],
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                    Text(
+                                      conn ? 'متصل' : 'مكتشف',
+                                      style: TextStyle(color: col, fontSize: 10),
+                                    ),
+                                  ],
+                                ),
                               ),
                             );
                           },
@@ -828,13 +888,17 @@ class _RadarScreenState extends State<RadarScreen>
                     },
                   ),
                   IconButton(
-                    icon: const Icon(Icons.my_location,
-                        color: Colors.cyanAccent),
+                    icon: const Icon(
+                      Icons.my_location,
+                      color: Colors.cyanAccent,
+                    ),
                     onPressed: () => unawaited(_openCurrentLocationMap()),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.verified_user,
-                        color: Colors.greenAccent),
+                    icon: const Icon(
+                      Icons.verified_user,
+                      color: Colors.greenAccent,
+                    ),
                     onPressed: () => unawaited(_openTrustMap()),
                   ),
                   const SizedBox(width: 8),
@@ -879,7 +943,8 @@ class _CurrentLocationMapScreen extends StatelessWidget {
         (myPos != null
             ? LatLng(myPos!.latitude, myPos!.longitude)
             : const LatLng(24.7136, 46.6753));
-    final markers = List.empty(growable: true);
+    final markers = <Marker>[];
+
     if (myPos != null) {
       markers.add(
         Marker(
@@ -889,13 +954,16 @@ class _CurrentLocationMapScreen extends StatelessWidget {
           child: const Column(
             children: [
               Icon(Icons.my_location, color: Colors.cyanAccent, size: 28),
-              Text('موقعك',
-                  style: TextStyle(color: Colors.cyanAccent, fontSize: 10)),
+              Text(
+                'موقعك',
+                style: TextStyle(color: Colors.cyanAccent, fontSize: 10),
+              ),
             ],
           ),
         ),
       );
     }
+
     if (target != null) {
       markers.add(
         Marker(
@@ -905,8 +973,10 @@ class _CurrentLocationMapScreen extends StatelessWidget {
           child: Column(
             children: [
               const Icon(Icons.sos, color: Colors.redAccent, size: 28),
-              Text(targetLabel,
-                  style: const TextStyle(color: Colors.white, fontSize: 10)),
+              Text(
+                targetLabel,
+                style: const TextStyle(color: Colors.white, fontSize: 10),
+              ),
             ],
           ),
         ),
@@ -919,8 +989,10 @@ class _CurrentLocationMapScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF0D1117),
         appBar: AppBar(
           backgroundColor: const Color(0xFF161B22),
-          title: const Text('خريطة الموقع الحالي',
-              style: TextStyle(color: Colors.white, fontSize: 16)),
+          title: const Text(
+            'خريطة الموقع الحالي',
+            style: TextStyle(color: Colors.white, fontSize: 16),
+          ),
         ),
         body: FlutterMap(
           options: MapOptions(initialCenter: center, initialZoom: 15),
@@ -942,7 +1014,7 @@ class _CurrentLocationMapScreen extends StatelessWidget {
                   ),
                 ],
               ),
-            MarkerLayer(markers: List.castFrom(markers)),
+            MarkerLayer(markers: markers),
           ],
         ),
       ),
@@ -952,7 +1024,7 @@ class _CurrentLocationMapScreen extends StatelessWidget {
 
 class _TrustMapScreen extends StatelessWidget {
   final Position? myPos;
-  final List records;
+  final List> records;
   final Future<void> Function(LatLng pt, String name) onLocate;
 
   const _TrustMapScreen({
@@ -969,37 +1041,47 @@ class _TrustMapScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF0D1117),
         appBar: AppBar(
           backgroundColor: const Color(0xFF161B22),
-          title: const Text('خريطة الثقة',
-              style: TextStyle(color: Colors.white, fontSize: 16)),
+          title: const Text(
+            'خريطة الثقة',
+            style: TextStyle(color: Colors.white, fontSize: 16),
+          ),
         ),
         body: records.isEmpty
             ? const Center(
-                child: Text('جاري البحث... لا توجد أجهزة بعد',
-                    style: TextStyle(color: Colors.white54)),
+                child: Text(
+                  'جاري البحث... لا توجد أجهزة بعد',
+                  style: TextStyle(color: Colors.white54),
+                ),
               )
             : ListView.builder(
                 padding: const EdgeInsets.all(12),
                 itemCount: records.length,
                 itemBuilder: (ctx, i) {
-                  final r = records[i] as Map;
+                  final r = records[i];
                   final score = (r['score'] as int?) ?? 50;
                   final pt = r['point'] as LatLng?;
                   final name = (r['name'] as String?) ?? 'جهاز';
                   return Card(
                     color: const Color(0xFF161B22),
                     child: ListTile(
-                      leading:
-                          const Icon(Icons.verified_user, color: Colors.greenAccent),
-                      title: Text('$name • ثقة $score%',
-                          style: const TextStyle(color: Colors.white)),
+                      leading: const Icon(
+                        Icons.verified_user,
+                        color: Colors.greenAccent,
+                      ),
+                      title: Text(
+                        '$name • ثقة $score%',
+                        style: const TextStyle(color: Colors.white),
+                      ),
                       subtitle: Text(
                         '${r['status'] ?? ''} • ${r['source'] ?? ''}',
                         style: const TextStyle(color: Colors.white70),
                       ),
                       trailing: pt != null
                           ? IconButton(
-                              icon: const Icon(Icons.map,
-                                  color: Colors.cyanAccent),
+                              icon: const Icon(
+                                Icons.map,
+                                color: Colors.cyanAccent,
+                              ),
                               onPressed: () async {
                                 Navigator.pop(ctx);
                                 await onLocate(pt, name);
