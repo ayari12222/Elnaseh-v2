@@ -50,7 +50,8 @@ class _RadarScreenState extends State<RadarScreen>
   static const Color _sosRed = Color(0xFFD32F2F);
   static const int _retentionMs = 24 * 60 * 60 * 1000;
   static const int _restartCooldownMs = 12000;
-  static const int _storeForwardMaxAgeMs = 6 * 60 * 60 * 1000;
+  static const int _storeForwardMaxAgeMs = 12 * 60 * 60 * 1000;
+  static const int _maxVoiceCacheEntries = 24;
 
   final targets = List.empty(growable: true);
   final linkedEndpoints = List.empty(growable: true);
@@ -58,6 +59,7 @@ class _RadarScreenState extends State<RadarScreen>
   final processedIds = LinkedHashSet();
   final uploadedOnlineIds = LinkedHashSet();
   final ackedMessageIds = LinkedHashSet();
+  final locallyRelayedByEndpoint = {};
   final storeForwardQueue = {};
   final onlinePeers = {};
   final trustMap = {};
@@ -75,7 +77,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _userName = 'مستخدم';
   String _deviceId = '';
-  String _sharedKey = 'Elnaseh_Key_1';
+  String _sharedKey = '';
   int _maxTtl = 10;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -138,7 +140,15 @@ class _RadarScreenState extends State<RadarScreen>
     _deviceId = prefs.getString('deviceId') ??
         CryptoHelper.generateRandomKey().substring(0, 8);
     await prefs.setString('deviceId', _deviceId);
-    _sharedKey = 'Elnaseh_Key_1';
+
+    final existingKey = prefs.getString('localSessionKey');
+    if (existingKey != null && existingKey.trim().isNotEmpty) {
+      _sharedKey = existingKey.trim();
+    } else {
+      _sharedKey = CryptoHelper.generateRandomKey();
+      await prefs.setString('localSessionKey', _sharedKey);
+    }
+
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 10);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
     _batterySaver = prefs.getBool('batterySaver') ?? false;
@@ -178,6 +188,16 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  void _cacheVoice(String id, Uint8List bytes) {
+    if (voiceCache.containsKey(id)) {
+      voiceCache.remove(id);
+    }
+    voiceCache[id] = bytes;
+    while (voiceCache.length > _maxVoiceCacheEntries) {
+      voiceCache.remove(voiceCache.keys.first);
+    }
+  }
+
   void _pruneStoreForward() {
     final now = DateTime.now().millisecondsSinceEpoch;
     final expiredKeys = List.empty(growable: true);
@@ -202,7 +222,7 @@ class _RadarScreenState extends State<RadarScreen>
     storeForwardQueue[pkt.messageId] = pkt;
   }
 
-  void _flushStoreForward() {
+  void _flushStoreForward({String? targetEndpoint}) {
     _pruneStoreForward();
     if (storeForwardQueue.isEmpty) return;
     for (final rawPkt in storeForwardQueue.values.toList()) {
@@ -211,8 +231,12 @@ class _RadarScreenState extends State<RadarScreen>
         storeForwardQueue.remove(pkt.messageId);
         continue;
       }
-      if (linkedEndpoints.isNotEmpty) {
-        _sendToLocalPeers(pkt);
+      if (targetEndpoint != null) {
+        _sendToSpecificEndpoint(targetEndpoint, pkt);
+      } else {
+        for (final ep in List.of(linkedEndpoints)) {
+          _sendToSpecificEndpoint(ep as String, pkt);
+        }
       }
       if (_onlineEnabled &&
           _channel != null &&
@@ -221,6 +245,15 @@ class _RadarScreenState extends State<RadarScreen>
         _sendToOnlineOnce(pkt);
       }
     }
+  }
+
+  void _sendToSpecificEndpoint(String endpointId, MeshPacket pkt) {
+    final sentSet = (locallyRelayedByEndpoint[endpointId] as Set?) ?? <String>{};
+    if (sentSet.contains(pkt.messageId)) return;
+    sentSet.add(pkt.messageId);
+    locallyRelayedByEndpoint[endpointId] = sentSet;
+    final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
+    Nearby().sendBytesPayload(endpointId, raw).catchError((_) {});
   }
 
   Future<Position?> _fetchLocation() async {
@@ -281,7 +314,9 @@ class _RadarScreenState extends State<RadarScreen>
   void _startTrackingTarget(String name, LatLng pt) async {
     _trackedName = name;
     _trackedPoint = pt;
+    _lastDistanceMeters = null;
     _moveTrend = 'جاري حساب المسافة الحقيقية...';
+    if (mounted) setState(() {});
     await _fetchLocation();
     if (_myPosition != null) {
       _lastDistanceMeters = Geolocator.distanceBetween(
@@ -342,6 +377,7 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
     linkedEndpoints.clear();
     connectingEndpoints.clear();
+    locallyRelayedByEndpoint.clear();
     _isAdvertising = false;
     _isScanning = false;
 
@@ -383,6 +419,7 @@ class _RadarScreenState extends State<RadarScreen>
             targets.removeWhere((rawT) => (rawT as Map)['id'] == id);
             linkedEndpoints.remove(id);
             connectingEndpoints.remove(id);
+            locallyRelayedByEndpoint.remove(id);
             _recomputeAngles();
             if (mounted) setState(() {});
           }
@@ -502,9 +539,10 @@ class _RadarScreenState extends State<RadarScreen>
         idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'مستخدم';
     if (status == Status.CONNECTED) {
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
+      locallyRelayedByEndpoint.putIfAbsent(id, () => <String>{});
       _upsertPeer(id: id, name: name, connected: true);
       _addTrust(name, 'قريب', 92, 'متصل قريبًا', null);
-      _flushStoreForward();
+      _flushStoreForward(targetEndpoint: id);
     } else {
       linkedEndpoints.remove(id);
       _upsertPeer(id: id, name: name, connected: false);
@@ -514,6 +552,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _onDisconnect(String id) {
     connectingEndpoints.remove(id);
     linkedEndpoints.remove(id);
+    locallyRelayedByEndpoint.remove(id);
     final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
     if (idx != -1) {
       (targets[idx] as Map)['connected'] = false;
@@ -617,8 +656,13 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
     for (final ep in List.of(linkedEndpoints)) {
-      if (ep != skipEpId) {
-        Nearby().sendBytesPayload(ep as String, raw).catchError((_) {});
+      final epStr = ep as String;
+      if (epStr != skipEpId) {
+        final sentSet =
+            (locallyRelayedByEndpoint[epStr] as Set?) ?? <String>{};
+        sentSet.add(pkt.messageId);
+        locallyRelayedByEndpoint[epStr] = sentSet;
+        Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
       }
     }
   }
@@ -707,7 +751,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     final unpacked = _unpackPayload(pkt.encryptedPayload);
     if (unpacked == null) return;
-    if (unpacked.voice != null) voiceCache[pkt.messageId] = unpacked.voice!;
+    if (unpacked.voice != null) _cacheVoice(pkt.messageId, unpacked.voice!);
 
     final body = unpacked.text.isNotEmpty
         ? unpacked.text
@@ -1138,7 +1182,7 @@ class _RadarScreenState extends State<RadarScreen>
     final now = DateTime.now().millisecondsSinceEpoch;
     final id = '${now}_${_rng.nextInt(9999)}';
     _markProcessed(id);
-    if (result.voice != null) voiceCache[id] = result.voice!;
+    if (result.voice != null) _cacheVoice(id, result.voice!);
 
     final displayBody =
         result.text.isNotEmpty ? result.text : 'رسالة صوتية طارئة';
