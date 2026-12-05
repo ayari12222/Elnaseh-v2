@@ -52,6 +52,8 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _restartCooldownMs = 12000;
   static const int _storeForwardMaxAgeMs = 12 * 60 * 60 * 1000;
   static const int _maxVoiceCacheEntries = 24;
+  static const int _maxRelayedPerEndpoint = 500;
+  static const String _defaultMeshKey = 'Elnaseh_Mesh_Shared_v1';
 
   final targets = List.empty(growable: true);
   final linkedEndpoints = List.empty(growable: true);
@@ -77,7 +79,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _userName = 'مستخدم';
   String _deviceId = '';
-  String _sharedKey = '';
+  String _sharedKey = _defaultMeshKey;
   int _maxTtl = 10;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -116,6 +118,13 @@ class _RadarScreenState extends State<RadarScreen>
     return '$prefix$namePart';
   }
 
+  String _deriveKeyFromCode(String code) {
+    final clean = code.trim();
+    if (clean.isEmpty) return _defaultMeshKey;
+    final cipher = CryptoHelper.encrypt('elnaseh_pin::$clean', _defaultMeshKey);
+    return cipher.length >= 16 ? cipher.substring(0, 24) : '$_defaultMeshKey::$clean';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -141,12 +150,12 @@ class _RadarScreenState extends State<RadarScreen>
         CryptoHelper.generateRandomKey().substring(0, 8);
     await prefs.setString('deviceId', _deviceId);
 
-    final existingKey = prefs.getString('localSessionKey');
-    if (existingKey != null && existingKey.trim().isNotEmpty) {
-      _sharedKey = existingKey.trim();
+    final savedKey = prefs.getString('activeMeshKey');
+    if (savedKey != null && savedKey.trim().isNotEmpty) {
+      _sharedKey = savedKey.trim();
     } else {
-      _sharedKey = CryptoHelper.generateRandomKey();
-      await prefs.setString('localSessionKey', _sharedKey);
+      _sharedKey = _defaultMeshKey;
+      await prefs.setString('activeMeshKey', _sharedKey);
     }
 
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 10);
@@ -196,6 +205,24 @@ class _RadarScreenState extends State<RadarScreen>
     while (voiceCache.length > _maxVoiceCacheEntries) {
       voiceCache.remove(voiceCache.keys.first);
     }
+  }
+
+  void _recordRelayedMessage(String endpointId, String messageId) {
+    final sentList =
+        (locallyRelayedByEndpoint[endpointId] as List?) ?? <String>[];
+    if (!sentList.contains(messageId)) {
+      sentList.add(messageId);
+      while (sentList.length > _maxRelayedPerEndpoint) {
+        sentList.removeAt(0);
+      }
+    }
+    locallyRelayedByEndpoint[endpointId] = sentList;
+  }
+
+  bool _hasRelayedMessage(String endpointId, String messageId) {
+    final sentList =
+        (locallyRelayedByEndpoint[endpointId] as List?) ?? <String>[];
+    return sentList.contains(messageId);
   }
 
   void _pruneStoreForward() {
@@ -248,10 +275,8 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendToSpecificEndpoint(String endpointId, MeshPacket pkt) {
-    final sentSet = (locallyRelayedByEndpoint[endpointId] as Set?) ?? <String>{};
-    if (sentSet.contains(pkt.messageId)) return;
-    sentSet.add(pkt.messageId);
-    locallyRelayedByEndpoint[endpointId] = sentSet;
+    if (_hasRelayedMessage(endpointId, pkt.messageId)) return;
+    _recordRelayedMessage(endpointId, pkt.messageId);
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
     Nearby().sendBytesPayload(endpointId, raw).catchError((_) {});
   }
@@ -539,7 +564,7 @@ class _RadarScreenState extends State<RadarScreen>
         idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'مستخدم';
     if (status == Status.CONNECTED) {
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
-      locallyRelayedByEndpoint.putIfAbsent(id, () => <String>{});
+      locallyRelayedByEndpoint.putIfAbsent(id, () => <String>[]);
       _upsertPeer(id: id, name: name, connected: true);
       _addTrust(name, 'قريب', 92, 'متصل قريبًا', null);
       _flushStoreForward(targetEndpoint: id);
@@ -583,6 +608,7 @@ class _RadarScreenState extends State<RadarScreen>
     try {
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
+      _channel = null;
       final ch = client.channel('elnaseh_radar_v1');
       ch.onBroadcast(
         event: 'radar_packet',
@@ -623,7 +649,10 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   ({String text, Uint8List? voice})? _unpackPayload(String enc) {
-    final plain = CryptoHelper.decrypt(enc, _sharedKey);
+    final plain = CryptoHelper.decrypt(enc, _sharedKey) ??
+        (_sharedKey != _defaultMeshKey
+            ? CryptoHelper.decrypt(enc, _defaultMeshKey)
+            : null);
     if (plain == null) {
       _logDebug('Decrypt failed');
       return null;
@@ -658,10 +687,7 @@ class _RadarScreenState extends State<RadarScreen>
     for (final ep in List.of(linkedEndpoints)) {
       final epStr = ep as String;
       if (epStr != skipEpId) {
-        final sentSet =
-            (locallyRelayedByEndpoint[epStr] as Set?) ?? <String>{};
-        sentSet.add(pkt.messageId);
-        locallyRelayedByEndpoint[epStr] = sentSet;
+        _recordRelayedMessage(epStr, pkt.messageId);
         Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
       }
     }
@@ -1166,6 +1192,7 @@ class _RadarScreenState extends State<RadarScreen>
         ),
       );
     } finally {
+      ctrl.dispose();
       try {
         if (isRecording) await recorder.stop().catchError((_) {});
       } catch (_) {}
@@ -1303,98 +1330,104 @@ class _RadarScreenState extends State<RadarScreen>
     bool online = _onlineEnabled;
     bool saver = _batterySaver;
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: _cardDark,
-          title:
-              const Text('الإعدادات', style: TextStyle(color: Colors.white)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
-                  labelText: 'الاسم الظاهر على الرادار',
-                  labelStyle: TextStyle(color: Colors.cyanAccent),
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) => AlertDialog(
+            backgroundColor: _cardDark,
+            title:
+                const Text('الإعدادات', style: TextStyle(color: Colors.white)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'الاسم الظاهر على الرادار',
+                    labelStyle: TextStyle(color: Colors.cyanAccent),
+                  ),
                 ),
+                const SizedBox(height: 10),
+                DropdownButton<int>(
+                  value: ttl,
+                  isExpanded: true,
+                  dropdownColor: _cardDark,
+                  style: const TextStyle(color: Colors.white),
+                  items: const [
+                    DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
+                    DropdownMenuItem(value: 15, child: Text('نطاق أقصى')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setLocal(() => ttl = v);
+                  },
+                ),
+                SwitchListTile(
+                  value: online,
+                  activeColor: _royalBlue,
+                  title: const Text('الاتصال بالشبكة',
+                      style: TextStyle(color: Colors.white)),
+                  onChanged: (v) => setLocal(() => online = v),
+                ),
+                SwitchListTile(
+                  value: saver,
+                  activeColor: _royalBlue,
+                  title: const Text('توفير البطارية',
+                      style: TextStyle(color: Colors.white)),
+                  onChanged: (v) => setLocal(() => saver = v),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'يعرض الرادار الأجهزة المكتشفة والمتصلة فعليًا عبر الربط القريب والشبكة، ولا يعرض مسافات أو مواقع إلا عند توفر إحداثيات حقيقية.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child:
+                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
               ),
-              const SizedBox(height: 10),
-              DropdownButton<int>(
-                value: ttl,
-                isExpanded: true,
-                dropdownColor: _cardDark,
-                style: const TextStyle(color: Colors.white),
-                items: const [
-                  DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
-                  DropdownMenuItem(value: 15, child: Text('نطاق أقصى')),
-                ],
-                onChanged: (v) {
-                  if (v != null) setLocal(() => ttl = v);
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  final clean = nameCtrl.text.trim().isEmpty
+                      ? 'مستخدم'
+                      : nameCtrl.text.trim();
+                  await prefs.setString('userName', clean);
+                  await prefs.setInt('maxTtl', ttl);
+                  await prefs.setBool('onlineRadarEnabled', online);
+                  await prefs.setBool('batterySaver', saver);
+                  if (!mounted) return;
+                  setState(() {
+                    _userName = clean;
+                    _maxTtl = ttl;
+                    _onlineEnabled = online;
+                    _batterySaver = saver;
+                  });
+                  _startHealthTimer();
+                  unawaited(_restartNearby(force: true));
+                  if (online) {
+                    unawaited(_startOnlineChannel());
+                  } else {
+                    await _channel?.unsubscribe().catchError((_) {});
+                    _channel = null;
+                    _isOnline = false;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
                 },
-              ),
-              SwitchListTile(
-                value: online,
-                activeColor: _royalBlue,
-                title: const Text('الاتصال بالشبكة',
-                    style: TextStyle(color: Colors.white)),
-                onChanged: (v) => setLocal(() => online = v),
-              ),
-              SwitchListTile(
-                value: saver,
-                activeColor: _royalBlue,
-                title: const Text('توفير البطارية',
-                    style: TextStyle(color: Colors.white)),
-                onChanged: (v) => setLocal(() => saver = v),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'يعرض الرادار الأجهزة المكتشفة والمتصلة فعليًا عبر الربط القريب والشبكة، ولا يعرض مسافات أو مواقع إلا عند توفر إحداثيات حقيقية.',
-                style: TextStyle(color: Colors.white54, fontSize: 11),
+                child: const Text('حفظ', style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء', style: TextStyle(color: Colors.white54)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
-              onPressed: () async {
-                final prefs = await SharedPreferences.getInstance();
-                final clean = nameCtrl.text.trim().isEmpty
-                    ? 'مستخدم'
-                    : nameCtrl.text.trim();
-                await prefs.setString('userName', clean);
-                await prefs.setInt('maxTtl', ttl);
-                await prefs.setBool('onlineRadarEnabled', online);
-                await prefs.setBool('batterySaver', saver);
-                if (!mounted) return;
-                setState(() {
-                  _userName = clean;
-                  _maxTtl = ttl;
-                  _onlineEnabled = online;
-                  _batterySaver = saver;
-                });
-                _startHealthTimer();
-                unawaited(_restartNearby(force: true));
-                if (online) {
-                  unawaited(_startOnlineChannel());
-                } else {
-                  await _channel?.unsubscribe().catchError((_) {});
-                  _isOnline = false;
-                }
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('حفظ', style: TextStyle(color: Colors.white)),
-            ),
-          ],
         ),
-      ),
-    );
+      );
+    } finally {
+      nameCtrl.dispose();
+    }
   }
 
   Future<void> _openCurrentLocationMap({
@@ -1497,6 +1530,7 @@ class _RadarScreenState extends State<RadarScreen>
     _sweepController.dispose();
     _pulseController.dispose();
     _channel?.unsubscribe().catchError((_) {});
+    _channel = null;
     Nearby().stopAdvertising().catchError((_) {});
     Nearby().stopDiscovery().catchError((_) {});
     super.dispose();
@@ -1647,6 +1681,51 @@ class _RadarScreenState extends State<RadarScreen>
                 ),
               ),
             ),
+            if (_trackedName != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
+                child: GestureDetector(
+                  onTap: () => unawaited(
+                    _openCurrentLocationMap(
+                      target: _trackedPoint,
+                      label: _trackedName!,
+                    ),
+                  ),
+                  child: Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _royalBlue.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.radar,
+                            color: Colors.cyanAccent, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'تتبع: $_trackedName • $_moveTrend',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const Icon(Icons.chevron_left,
+                            color: Colors.cyanAccent, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: Center(
                 child: SizedBox(
