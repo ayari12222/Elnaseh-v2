@@ -12,6 +12,7 @@ final UserAccount ownerAccount = UserAccount(
   userId: 'NS-OWNER-01',
   displayName: 'أحمد',
   pinHash: 'local-owner-direct',
+  pinSalt: 'local-salt-ahmed',
   deviceLockId: 'local-device-ahmed',
   createdAt: DateTime(2026, 1, 1),
 );
@@ -119,7 +120,8 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
     final payload = isEmergency ? '[SOS] $cleaned' : cleaned;
 
     try {
-      await meshNetwork.broadcast(payload);
+      final dynamic net = meshNetwork;
+      await net.sendMessage(payload);
       if (!mounted) return;
       _messageController.clear();
       setState(() {
