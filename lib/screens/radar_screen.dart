@@ -90,7 +90,7 @@ class _RadarScreenState extends State<RadarScreen>
   LatLng? _trackedPoint;
   String? _trackedName;
   double? _lastDistanceMeters;
-  String _moveTrend = 'بانتظار الحركة';
+  String _moveTrend = 'بانتظار إحداثيات الموقع';
 
   String get _effectiveName =>
       _userName.trim().isEmpty ? 'مستخدم' : _userName.trim();
@@ -172,6 +172,15 @@ class _RadarScreenState extends State<RadarScreen>
     if (_fetchingLoc) return _myPosition;
     _fetchingLoc = true;
     try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return _myPosition;
+
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        return _myPosition;
+      }
+
       final last = await Geolocator.getLastKnownPosition();
       if (last != null && mounted) {
         _updateTrend(last);
@@ -179,7 +188,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 5),
+        timeLimit: const Duration(seconds: 6),
       );
       if (mounted) {
         _updateTrend(pos);
@@ -217,7 +226,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _startTrackingTarget(String name, LatLng pt) async {
     _trackedName = name;
     _trackedPoint = pt;
-    _moveTrend = 'جاري حساب المسافة والاتجاه...';
+    _moveTrend = 'جاري حساب المسافة الحقيقية...';
     await _fetchLocation();
     if (_myPosition != null) {
       _lastDistanceMeters = Geolocator.distanceBetween(
@@ -306,9 +315,9 @@ class _RadarScreenState extends State<RadarScreen>
           final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
-            _addTrust(cleanName, 'قريب', 70, 'تم العثور عليه', null);
+            _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبًا', null);
             HapticFeedback.selectionClick();
-            _showToast('تم العثور على جهاز: $cleanName');
+            _showToast('تم العثور على جهاز قريب: $cleanName');
           }
           _requestLink(id);
         },
@@ -350,7 +359,7 @@ class _RadarScreenState extends State<RadarScreen>
     for (int i = 0; i < targets.length; i++) {
       final t = targets[i] as Map;
       t['angle'] = (i * (2 * pi / n)) - (pi / 2);
-      t['radius'] = 118.0;
+      t['radius'] = 112.0;
     }
   }
 
@@ -368,7 +377,7 @@ class _RadarScreenState extends State<RadarScreen>
         'connected': connected,
         'dist': distMeters,
         'angle': 0.0,
-        'radius': 118.0,
+        'radius': 112.0,
       });
       _recomputeAngles();
     } else {
@@ -407,9 +416,9 @@ class _RadarScreenState extends State<RadarScreen>
     final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
     _upsertPeer(id: id, name: cleanName, connected: false);
     if (!existed) {
-      _addTrust(cleanName, 'قريب', 70, 'تم العثور عليه', null);
+      _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبًا', null);
       HapticFeedback.selectionClick();
-      _showToast('تم العثور على جهاز: $cleanName');
+      _showToast('تم العثور على جهاز قريب: $cleanName');
     }
     try {
       await Nearby().acceptConnection(
@@ -434,7 +443,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (status == Status.CONNECTED) {
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       _upsertPeer(id: id, name: name, connected: true);
-      _addTrust(name, 'قريب', 92, 'متصل الآن', null);
+      _addTrust(name, 'قريب', 92, 'متصل قريبًا', null);
     } else {
       linkedEndpoints.remove(id);
       _upsertPeer(id: id, name: name, connected: false);
@@ -607,7 +616,7 @@ class _RadarScreenState extends State<RadarScreen>
         'seenMs': DateTime.now().millisecondsSinceEpoch,
       };
       HapticFeedback.selectionClick();
-      _showToast('تم العثور على جهاز: ${pkt.senderName}');
+      _showToast('تم العثور على جهاز عبر الشبكة: ${pkt.senderName}');
     }
 
     _addTrust(
@@ -818,6 +827,8 @@ class _RadarScreenState extends State<RadarScreen>
         msg.lng!,
       );
       infoLine += ' • ${_fmtDist(m)} • ${_dirName(deg)}';
+    } else {
+      infoLine += ' • إحداثيات GPS غير متوفرة';
     }
     final hasVoice = voiceCache[msg.id] != null;
 
@@ -1218,7 +1229,7 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               const SizedBox(height: 8),
               const Text(
-                'الرادار يبحث عن أجهزة الناصح القريبة وعبر الإنترنت فقط ولا يلتقط الأجهزة العشوائية.',
+                'الرادار يعتمد على الاتصال القريب بين أجهزة الناصح وقناة الشبكة وإحداثيات GPS الحقيقية دون أي بيانات وهمية.',
                 style: TextStyle(color: Colors.white54, fontSize: 11),
               ),
             ],
@@ -1371,9 +1382,12 @@ class _RadarScreenState extends State<RadarScreen>
 
   @override
   Widget build(BuildContext context) {
-    final foundCount = targets.length + onlinePeers.length;
-    final searchText =
-        foundCount == 0 ? 'جاري المسح...' : 'تم العثور على $foundCount';
+    final nearbyCount = targets.length;
+    final onlineCount = onlinePeers.length;
+    final foundCount = nearbyCount + onlineCount;
+    final searchText = foundCount == 0
+        ? 'جاري المسح عن أجهزة الناصح...'
+        : 'مكتشف: $nearbyCount قريب • $onlineCount شبكة';
     final latestMsg =
         messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
     final media = MediaQuery.of(context);
@@ -1494,7 +1508,7 @@ class _RadarScreenState extends State<RadarScreen>
                           searchText,
                           style: const TextStyle(
                             color: Colors.cyanAccent,
-                            fontSize: 13,
+                            fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -1563,6 +1577,9 @@ class _RadarScreenState extends State<RadarScreen>
                             final dist = t['dist'] as double?;
                             final col =
                                 conn ? Colors.cyanAccent : Colors.amberAccent;
+                            final statusLabel = dist != null
+                                ? _fmtDist(dist)
+                                : (conn ? 'متصل قريبًا' : 'مكتشف قريبًا');
                             return Transform.translate(
                               offset: Offset(cos(ang) * rad, sin(ang) * rad),
                               child: Column(
@@ -1589,9 +1606,7 @@ class _RadarScreenState extends State<RadarScreen>
                                         fontWeight: FontWeight.w600),
                                   ),
                                   Text(
-                                    dist != null
-                                        ? _fmtDist(dist)
-                                        : (conn ? 'متصل' : 'مكتشف'),
+                                    statusLabel,
                                     style:
                                         TextStyle(color: col, fontSize: 10),
                                   ),
@@ -1737,24 +1752,50 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
   final MapController _mapController = MapController();
   Position? _livePos;
   bool _locating = false;
+  String _gpsStatus = 'جاري تحديد موقعك الحقيقي عبر GPS...';
 
   @override
   void initState() {
     super.initState();
     _livePos = widget.initialPos;
+    if (_livePos != null) {
+      _gpsStatus =
+          'موقع حقيقي • دقة ±${_livePos!.accuracy.toStringAsFixed(0)} م';
+    }
     unawaited(_refreshGps());
   }
 
   Future<void> _refreshGps() async {
     if (_locating) return;
-    setState(() => _locating = true);
+    setState(() {
+      _locating = true;
+      _gpsStatus = 'جاري تحديث موقعك الحقيقي عبر GPS...';
+    });
     try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() => _gpsStatus = 'خدمة الموقع (GPS) متوقفة على الهاتف');
+        }
+        return;
+      }
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() => _gpsStatus = 'صلاحية الموقع غير مفعّلة');
+        }
+        return;
+      }
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 6),
+        timeLimit: const Duration(seconds: 8),
       );
       if (!mounted) return;
-      setState(() => _livePos = pos);
+      setState(() {
+        _livePos = pos;
+        _gpsStatus = 'موقع حقيقي • دقة ±${pos.accuracy.toStringAsFixed(0)} م';
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         try {
@@ -1762,6 +1803,9 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
         } catch (_) {}
       });
     } catch (_) {
+      if (mounted) {
+        setState(() => _gpsStatus = 'تعذّر التقاط إشارة GPS حاليًا');
+      }
     } finally {
       if (mounted) setState(() => _locating = false);
     }
@@ -1769,12 +1813,13 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final center = _livePos != null
+    final hasMyPos = _livePos != null;
+    final center = hasMyPos
         ? LatLng(_livePos!.latitude, _livePos!.longitude)
-        : (widget.target ?? const LatLng(35.6781, 10.0963));
+        : widget.target;
 
     final markers = List.empty(growable: true);
-    if (_livePos != null) {
+    if (hasMyPos) {
       markers.add(
         Marker(
           point: LatLng(_livePos!.latitude, _livePos!.longitude),
@@ -1834,17 +1879,18 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
               icon: const Icon(Icons.refresh, color: Colors.cyanAccent),
               onPressed: () => unawaited(_refreshGps()),
             ),
-            IconButton(
-              icon: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
-              onPressed: () async {
-                final uri = Uri.parse(
-                  'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
-                );
-                if (await canLaunchUrl(uri)) {
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
-                }
-              },
-            ),
+            if (center != null)
+              IconButton(
+                icon: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
+                onPressed: () async {
+                  final uri = Uri.parse(
+                    'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
+                  );
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                },
+              ),
           ],
         ),
         body: Column(
@@ -1855,39 +1901,70 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
               color: const Color(0xFF1E1E1E),
               child: Text(
                 widget.target != null
-                    ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText}'
-                    : (_locating
-                        ? 'جاري تحديد موقعك الحالي...'
-                        : widget.trendText),
+                    ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText} • $_gpsStatus'
+                    : _gpsStatus,
                 style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
             ),
             Expanded(
-              child: FlutterMap(
-                mapController: _mapController,
-                options: MapOptions(initialCenter: center, initialZoom: 15),
-                children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.elnaseh.app',
-                  ),
-                  if (_livePos != null && widget.target != null)
-                    PolylineLayer(
-                      polylines: [
-                        Polyline(
-                          points: [
-                            LatLng(_livePos!.latitude, _livePos!.longitude),
-                            widget.target!,
+              child: center == null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.location_searching,
+                                color: Colors.cyanAccent, size: 42),
+                            const SizedBox(height: 10),
+                            Text(
+                              _locating
+                                  ? 'جاري التقاط موقعك الحقيقي...'
+                                  : _gpsStatus,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 13),
+                            ),
+                            const SizedBox(height: 14),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF1E88E5)),
+                              onPressed: () => unawaited(_refreshGps()),
+                              icon: const Icon(Icons.my_location,
+                                  color: Colors.white),
+                              label: const Text('إعادة محاولة تحديد الموقع',
+                                  style: TextStyle(color: Colors.white)),
+                            ),
                           ],
-                          strokeWidth: 3.5,
-                          color: const Color(0xFFD32F2F),
                         ),
+                      ),
+                    )
+                  : FlutterMap(
+                      mapController: _mapController,
+                      options:
+                          MapOptions(initialCenter: center, initialZoom: 15),
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.elnaseh.app',
+                        ),
+                        if (hasMyPos && widget.target != null)
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: [
+                                  LatLng(_livePos!.latitude, _livePos!.longitude),
+                                  widget.target!,
+                                ],
+                                strokeWidth: 3.5,
+                                color: const Color(0xFFD32F2F),
+                              ),
+                            ],
+                          ),
+                        MarkerLayer(markers: List.castFrom(markers)),
                       ],
                     ),
-                  MarkerLayer(markers: List.castFrom(markers)),
-                ],
-              ),
             ),
           ],
         ),
