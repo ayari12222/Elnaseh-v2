@@ -82,10 +82,8 @@ class ElnasehHomeScreen extends StatefulWidget {
 }
 
 class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
-  final TextEditingController _messageController = TextEditingController();
-  final List<String> _activityLogs = [];
+  final List<String> _incomingLogs = [];
   StreamSubscription? _meshSub;
-  bool _isSending = false;
 
   @override
   void initState() {
@@ -93,7 +91,7 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
     _meshSub = meshNetwork.onMessage.listen((msg) {
       if (!mounted) return;
       setState(() {
-        _activityLogs.insert(0, '📩 من ${msg.senderName}: ${msg.payload}');
+        _incomingLogs.insert(0, '📩 من ${msg.senderName}: ${msg.payload}');
       });
     });
   }
@@ -113,38 +111,9 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
     );
   }
 
-  Future<void> _sendMeshPayload(String text, {bool isEmergency = false}) async {
-    final cleaned = text.trim();
-    if (cleaned.isEmpty) return;
-
-    setState(() => _isSending = true);
-    final payload = isEmergency ? '[SOS] $cleaned' : cleaned;
-
-    try {
-      final dynamic net = meshNetwork;
-      await net.sendMessage(payload);
-      if (!mounted) return;
-      _messageController.clear();
-      setState(() {
-        _activityLogs.insert(
-          0,
-          isEmergency ? '🚨 نداء طوارئ: $cleaned' : '📤 أرسلت: $cleaned',
-        );
-        _isSending = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _activityLogs.insert(0, '⚠️ تعذّر الإرسال: $e');
-        _isSending = false;
-      });
-    }
-  }
-
   @override
   void dispose() {
     _meshSub?.cancel();
-    _messageController.dispose();
     super.dispose();
   }
 
@@ -335,97 +304,10 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'بث محلي ونداء الطوارئ',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _messageController,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        hintText: 'اكتب رسالة أو موقعك للأجهزة القريبة...',
-                        hintStyle: const TextStyle(color: Colors.white38),
-                        filled: true,
-                        fillColor: const Color(0xFF121212),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: _isSending
-                                ? null
-                                : () => _sendMeshPayload(_messageController.text),
-                            icon: const Icon(Icons.send_rounded, size: 18),
-                            label: const Text(
-                              'إرسال',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF1E88E5),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: _isSending
-                                ? null
-                                : () => _sendMeshPayload(
-                                      _messageController.text.trim().isEmpty
-                                          ? 'نداء طوارئ عاجل من ${widget.account.displayName}'
-                                          : _messageController.text,
-                                      isEmergency: true,
-                                    ),
-                            icon: const Icon(Icons.sos_rounded, size: 20),
-                            label: const Text(
-                              'طوارئ SOS',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFD32F2F),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E1E),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'سجل الشبكة المباشر',
+                      'الرسائل الواردة عبر الشبكة المحلية',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 15,
@@ -433,13 +315,13 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (_activityLogs.isEmpty)
+                    if (_incomingLogs.isEmpty)
                       const Text(
-                        'لا يوجد نشاط مسجل بعد على الشبكة المحلية.',
+                        'الشبكة تعمل وتستمع لأي رسائل أو نداءات قريبة.',
                         style: TextStyle(color: Colors.white54, fontSize: 13),
                       )
                     else
-                      ..._activityLogs.take(8).map(
+                      ..._incomingLogs.take(8).map(
                             (item) => Padding(
                               padding: const EdgeInsets.symmetric(vertical: 4),
                               child: Text(
