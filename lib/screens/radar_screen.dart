@@ -80,8 +80,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _userName = 'مستخدم';
   String _deviceId = '';
-  late String _sharedKey;
-  bool _hasCustomPairedKey = false;
+  String? _sharedKey;
   int _maxTtl = 10;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -102,30 +101,28 @@ class _RadarScreenState extends State<RadarScreen>
   double? _lastDistanceMeters;
   String _moveTrend = 'بانتظار إحداثيات الموقع';
 
-  String _buildDefaultMeshKey() {
-    final seed = '$serviceId::mesh::channel::v1';
-    return base64Encode(sha256.convert(utf8.encode(seed)).bytes);
-  }
+  bool get _hasActiveKey => _sharedKey != null && _sharedKey!.trim().isNotEmpty;
 
   String _generatePairingKey() {
     final bytes = List<int>.generate(32, (_) => _rng.nextInt(256));
     return base64Encode(bytes);
   }
 
-  String _extractKeyFromInput(String raw) {
+  String _normalizeKey(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
+    String candidate = trimmed;
     final uri = Uri.tryParse(trimmed);
     if (uri != null && uri.queryParameters['key'] != null) {
-      return uri.queryParameters['key']!.trim();
-    }
-    if (trimmed.contains('key=')) {
+      candidate = uri.queryParameters['key']!.trim();
+    } else if (trimmed.contains('key=')) {
       final idx = trimmed.indexOf('key=') + 4;
       final rest = trimmed.substring(idx);
       final amp = rest.indexOf('&');
-      return (amp == -1 ? rest : rest.substring(0, amp)).trim();
+      candidate = (amp == -1 ? rest : rest.substring(0, amp)).trim();
     }
-    return trimmed;
+    if (candidate.length < 16) return '';
+    return base64Encode(sha256.convert(utf8.encode(candidate)).bytes);
   }
 
   void _logDebug(String msg) {
@@ -149,7 +146,6 @@ class _RadarScreenState extends State<RadarScreen>
   @override
   void initState() {
     super.initState();
-    _sharedKey = _buildDefaultMeshKey();
     _sweepController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 4),
@@ -173,14 +169,7 @@ class _RadarScreenState extends State<RadarScreen>
     await prefs.setString('deviceId', _deviceId);
 
     final pairedKey = (prefs.getString('pairedMeshKey') ?? '').trim();
-    if (pairedKey.isNotEmpty) {
-      _sharedKey = pairedKey;
-      _hasCustomPairedKey = true;
-    } else {
-      _sharedKey = _buildDefaultMeshKey();
-      _hasCustomPairedKey = false;
-    }
-    await prefs.setString('activeMeshKey', _sharedKey);
+    _sharedKey = pairedKey.isNotEmpty ? pairedKey : null;
 
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 10);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
@@ -202,31 +191,39 @@ class _RadarScreenState extends State<RadarScreen>
 
     unawaited(_fetchLocation());
     await _restartNearby(force: true);
-    if (_onlineEnabled) unawaited(_startOnlineChannel());
+    if (_onlineEnabled && _hasActiveKey) unawaited(_startOnlineChannel());
     _startHealthTimer();
     if (mounted) setState(() {});
   }
 
-  Future<void> _applyMeshKey(String? customKey) async {
+  Future<void> _applyMeshKey(String? rawKey) async {
     final prefs = await SharedPreferences.getInstance();
-    final clean = (customKey ?? '').trim();
-    if (clean.isNotEmpty) {
-      _sharedKey = clean;
-      _hasCustomPairedKey = true;
-      await prefs.setString('pairedMeshKey', clean);
+    if (rawKey != null && rawKey.trim().isNotEmpty) {
+      final normalized = _normalizeKey(rawKey);
+      if (normalized.isEmpty) {
+        _showToast('المفتاح قصير أو غير صالح (يجب أن يكون 16 حرفًا على الأقل)');
+        return;
+      }
+      _sharedKey = normalized;
+      await prefs.setString('pairedMeshKey', normalized);
+      _showToast('تم تفعيل مفتاح التشفير الخاص بنجاح');
     } else {
-      _sharedKey = _buildDefaultMeshKey();
-      _hasCustomPairedKey = false;
+      _sharedKey = null;
       await prefs.remove('pairedMeshKey');
+      await _channel?.unsubscribe().catchError((_) {});
+      _channel = null;
+      _isOnline = false;
+      _showToast('تم إزالة مفتاح التشفير الخاص');
     }
-    await prefs.setString('activeMeshKey', _sharedKey);
     if (mounted) setState(() {});
     await _restartNearby(force: true);
+    if (_onlineEnabled && _hasActiveKey) {
+      unawaited(_startOnlineChannel());
+    }
   }
 
   Future<void> _openPairingDialog() async {
-    final tempKey = _generatePairingKey();
-    final pairPayload = 'elnaseh://pair?key=$tempKey';
+    String generatedKey = _generatePairingKey();
     final pasteCtrl = TextEditingController();
 
     try {
@@ -234,82 +231,86 @@ class _RadarScreenState extends State<RadarScreen>
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
-            String activeQrData = pairPayload;
-            String activeKeyPreview = tempKey;
-
             return AlertDialog(
               backgroundColor: _cardDark,
-              title: const Text('اقتران جهاز جديد (QR)',
+              title: const Text('إدارة مفتاح التشفير المشترك',
                   style: TextStyle(color: Colors.white, fontSize: 16)),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      _hasCustomPairedKey
-                          ? 'الوضع الحالي: متصل بمفتاح اقتران مشترك'
-                          : 'الوضع الحالي: الوضع الافتراضي المفتوح للفريق',
+                      _hasActiveKey
+                          ? 'الحالة: مفتاح تشفير خاص مفعّل'
+                          : 'الحالة: لا يوجد مفتاح مفعّل (التشفير غير مهيأ بعد)',
                       style: TextStyle(
-                        color: _hasCustomPairedKey
+                        color: _hasActiveKey
                             ? Colors.lightGreenAccent
-                            : Colors.cyanAccent,
+                            : Colors.redAccent,
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
                     const Text(
-                      'اعرض هذا الرمز ليقرأه الجهاز الآخر، أو الصق رمز الاقتران القادم من جهاز آخر:',
+                      'ولّد مفتاحاً عشوائياً جديداً لمشاركته بأمان مع أجهزتك، أو الصق مفتاحاً مشتركاً من جهاز آخر:',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(14),
+                        color: _bgDark,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white12),
                       ),
-                      child: SizedBox(
-                        width: 190,
-                        height: 190,
-                        child: CustomPaint(
-                          painter: _QrMatrixPainter(activeQrData),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            activeKeyPreview,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white54, fontSize: 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              generatedKey,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.cyanAccent,
+                                fontSize: 11,
+                              ),
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: 'نسخ مفتاح الاقتران',
-                          icon: const Icon(Icons.copy,
-                              color: Colors.cyanAccent, size: 18),
-                          onPressed: () {
-                            Clipboard.setData(
-                                ClipboardData(text: activeKeyPreview));
-                            _showToast('تم نسخ مفتاح الاقتران');
-                          },
-                        ),
-                      ],
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'توليد مفتاح جديد',
+                            icon: const Icon(Icons.autorenew,
+                                color: Colors.amberAccent, size: 18),
+                            onPressed: () {
+                              setLocal(() {
+                                generatedKey = _generatePairingKey();
+                              });
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'نسخ المفتاح',
+                            icon: const Icon(Icons.copy,
+                                color: Colors.lightGreenAccent, size: 18),
+                            onPressed: () {
+                              Clipboard.setData(
+                                  ClipboardData(text: generatedKey));
+                              _showToast('تم نسخ المفتاح العشوائي');
+                            },
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 12),
                     TextField(
                       controller: pasteCtrl,
+                      obscureText: true,
                       style:
                           const TextStyle(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
-                        hintText: 'الصق مفتاح أو رابط الاقتران هنا...',
+                        hintText: 'الصق مفتاح التشفير هنا...',
                         hintStyle: const TextStyle(color: Colors.white38),
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.paste,
@@ -319,12 +320,7 @@ class _RadarScreenState extends State<RadarScreen>
                             if (data?.text != null &&
                                 data!.text!.trim().isNotEmpty) {
                               pasteCtrl.text = data.text!.trim();
-                              setLocal(() {
-                                activeKeyPreview =
-                                    _extractKeyFromInput(pasteCtrl.text);
-                                activeQrData =
-                                    'elnaseh://pair?key=$activeKeyPreview';
-                              });
+                              setLocal(() {});
                             }
                           },
                         ),
@@ -334,15 +330,14 @@ class _RadarScreenState extends State<RadarScreen>
                 ),
               ),
               actions: [
-                if (_hasCustomPairedKey)
+                if (_hasActiveKey)
                   TextButton(
                     onPressed: () async {
                       Navigator.pop(ctx);
                       await _applyMeshKey(null);
-                      _showToast('تمت العودة للوضع الافتراضي');
                     },
-                    child: const Text('إعادة للافتراضي',
-                        style: TextStyle(color: Colors.amberAccent)),
+                    child: const Text('إزالة المفتاح',
+                        style: TextStyle(color: Colors.redAccent)),
                   ),
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
@@ -352,13 +347,13 @@ class _RadarScreenState extends State<RadarScreen>
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
                   onPressed: () async {
-                    final pasted = _extractKeyFromInput(pasteCtrl.text);
-                    final chosenKey = pasted.isNotEmpty ? pasted : tempKey;
+                    final input = pasteCtrl.text.trim().isNotEmpty
+                        ? pasteCtrl.text.trim()
+                        : generatedKey;
                     Navigator.pop(ctx);
-                    await _applyMeshKey(chosenKey);
-                    _showToast('تم تفعيل مفتاح الاقتران بنجاح');
+                    await _applyMeshKey(input);
                   },
-                  child: const Text('تفعيل المفتاح',
+                  child: const Text('حفظ وتفعيل',
                       style: TextStyle(color: Colors.white)),
                 ),
               ],
@@ -447,7 +442,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _flushStoreForward({String? targetEndpoint}) {
     _pruneStoreForward();
-    if (storeForwardQueue.isEmpty) return;
+    if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
     for (final rawPkt in storeForwardQueue.values.toList()) {
       final pkt = rawPkt as MeshPacket;
       if (ackedMessageIds.contains(pkt.messageId)) {
@@ -471,6 +466,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendToSpecificEndpoint(String endpointId, MeshPacket pkt) {
+    if (!_hasActiveKey) return;
     if (_hasRelayedMessage(endpointId, pkt.messageId)) return;
     _recordRelayedMessage(endpointId, pkt.messageId);
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
@@ -803,7 +799,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _startOnlineChannel() async {
-    if (!_onlineEnabled) return;
+    if (!_onlineEnabled || !_hasActiveKey) return;
     try {
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
@@ -833,24 +829,29 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _onBytes(String fromId, Uint8List bytes, {required bool isLocal}) {
+    if (!_hasActiveKey) return;
     try {
       final pkt = MeshPacket.tryDecodePacket(utf8.decode(bytes));
       if (pkt != null) _handlePacket(pkt, fromEpId: isLocal ? fromId : null);
     } catch (_) {}
   }
 
-  String _packPayload(String text, {Uint8List? voice}) {
+  String? _packPayload(String text, {Uint8List? voice}) {
+    final key = _sharedKey;
+    if (key == null || key.isEmpty) return null;
     final map = {
       'text': text,
       if (voice != null) 'voice': base64Encode(voice),
     };
-    return CryptoHelper.encrypt(jsonEncode(map), _sharedKey);
+    return CryptoHelper.encrypt(jsonEncode(map), key);
   }
 
   ({String text, Uint8List? voice})? _unpackPayload(String enc) {
-    final plain = CryptoHelper.decrypt(enc, _sharedKey);
+    final key = _sharedKey;
+    if (key == null || key.isEmpty) return null;
+    final plain = CryptoHelper.decrypt(enc, key);
     if (plain == null) {
-      _logDebug('Decrypt failed');
+      _logDebug('Decrypt failed with active key');
       return null;
     }
     try {
@@ -889,6 +890,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
+    if (!_hasActiveKey) return;
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
     for (final ep in List.of(linkedEndpoints)) {
       final epStr = ep as String;
@@ -900,7 +902,9 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendToOnlineOnce(MeshPacket pkt) {
-    if (!_onlineEnabled || _channel == null || !_isOnline) return;
+    if (!_hasActiveKey || !_onlineEnabled || _channel == null || !_isOnline) {
+      return;
+    }
     if (uploadedOnlineIds.contains(pkt.messageId)) return;
     _markUploadedOnline(pkt.messageId);
     _channel!
@@ -912,6 +916,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _sendAckToSender(MeshPacket ack) {
+    if (!_hasActiveKey) return;
     final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
     for (final ep in List.of(linkedEndpoints)) {
       Nearby().sendBytesPayload(ep as String, raw).catchError((_) {});
@@ -927,9 +932,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
+    if (!_hasActiveKey) return;
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
 
     if (pkt.type == 'ACK') {
+      final ackPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
+      if (ackPlain != 'ACK') return;
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
       if (pkt.targetId == _deviceId) {
         ackedMessageIds.add(pkt.messageId);
@@ -949,6 +957,9 @@ class _RadarScreenState extends State<RadarScreen>
       }
       return;
     }
+
+    final unpacked = _unpackPayload(pkt.encryptedPayload);
+    if (unpacked == null) return;
 
     if (processedIds.contains(pkt.messageId)) return;
     _markProcessed(pkt.messageId);
@@ -990,7 +1001,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (!existedOnline) {
         HapticFeedback.selectionClick();
-        _showToast('تم العثور على جهاز عبر الشبكة: ${pkt.senderName}');
+        _showToast('تم العثور على جهاز مقترن: ${pkt.senderName}');
       }
     }
 
@@ -1002,8 +1013,6 @@ class _RadarScreenState extends State<RadarScreen>
       pt,
     );
 
-    final unpacked = _unpackPayload(pkt.encryptedPayload);
-    if (unpacked == null) return;
     if (unpacked.voice != null) _cacheVoice(pkt.messageId, unpacked.voice!);
 
     final body = unpacked.text.isNotEmpty
@@ -1045,7 +1054,7 @@ class _RadarScreenState extends State<RadarScreen>
       ttl: 1,
       type: 'ACK',
       timestampMs: DateTime.now().millisecondsSinceEpoch,
-      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey),
+      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
       lat: _myPosition?.latitude,
       lng: _myPosition?.longitude,
     );
@@ -1273,6 +1282,12 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _sendSos() async {
     if (_isSending) return;
+    if (!_hasActiveKey) {
+      _showToast('يرجى ضبط مفتاح التشفير المشترك أولاً قبل إرسال الاستغاثة');
+      await _openPairingDialog();
+      return;
+    }
+
     final ctrl = TextEditingController();
     final recorder = AudioRecorder();
     Uint8List? voiceBytes;
@@ -1319,7 +1334,7 @@ class _RadarScreenState extends State<RadarScreen>
 
             return AlertDialog(
               backgroundColor: _cardDark,
-              title: const Text('إرسال استغاثة SOS',
+              title: const Text('إرسال استغاثة SOS مشفّرة',
                   style: TextStyle(color: Colors.white)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1429,6 +1444,12 @@ class _RadarScreenState extends State<RadarScreen>
     if (result == null) return;
     if (result.text.isEmpty && result.voice == null) return;
 
+    final packed = _packPayload(result.text, voice: result.voice);
+    if (packed == null) {
+      _showToast('تعذّر تشفير الرسالة: لا يوجد مفتاح مفعّل');
+      return;
+    }
+
     setState(() => _isSending = true);
     unawaited(_playSendAlert());
     await _fetchLocation();
@@ -1449,7 +1470,7 @@ class _RadarScreenState extends State<RadarScreen>
       ttl: _maxTtl,
       type: 'SOS',
       timestampMs: now,
-      encryptedPayload: _packPayload(result.text, voice: result.voice),
+      encryptedPayload: packed,
       lat: _myPosition?.latitude,
       lng: _myPosition?.longitude,
     );
@@ -1473,7 +1494,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) setState(() => _isSending = false);
-    _showToast('تم إرسال الاستغاثة');
+    _showToast('تم إرسال الاستغاثة المشفّرة');
   }
 
   Future<void> _openArchive() async {
@@ -1580,16 +1601,24 @@ class _RadarScreenState extends State<RadarScreen>
                   const SizedBox(height: 10),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.qr_code_2,
-                        color: Colors.cyanAccent),
-                    title: const Text('اقتران جهاز عبر QR',
+                    leading: Icon(
+                      Icons.lock_outline,
+                      color: _hasActiveKey
+                          ? Colors.lightGreenAccent
+                          : Colors.redAccent,
+                    ),
+                    title: const Text('مفتاح التشفير المشترك',
                         style: TextStyle(color: Colors.white, fontSize: 13)),
                     subtitle: Text(
-                      _hasCustomPairedKey
-                          ? 'مفتاح اقتران مخصص مفعّل'
-                          : 'الوضع الافتراضي المفتوح',
-                      style: const TextStyle(
-                          color: Colors.lightGreenAccent, fontSize: 11),
+                      _hasActiveKey
+                          ? 'مفتاح خاص مفعّل'
+                          : 'غير مفعّل — مطلوب قبل الإرسال أو الفك',
+                      style: TextStyle(
+                        color: _hasActiveKey
+                            ? Colors.lightGreenAccent
+                            : Colors.redAccent,
+                        fontSize: 11,
+                      ),
                     ),
                     trailing: const Icon(Icons.chevron_left,
                         color: Colors.cyanAccent),
@@ -1632,7 +1661,7 @@ class _RadarScreenState extends State<RadarScreen>
                     child: const Padding(
                       padding: EdgeInsets.all(10),
                       child: Text(
-                        'ملاحظة: استخدم اقتران QR لمفتاح مشترك بين مجموعتك؛ وفي الوضع الافتراضي يشترك الجميع في قناة واحدة لتسهيل الطوارئ.',
+                        'ملاحظة أمنية: لا يتم استخدام مفتاح افتراضي عام؛ يجب أن تشترك الأجهزة في مفتاح عشوائي حقيقي لتشفير وفك رسائل الطوارئ والمواقع.',
                         style: TextStyle(color: Colors.amberAccent, fontSize: 11),
                       ),
                     ),
@@ -1666,7 +1695,7 @@ class _RadarScreenState extends State<RadarScreen>
                   });
                   _startHealthTimer();
                   unawaited(_restartNearby(force: true));
-                  if (online) {
+                  if (online && _hasActiveKey) {
                     unawaited(_startOnlineChannel());
                   } else {
                     await _channel?.unsubscribe().catchError((_) {});
@@ -1862,11 +1891,10 @@ class _RadarScreenState extends State<RadarScreen>
           ),
           actions: [
             _topAction(
-              icon: Icons.qr_code_2,
-              color: _hasCustomPairedKey
-                  ? Colors.lightGreenAccent
-                  : Colors.cyanAccent,
-              tooltip: 'اقتران QR',
+              icon: _hasActiveKey ? Icons.lock_outline : Icons.lock_open,
+              color:
+                  _hasActiveKey ? Colors.lightGreenAccent : Colors.redAccent,
+              tooltip: 'مفتاح التشفير',
               onTap: () => unawaited(_openPairingDialog()),
             ),
             _topAction(
@@ -1900,7 +1928,11 @@ class _RadarScreenState extends State<RadarScreen>
                 decoration: BoxDecoration(
                   color: _cardDark,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white10),
+                  border: Border.all(
+                    color: _hasActiveKey
+                        ? Colors.white10
+                        : Colors.redAccent.withValues(alpha: 0.5),
+                  ),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1912,16 +1944,22 @@ class _RadarScreenState extends State<RadarScreen>
                           height: 9,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: foundCount > 0
-                                ? Colors.lightGreenAccent
-                                : Colors.cyanAccent,
+                            color: !_hasActiveKey
+                                ? Colors.redAccent
+                                : (foundCount > 0
+                                    ? Colors.lightGreenAccent
+                                    : Colors.cyanAccent),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          searchText,
-                          style: const TextStyle(
-                            color: Colors.cyanAccent,
+                          _hasActiveKey
+                              ? searchText
+                              : 'اضبط مفتاح التشفير أولاً',
+                          style: TextStyle(
+                            color: _hasActiveKey
+                                ? Colors.cyanAccent
+                                : Colors.redAccent,
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
@@ -1929,7 +1967,7 @@ class _RadarScreenState extends State<RadarScreen>
                       ],
                     ),
                     Text(
-                      '${_hasCustomPairedKey ? 'مقترن' : 'عام'} • ${_isOnline ? 'شبكة' : 'قريب'}',
+                      '${_hasActiveKey ? 'مشفّر' : 'بلا مفتاح'} • ${_isOnline ? 'شبكة' : 'قريب'}',
                       style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 12,
@@ -2189,51 +2227,6 @@ class _RadarScreenState extends State<RadarScreen>
       ),
     );
   }
-}
-
-class _QrMatrixPainter extends CustomPainter {
-  final String data;
-  const _QrMatrixPainter(this.data);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const grid = 25;
-    final cell = size.width / grid;
-    final darkPaint = Paint()..color = const Color(0xFF121212);
-    final digest = sha256.convert(utf8.encode(data)).bytes;
-
-    bool isFinder(int r, int c) {
-      final topLeft = r < 7 && c < 7;
-      final topRight = r < 7 && c >= grid - 7;
-      final bottomLeft = r >= grid - 7 && c < 7;
-      if (!topLeft && !topRight && !bottomLeft) return false;
-      final lr = topLeft ? r : (topRight ? r : r - (grid - 7));
-      final lc = topLeft ? c : (topRight ? c - (grid - 7) : c);
-      if (lr == 0 || lr == 6 || lc == 0 || lc == 6) return true;
-      if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
-      return false;
-    }
-
-    for (int r = 0; r < grid; r++) {
-      for (int c = 0; c < grid; c++) {
-        bool fill = isFinder(r, c);
-        if (!fill) {
-          final idx = (r * grid + c) % digest.length;
-          final bit = (digest[idx] >> ((r + c) % 8)) & 1;
-          fill = bit == 1;
-        }
-        if (fill) {
-          canvas.drawRect(
-            Rect.fromLTWH(c * cell, r * cell, cell + 0.3, cell + 0.3),
-            darkPaint,
-          );
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _QrMatrixPainter old) => old.data != data;
 }
 
 class _CurrentLocationMapScreen extends StatefulWidget {
