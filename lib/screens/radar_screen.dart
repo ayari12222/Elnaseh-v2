@@ -325,6 +325,7 @@ class _RadarScreenState extends State<RadarScreen>
           if (id != null) {
             targets.removeWhere((rawT) => (rawT as Map)['id'] == id);
             linkedEndpoints.remove(id);
+            connectingEndpoints.remove(id);
             _recomputeAngles();
             if (mounted) setState(() {});
           }
@@ -359,7 +360,7 @@ class _RadarScreenState extends State<RadarScreen>
     for (int i = 0; i < targets.length; i++) {
       final t = targets[i] as Map;
       t['angle'] = (i * (2 * pi / n)) - (pi / 2);
-      t['radius'] = 112.0;
+      t['radius'] = 114.0;
     }
   }
 
@@ -377,7 +378,7 @@ class _RadarScreenState extends State<RadarScreen>
         'connected': connected,
         'dist': distMeters,
         'angle': 0.0,
-        'radius': 112.0,
+        'radius': 114.0,
       });
       _recomputeAngles();
     } else {
@@ -1229,7 +1230,7 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               const SizedBox(height: 8),
               const Text(
-                'الرادار يعتمد على الاتصال القريب بين أجهزة الناصح وقناة الشبكة وإحداثيات GPS الحقيقية دون أي بيانات وهمية.',
+                'يعرض الرادار الأجهزة المكتشفة والمتصلة فعليًا عبر الربط القريب والشبكة، ولا يعرض مسافات أو مواقع إلا عند توفر إحداثيات حقيقية.',
                 style: TextStyle(color: Colors.white54, fontSize: 11),
               ),
             ],
@@ -1386,8 +1387,8 @@ class _RadarScreenState extends State<RadarScreen>
     final onlineCount = onlinePeers.length;
     final foundCount = nearbyCount + onlineCount;
     final searchText = foundCount == 0
-        ? 'جاري المسح عن أجهزة الناصح...'
-        : 'مكتشف: $nearbyCount قريب • $onlineCount شبكة';
+        ? 'جاري المسح...'
+        : 'قريب: $nearbyCount • شبكة: $onlineCount';
     final latestMsg =
         messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
     final media = MediaQuery.of(context);
@@ -1579,7 +1580,7 @@ class _RadarScreenState extends State<RadarScreen>
                                 conn ? Colors.cyanAccent : Colors.amberAccent;
                             final statusLabel = dist != null
                                 ? _fmtDist(dist)
-                                : (conn ? 'متصل قريبًا' : 'مكتشف قريبًا');
+                                : (conn ? 'متصل • بلا موقع' : 'مكتشف • بلا موقع');
                             return Transform.translate(
                               offset: Offset(cos(ang) * rad, sin(ang) * rad),
                               child: Column(
