@@ -51,9 +51,11 @@ class _RadarScreenState extends State<RadarScreen>
   static const Color _sosRed = Color(0xFFD32F2F);
   static const int _retentionMs = 24 * 60 * 60 * 1000;
   static const int _restartCooldownMs = 12000;
-  static const int _storeForwardMaxAgeMs = 12 * 60 * 60 * 1000;
-  static const int _maxVoiceCacheEntries = 24;
+  static const int _storeForwardMaxAgeMs = 72 * 60 * 60 * 1000;
+  static const int _ackSendCooldownMs = 4000;
+  static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
+  static const int _maxStoreForwardEntries = 180;
 
   final targets = List.empty(growable: true);
   final linkedEndpoints = List.empty(growable: true);
@@ -62,6 +64,7 @@ class _RadarScreenState extends State<RadarScreen>
   final processedAckKeys = LinkedHashSet();
   final uploadedOnlineIds = LinkedHashSet();
   final ackedMessageIds = LinkedHashSet();
+  final lastAckSentMsByMsg = {};
   final locallyRelayedByEndpoint = {};
   final storeForwardQueue = {};
   final onlinePeers = {};
@@ -81,9 +84,10 @@ class _RadarScreenState extends State<RadarScreen>
   String _userName = 'مستخدم';
   String _deviceId = '';
   String? _sharedKey;
-  int _maxTtl = 10;
+  int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
+  int _healthTickCount = 0;
   bool _isScanning = false;
   bool _isAdvertising = false;
   bool _isOnline = false;
@@ -171,7 +175,7 @@ class _RadarScreenState extends State<RadarScreen>
     final pairedKey = (prefs.getString('pairedMeshKey') ?? '').trim();
     _sharedKey = pairedKey.isNotEmpty ? pairedKey : null;
 
-    _maxTtl = max(10, prefs.getInt('maxTtl') ?? 10);
+    _maxTtl = max(10, prefs.getInt('maxTtl') ?? 12);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
     _batterySaver = prefs.getBool('batterySaver') ?? false;
 
@@ -201,12 +205,12 @@ class _RadarScreenState extends State<RadarScreen>
     if (rawKey != null && rawKey.trim().isNotEmpty) {
       final normalized = _normalizeKey(rawKey);
       if (normalized.isEmpty) {
-        _showToast('المفتاح قصير أو غير صالح (يجب أن يكون 16 حرفًا على الأقل)');
+        _showToast('المفتاح قصير أو غير صالح (16 حرفًا على الأقل)');
         return;
       }
       _sharedKey = normalized;
       await prefs.setString('pairedMeshKey', normalized);
-      _showToast('تم تفعيل مفتاح التشفير الخاص بنجاح');
+      _showToast('تم تفعيل مفتاح التشفير للمدى العالمي');
     } else {
       _sharedKey = null;
       await prefs.remove('pairedMeshKey');
@@ -231,9 +235,13 @@ class _RadarScreenState extends State<RadarScreen>
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
+            final currentInput = pasteCtrl.text.trim();
+            final isShortInput =
+                currentInput.isNotEmpty && currentInput.length < 24;
+
             return AlertDialog(
               backgroundColor: _cardDark,
-              title: const Text('إدارة مفتاح التشفير المشترك',
+              title: const Text('مفتاح التشفير والمدى العالمي',
                   style: TextStyle(color: Colors.white, fontSize: 16)),
               content: SingleChildScrollView(
                 child: Column(
@@ -242,7 +250,7 @@ class _RadarScreenState extends State<RadarScreen>
                   children: [
                     Text(
                       _hasActiveKey
-                          ? 'الحالة: مفتاح تشفير خاص مفعّل'
+                          ? 'الحالة: مفتاح تشفير خاص مفعّل (قريب + بوابة عالمية)'
                           : 'الحالة: لا يوجد مفتاح مفعّل (التشفير غير مهيأ بعد)',
                       style: TextStyle(
                         color: _hasActiveKey
@@ -254,7 +262,7 @@ class _RadarScreenState extends State<RadarScreen>
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'ولّد مفتاحاً عشوائياً جديداً لمشاركته بأمان مع أجهزتك، أو الصق مفتاحاً مشتركاً من جهاز آخر:',
+                      'ولّد مفتاحاً عشوائياً جديداً لمشاركته بأمان مع أجهزتك، أو الصق مفتاحاً مشتركاً لربط الأجهزة محلياً وعالمياً:',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
@@ -307,6 +315,7 @@ class _RadarScreenState extends State<RadarScreen>
                     TextField(
                       controller: pasteCtrl,
                       obscureText: true,
+                      onChanged: (_) => setLocal(() {}),
                       style:
                           const TextStyle(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
@@ -326,6 +335,15 @@ class _RadarScreenState extends State<RadarScreen>
                         ),
                       ),
                     ),
+                    if (isShortInput)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Text(
+                          'تحذير: المفتاح المدخل قصير نسبيًا؛ يُفضّل مفتاح عشوائي أطول (24 حرفًا أو أكثر) لأمان أقوى.',
+                          style: TextStyle(
+                              color: Colors.amberAccent, fontSize: 11),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -434,7 +452,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _enqueueStoreForward(MeshPacket pkt) {
     _pruneStoreForward();
     if (ackedMessageIds.contains(pkt.messageId)) return;
-    if (storeForwardQueue.length >= 60) {
+    while (storeForwardQueue.length >= _maxStoreForwardEntries) {
       storeForwardQueue.remove(storeForwardQueue.keys.first);
     }
     storeForwardQueue[pkt.messageId] = pkt;
@@ -651,13 +669,22 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _startHealthTimer() {
     _healthTimer?.cancel();
+    _healthTickCount = 0;
     final sec = _batterySaver ? 9 : 6;
     _healthTimer = Timer.periodic(Duration(seconds: sec), (_) async {
+      _healthTickCount++;
       await _refreshBattery();
       _pruneOldMessages();
       _flushStoreForward();
-      if (!_isAdvertising || !_isScanning) {
-        await _restartNearby(force: false);
+
+      if (_onlineEnabled && _hasActiveKey && !_isOnline) {
+        unawaited(_startOnlineChannel());
+      }
+
+      final shouldCycleMesh =
+          !_batterySaver && targets.length >= 6 && (_healthTickCount % 12 == 0);
+      if (!_isAdvertising || !_isScanning || shouldCycleMesh) {
+        await _restartNearby(force: shouldCycleMesh);
       }
       for (final rawT in List.of(targets)) {
         final id = (rawT as Map)['id'] as String;
@@ -804,7 +831,7 @@ class _RadarScreenState extends State<RadarScreen>
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
       _channel = null;
-      final ch = client.channel('elnaseh_radar_v1');
+      final ch = client.channel('elnaseh_radar_global_v1');
       ch.onBroadcast(
         event: 'radar_packet',
         callback: (payload) {
@@ -868,14 +895,14 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _markProcessed(String id) {
-    if (processedIds.length >= 1200) processedIds.remove(processedIds.first);
+    if (processedIds.length >= 2400) processedIds.remove(processedIds.first);
     processedIds.add(id);
   }
 
   bool _markAckProcessed(String messageId, String ackSenderId) {
     final key = '${messageId}_$ackSenderId';
     if (processedAckKeys.contains(key)) return false;
-    if (processedAckKeys.length >= 1200) {
+    if (processedAckKeys.length >= 2400) {
       processedAckKeys.remove(processedAckKeys.first);
     }
     processedAckKeys.add(key);
@@ -883,7 +910,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _markUploadedOnline(String id) {
-    if (uploadedOnlineIds.length >= 1200) {
+    if (uploadedOnlineIds.length >= 2400) {
       uploadedOnlineIds.remove(uploadedOnlineIds.first);
     }
     uploadedOnlineIds.add(id);
@@ -915,8 +942,18 @@ class _RadarScreenState extends State<RadarScreen>
         .catchError((_) {});
   }
 
-  void _sendAckToSender(MeshPacket ack) {
+  void _sendAckToSender(MeshPacket ack, {required String originalMessageId}) {
     if (!_hasActiveKey) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prevMs = lastAckSentMsByMsg[originalMessageId] as int?;
+    if (prevMs != null && (now - prevMs) < _ackSendCooldownMs) {
+      return;
+    }
+    lastAckSentMsByMsg[originalMessageId] = now;
+    if (lastAckSentMsByMsg.length > 2400) {
+      lastAckSentMsByMsg.remove(lastAckSentMsByMsg.keys.first);
+    }
+
     final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
     for (final ep in List.of(linkedEndpoints)) {
       Nearby().sendBytesPayload(ep as String, raw).catchError((_) {});
@@ -944,7 +981,7 @@ class _RadarScreenState extends State<RadarScreen>
         storeForwardQueue.remove(pkt.messageId);
         _addTrust(
           pkt.senderName,
-          fromEpId != null ? 'قريب' : 'شبكة',
+          fromEpId != null ? 'قريب' : 'عالمي',
           98,
           'أكد الاستلام',
           (pkt.lat != null && pkt.lng != null)
@@ -961,8 +998,46 @@ class _RadarScreenState extends State<RadarScreen>
     final unpacked = _unpackPayload(pkt.encryptedPayload);
     if (unpacked == null) return;
 
-    if (processedIds.contains(pkt.messageId)) return;
-    _markProcessed(pkt.messageId);
+    final isFirstTime = !processedIds.contains(pkt.messageId);
+    if (isFirstTime) {
+      _markProcessed(pkt.messageId);
+    }
+
+    if (pkt.ttl > 1) {
+      final relay = MeshPacket(
+        messageId: pkt.messageId,
+        senderId: pkt.senderId,
+        senderName: pkt.senderName,
+        targetId: pkt.targetId,
+        ttl: pkt.ttl - 1,
+        type: pkt.type,
+        timestampMs: pkt.timestampMs,
+        encryptedPayload: pkt.encryptedPayload,
+        lat: pkt.lat,
+        lng: pkt.lng,
+      );
+      _enqueueStoreForward(relay);
+      _sendToLocalPeers(relay, skipEpId: fromEpId);
+      if (fromEpId != null) {
+        _sendToOnlineOnce(relay);
+      }
+    }
+
+    final ack = MeshPacket(
+      messageId: pkt.messageId,
+      senderId: _deviceId,
+      senderName: _effectiveName,
+      targetId: pkt.senderId,
+      ttl: 1,
+      type: 'ACK',
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
+      lat: _myPosition?.latitude,
+      lng: _myPosition?.longitude,
+    );
+    _sendAckToSender(ack, originalMessageId: pkt.messageId);
+
+    if (!isFirstTime) return;
 
     final pt =
         (pkt.lat != null && pkt.lng != null) ? LatLng(pkt.lat!, pkt.lng!) : null;
@@ -1001,13 +1076,13 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (!existedOnline) {
         HapticFeedback.selectionClick();
-        _showToast('تم العثور على جهاز مقترن: ${pkt.senderName}');
+        _showToast('تم العثور على جهاز مقترن عن بُعد: ${pkt.senderName}');
       }
     }
 
     _addTrust(
       pkt.senderName,
-      fromEpId != null ? 'قريب' : 'شبكة',
+      fromEpId != null ? 'قريب' : 'عالمي',
       84,
       'نشط',
       pt,
@@ -1045,39 +1120,6 @@ class _RadarScreenState extends State<RadarScreen>
     );
 
     if (pt != null) _startTrackingTarget(pkt.senderName, pt);
-
-    final ack = MeshPacket(
-      messageId: pkt.messageId,
-      senderId: _deviceId,
-      senderName: _effectiveName,
-      targetId: pkt.senderId,
-      ttl: 1,
-      type: 'ACK',
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
-      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
-      lat: _myPosition?.latitude,
-      lng: _myPosition?.longitude,
-    );
-    _sendAckToSender(ack);
-
-    if (pkt.ttl > 1) {
-      final relay = MeshPacket(
-        messageId: pkt.messageId,
-        senderId: pkt.senderId,
-        senderName: pkt.senderName,
-        targetId: pkt.targetId,
-        ttl: pkt.ttl - 1,
-        type: pkt.type,
-        timestampMs: pkt.timestampMs,
-        encryptedPayload: pkt.encryptedPayload,
-        lat: pkt.lat,
-        lng: pkt.lng,
-      );
-      _sendToLocalPeers(relay, skipEpId: fromEpId);
-      if (fromEpId != null) {
-        _sendToOnlineOnce(relay);
-      }
-    }
 
     pendingSos.add(msg);
     _showNextAlert();
@@ -1494,7 +1536,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) setState(() => _isSending = false);
-    _showToast('تم إرسال الاستغاثة المشفّرة');
+    _showToast('تم إرسال الاستغاثة للمدى القريب والعالمي');
   }
 
   Future<void> _openArchive() async {
@@ -1607,11 +1649,11 @@ class _RadarScreenState extends State<RadarScreen>
                           ? Colors.lightGreenAccent
                           : Colors.redAccent,
                     ),
-                    title: const Text('مفتاح التشفير المشترك',
+                    title: const Text('مفتاح التشفير والمدى العالمي',
                         style: TextStyle(color: Colors.white, fontSize: 13)),
                     subtitle: Text(
                       _hasActiveKey
-                          ? 'مفتاح خاص مفعّل'
+                          ? 'مفتاح خاص مفعّل • احتفاظ 72 ساعة'
                           : 'غير مفعّل — مطلوب قبل الإرسال أو الفك',
                       style: TextStyle(
                         color: _hasActiveKey
@@ -1634,8 +1676,8 @@ class _RadarScreenState extends State<RadarScreen>
                     dropdownColor: _cardDark,
                     style: const TextStyle(color: Colors.white),
                     items: const [
-                      DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
-                      DropdownMenuItem(value: 15, child: Text('نطاق أقصى')),
+                      DropdownMenuItem(value: 12, child: Text('نطاق واسع')),
+                      DropdownMenuItem(value: 20, child: Text('نطاق أقصى')),
                     ],
                     onChanged: (v) {
                       if (v != null) setLocal(() => ttl = v);
@@ -1644,7 +1686,7 @@ class _RadarScreenState extends State<RadarScreen>
                   SwitchListTile(
                     value: online,
                     activeColor: _royalBlue,
-                    title: const Text('الاتصال بالشبكة',
+                    title: const Text('البوابة العالمية (Global Gateway)',
                         style: TextStyle(color: Colors.white)),
                     onChanged: (v) => setLocal(() => online = v),
                   ),
@@ -1661,7 +1703,7 @@ class _RadarScreenState extends State<RadarScreen>
                     child: const Padding(
                       padding: EdgeInsets.all(10),
                       child: Text(
-                        'ملاحظة أمنية: لا يتم استخدام مفتاح افتراضي عام؛ يجب أن تشترك الأجهزة في مفتاح عشوائي حقيقي لتشفير وفك رسائل الطوارئ والمواقع.',
+                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميًا عبر البوابة مشفّرة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
                         style: TextStyle(color: Colors.amberAccent, fontSize: 11),
                       ),
                     ),
@@ -1729,21 +1771,6 @@ class _RadarScreenState extends State<RadarScreen>
           target: target ?? _trackedPoint,
           targetLabel: target != null ? label : (_trackedName ?? label),
           trendText: _moveTrend,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _openTrustMap() async {
-    if (!mounted) return;
-    final list = trustMap.values.map((e) => Map.of(e as Map)).toList();
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => _TrustMapScreen(
-          myPos: _myPosition,
-          records: list,
-          onLocate: (pt, name) => _openCurrentLocationMap(target: pt, label: name),
         ),
       ),
     );
@@ -1828,7 +1855,7 @@ class _RadarScreenState extends State<RadarScreen>
     final foundCount = nearbyCount + onlineCount;
     final searchText = foundCount == 0
         ? 'جاري المسح...'
-        : 'قريب: $nearbyCount • شبكة: $onlineCount';
+        : 'قريب: $nearbyCount • عالمي: $onlineCount';
     final latestMsg =
         messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
     final media = MediaQuery.of(context);
@@ -1967,7 +1994,7 @@ class _RadarScreenState extends State<RadarScreen>
                       ],
                     ),
                     Text(
-                      '${_hasActiveKey ? 'مشفّر' : 'بلا مفتاح'} • ${_isOnline ? 'شبكة' : 'قريب'}',
+                      '${_hasActiveKey ? 'مشفّر' : 'بلا مفتاح'} • ${_isOnline ? 'عالمي' : 'قريب'}',
                       style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 12,
@@ -2467,71 +2494,6 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _TrustMapScreen extends StatelessWidget {
-  final Position? myPos;
-  final List records;
-  final Future<void> Function(LatLng pt, String name) onLocate;
-
-  const _TrustMapScreen({
-    required this.myPos,
-    required this.records,
-    required this.onLocate,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        backgroundColor: const Color(0xFF121212),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('خريطة الثقة',
-              style: TextStyle(color: Colors.white, fontSize: 16)),
-        ),
-        body: records.isEmpty
-            ? const Center(
-                child: Text('جاري المسح... لا توجد أجهزة بعد',
-                    style: TextStyle(color: Colors.white54)),
-              )
-            : ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: records.length,
-                itemBuilder: (ctx, i) {
-                  final r = records[i] as Map;
-                  final score = (r['score'] as int?) ?? 50;
-                  final pt = r['point'] as LatLng?;
-                  final name = (r['name'] as String?) ?? 'مستخدم';
-                  return Card(
-                    color: const Color(0xFF1E1E1E),
-                    child: ListTile(
-                      leading: const Icon(Icons.verified_user,
-                          color: Colors.lightGreenAccent),
-                      title: Text('$name • ثقة $score%',
-                          style: const TextStyle(color: Colors.white)),
-                      subtitle: Text(
-                        '${r['status'] ?? ''} • ${r['source'] ?? ''}',
-                        style: const TextStyle(color: Colors.white70),
-                      ),
-                      trailing: pt != null
-                          ? IconButton(
-                              icon: const Icon(Icons.map,
-                                  color: Colors.cyanAccent),
-                              onPressed: () async {
-                                Navigator.pop(ctx);
-                                await onLocate(pt, name);
-                              },
-                            )
-                          : null,
-                    ),
-                  );
-                },
-              ),
       ),
     );
   }
