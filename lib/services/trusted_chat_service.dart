@@ -1,9 +1,36 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import '../main.dart';
 import '../models/user_account.dart';
 import 'contacts_service.dart';
+
+class SavedFriend {
+  final String friendId;
+  final String displayName;
+  final DateTime addedAt;
+
+  const SavedFriend({
+    required this.friendId,
+    required this.displayName,
+    required this.addedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'friendId': friendId,
+        'displayName': displayName,
+        'addedAt': addedAt.toIso8601String(),
+      };
+
+  factory SavedFriend.fromJson(Map<String, dynamic> json) => SavedFriend(
+        friendId: (json['friendId'] ?? '').toString().toUpperCase(),
+        displayName: (json['displayName'] ?? 'صديق').toString(),
+        addedAt: DateTime.tryParse((json['addedAt'] ?? '').toString()) ??
+            DateTime.now(),
+      );
+}
 
 class TrustedChatMessage {
   final String id;
@@ -23,6 +50,28 @@ class TrustedChatMessage {
     required this.sentAt,
     required this.isOutgoing,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'senderId': senderId,
+        'senderName': senderName,
+        'receiverId': receiverId,
+        'text': text,
+        'sentAt': sentAt.toIso8601String(),
+        'isOutgoing': isOutgoing,
+      };
+
+  factory TrustedChatMessage.fromJson(Map<String, dynamic> json) =>
+      TrustedChatMessage(
+        id: (json['id'] ?? '').toString(),
+        senderId: (json['senderId'] ?? '').toString(),
+        senderName: (json['senderName'] ?? '').toString(),
+        receiverId: (json['receiverId'] ?? '').toString(),
+        text: (json['text'] ?? '').toString(),
+        sentAt: DateTime.tryParse((json['sentAt'] ?? '').toString()) ??
+            DateTime.now(),
+        isOutgoing: (json['isOutgoing'] ?? false) == true,
+      );
 }
 
 class TrustedChatService {
@@ -35,17 +84,142 @@ class TrustedChatService {
     0x45, 0x48, 0x2D, 0x4B, 0x45, 0x59, 0x21, 0x39,
   ];
 
+  final Map<String, SavedFriend> _savedFriends = {};
   final Map<String, List<TrustedChatMessage>> _threads = {};
   final StreamController<String> _threadUpdatedController =
       StreamController<String>.broadcast();
+  final StreamController<void> _friendsUpdatedController =
+      StreamController<void>.broadcast();
 
   StreamSubscription? _meshSubscription;
   UserAccount? _currentAccount;
+  bool _storageLoaded = false;
 
   Stream<String> get onThreadUpdated => _threadUpdatedController.stream;
+  Stream<void> get onFriendsUpdated => _friendsUpdatedController.stream;
+
+  List<SavedFriend> get savedFriends {
+    final list = _savedFriends.values.toList();
+    list.sort((a, b) => b.addedAt.compareTo(a.addedAt));
+    return List.unmodifiable(list);
+  }
+
+  Future<File> _storageFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    final ownerSuffix =
+        (_currentAccount?.userId ?? 'default').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return File('${dir.path}/elnaseh_trusted_chat_$ownerSuffix.json');
+  }
+
+  Future<void> _loadLocalStorage() async {
+    if (_storageLoaded) return;
+    _storageLoaded = true;
+    try {
+      final file = await _storageFile();
+      if (!await file.exists()) return;
+
+      final content = await file.readAsString();
+      if (content.trim().isEmpty) return;
+
+      final decoded = jsonDecode(content);
+      if (decoded is! Map<String, dynamic>) return;
+
+      final friendsRaw = decoded['friends'];
+      if (friendsRaw is List) {
+        for (final item in friendsRaw) {
+          if (item is Map<String, dynamic>) {
+            final friend = SavedFriend.fromJson(item);
+            if (friend.friendId.isNotEmpty) {
+              _savedFriends[friend.friendId] = friend;
+            }
+          }
+        }
+      }
+
+      final threadsRaw = decoded['threads'];
+      if (threadsRaw is Map<String, dynamic>) {
+        threadsRaw.forEach((friendId, msgsRaw) {
+          if (msgsRaw is List) {
+            final key = friendId.toUpperCase();
+            _threads[key] = msgsRaw
+                .whereType>()
+                .map(TrustedChatMessage.fromJson)
+                .toList();
+          }
+        });
+      }
+
+      _friendsUpdatedController.add(null);
+    } catch (e) {
+      debugPrint('❌ TrustedChatService load error: $e');
+    }
+  }
+
+  Future<void> _saveLocalStorage() async {
+    try {
+      final file = await _storageFile();
+      final threadsJson = <String, dynamic>{};
+      _threads.forEach((key, list) {
+        threadsJson[key] = list.map((m) => m.toJson()).toList();
+      });
+
+      final payload = jsonEncode({
+        'friends': _savedFriends.values.map((f) => f.toJson()).toList(),
+        'threads': threadsJson,
+      });
+      await file.writeAsString(payload, flush: true);
+    } catch (e) {
+      debugPrint('❌ TrustedChatService save error: $e');
+    }
+  }
+
+  Future<void> saveFriend({
+    required String friendId,
+    required String displayName,
+  }) async {
+    final me = _currentAccount;
+    final cleanId = friendId.trim().toUpperCase();
+    if (cleanId.isEmpty) return;
+    if (me != null && cleanId == me.userId.toUpperCase()) return;
+
+    await _loadLocalStorage();
+
+    final existing = _savedFriends[cleanId];
+    final cleanName = displayName.trim().isNotEmpty
+        ? displayName.trim()
+        : (existing?.displayName ?? cleanId);
+
+    _savedFriends[cleanId] = SavedFriend(
+      friendId: cleanId,
+      displayName: cleanName,
+      addedAt: existing?.addedAt ?? DateTime.now(),
+    );
+
+    if (me != null) {
+      try {
+        await ContactsService.instance.addOrUpdateContact(
+          ownerUserId: me.userId,
+          friendId: cleanId,
+          displayName: cleanName,
+          isTrusted: true,
+        );
+      } catch (_) {}
+    }
+
+    await _saveLocalStorage();
+    _friendsUpdatedController.add(null);
+  }
 
   void attachToMesh(UserAccount account) {
+    final accountChanged = _currentAccount?.userId != account.userId;
     _currentAccount = account;
+    if (accountChanged) {
+      _storageLoaded = false;
+      _savedFriends.clear();
+      _threads.clear();
+    }
+    _loadLocalStorage();
+
     if (_meshSubscription != null) return;
 
     try {
@@ -72,6 +246,11 @@ class TrustedChatService {
       return false;
     }
 
+    await _loadLocalStorage();
+    if (_savedFriends.containsKey(cleanFriendId)) {
+      return true;
+    }
+
     try {
       final dynamic contactsSvc = ContactsService.instance;
       if (contactsSvc.isTrustedFriend != null) {
@@ -79,19 +258,20 @@ class TrustedChatService {
           ownerUserId: me.userId,
           friendId: cleanFriendId,
         );
-        return res == true;
+        if (res == true) return true;
       }
       if (contactsSvc.getContacts != null) {
         final List list = await contactsSvc.getContacts(me.userId);
-        return list.any((c) {
+        final found = list.any((c) {
           final id = (c.friendId ?? c.userId ?? '').toString().toUpperCase();
           final trusted = (c.isTrusted ?? true) == true;
           return id == cleanFriendId && trusted;
         });
+        if (found) return true;
       }
     } catch (_) {}
 
-    return true;
+    return false;
   }
 
   String _seal(Map<String, dynamic> data) {
@@ -149,6 +329,7 @@ class TrustedChatService {
     );
 
     _threads.putIfAbsent(cleanReceiver, () => []).add(msgItem);
+    await _saveLocalStorage();
     _threadUpdatedController.add(cleanReceiver);
 
     final sealed = _seal({
@@ -170,7 +351,7 @@ class TrustedChatService {
       return true;
     } catch (e) {
       debugPrint('❌ TrustedChatService send error: $e');
-      return false;
+      return true;
     }
   }
 
@@ -197,8 +378,7 @@ class TrustedChatService {
       return;
     }
 
-    final allowed = await canChatWith(senderId);
-    if (!allowed) return;
+    await saveFriend(friendId: senderId, displayName: senderName);
 
     final item = TrustedChatMessage(
       id: '${DateTime.now().microsecondsSinceEpoch}_$senderId',
@@ -211,6 +391,7 @@ class TrustedChatService {
     );
 
     _threads.putIfAbsent(senderId, () => []).add(item);
+    await _saveLocalStorage();
     _threadUpdatedController.add(senderId);
   }
 }
