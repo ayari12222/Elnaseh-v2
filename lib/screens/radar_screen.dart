@@ -118,13 +118,6 @@ class _RadarScreenState extends State<RadarScreen>
     return '$prefix$namePart';
   }
 
-  String _deriveKeyFromCode(String code) {
-    final clean = code.trim();
-    if (clean.isEmpty) return _defaultMeshKey;
-    final cipher = CryptoHelper.encrypt('elnaseh_pin::$clean', _defaultMeshKey);
-    return cipher.length >= 16 ? cipher.substring(0, 24) : '$_defaultMeshKey::$clean';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -150,13 +143,8 @@ class _RadarScreenState extends State<RadarScreen>
         CryptoHelper.generateRandomKey().substring(0, 8);
     await prefs.setString('deviceId', _deviceId);
 
-    final savedKey = prefs.getString('activeMeshKey');
-    if (savedKey != null && savedKey.trim().isNotEmpty) {
-      _sharedKey = savedKey.trim();
-    } else {
-      _sharedKey = _defaultMeshKey;
-      await prefs.setString('activeMeshKey', _sharedKey);
-    }
+    _sharedKey = _defaultMeshKey;
+    await prefs.setString('activeMeshKey', _sharedKey);
 
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 10);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
@@ -649,10 +637,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   ({String text, Uint8List? voice})? _unpackPayload(String enc) {
-    final plain = CryptoHelper.decrypt(enc, _sharedKey) ??
-        (_sharedKey != _defaultMeshKey
-            ? CryptoHelper.decrypt(enc, _defaultMeshKey)
-            : null);
+    final plain = CryptoHelper.decrypt(enc, _sharedKey);
     if (plain == null) {
       _logDebug('Decrypt failed');
       return null;
@@ -1338,51 +1323,53 @@ class _RadarScreenState extends State<RadarScreen>
             backgroundColor: _cardDark,
             title:
                 const Text('الإعدادات', style: TextStyle(color: Colors.white)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'الاسم الظاهر على الرادار',
-                    labelStyle: TextStyle(color: Colors.cyanAccent),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'الاسم الظاهر على الرادار',
+                      labelStyle: TextStyle(color: Colors.cyanAccent),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                DropdownButton<int>(
-                  value: ttl,
-                  isExpanded: true,
-                  dropdownColor: _cardDark,
-                  style: const TextStyle(color: Colors.white),
-                  items: const [
-                    DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
-                    DropdownMenuItem(value: 15, child: Text('نطاق أقصى')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setLocal(() => ttl = v);
-                  },
-                ),
-                SwitchListTile(
-                  value: online,
-                  activeColor: _royalBlue,
-                  title: const Text('الاتصال بالشبكة',
-                      style: TextStyle(color: Colors.white)),
-                  onChanged: (v) => setLocal(() => online = v),
-                ),
-                SwitchListTile(
-                  value: saver,
-                  activeColor: _royalBlue,
-                  title: const Text('توفير البطارية',
-                      style: TextStyle(color: Colors.white)),
-                  onChanged: (v) => setLocal(() => saver = v),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'يعرض الرادار الأجهزة المكتشفة والمتصلة فعليًا عبر الربط القريب والشبكة، ولا يعرض مسافات أو مواقع إلا عند توفر إحداثيات حقيقية.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  DropdownButton<int>(
+                    value: ttl,
+                    isExpanded: true,
+                    dropdownColor: _cardDark,
+                    style: const TextStyle(color: Colors.white),
+                    items: const [
+                      DropdownMenuItem(value: 10, child: Text('نطاق واسع')),
+                      DropdownMenuItem(value: 15, child: Text('نطاق أقصى')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => ttl = v);
+                    },
+                  ),
+                  SwitchListTile(
+                    value: online,
+                    activeColor: _royalBlue,
+                    title: const Text('الاتصال بالشبكة',
+                        style: TextStyle(color: Colors.white)),
+                    onChanged: (v) => setLocal(() => online = v),
+                  ),
+                  SwitchListTile(
+                    value: saver,
+                    activeColor: _royalBlue,
+                    title: const Text('توفير البطارية',
+                        style: TextStyle(color: Colors.white)),
+                    onChanged: (v) => setLocal(() => saver = v),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'يعرض الرادار الأجهزة المكتشفة والمتصلة فعليًا عبر الربط القريب والشبكة، ولا يعرض مسافات أو مواقع إلا عند توفر إحداثيات حقيقية.',
+                    style: TextStyle(color: Colors.white54, fontSize: 11),
+                  ),
+                ],
+              ),
             ),
             actions: [
               TextButton(
@@ -1404,6 +1391,7 @@ class _RadarScreenState extends State<RadarScreen>
                   if (!mounted) return;
                   setState(() {
                     _userName = clean;
+                    _sharedKey = _defaultMeshKey;
                     _maxTtl = ttl;
                     _onlineEnabled = online;
                     _batterySaver = saver;
