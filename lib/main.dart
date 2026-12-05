@@ -15,6 +15,7 @@ final UserAccount ownerAccount = UserAccount(
   pinSalt: 'local-salt-ahmed',
   deviceLockId: 'local-device-ahmed',
   createdAt: DateTime(2026, 1, 1),
+  updatedAt: DateTime(2026, 1, 1),
 );
 
 void main() async {
