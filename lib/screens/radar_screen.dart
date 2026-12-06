@@ -26,6 +26,96 @@ import 'package:url_launcher/url_launcher.dart';
 import '../crypto_helper.dart';
 import '../database_helper.dart';
 
+class SosMessage {
+  final String id;
+  final String sender;
+  final int ttl;
+  final String content;
+  final int timestampMs;
+  final String type;
+  final double? lat;
+  final double? lng;
+
+  const SosMessage({
+    required this.id,
+    required this.sender,
+    required this.ttl,
+    required this.content,
+    required this.timestampMs,
+    required this.type,
+    this.lat,
+    this.lng,
+  });
+}
+
+class MeshPacket {
+  final String messageId;
+  final String senderId;
+  final String senderName;
+  final String targetId;
+  final int ttl;
+  final String type;
+  final int timestampMs;
+  final String encryptedPayload;
+  final double? lat;
+  final double? lng;
+
+  const MeshPacket({
+    required this.messageId,
+    required this.senderId,
+    required this.senderName,
+    required this.targetId,
+    required this.ttl,
+    required this.type,
+    required this.timestampMs,
+    required this.encryptedPayload,
+    this.lat,
+    this.lng,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'messageId': messageId,
+        'senderId': senderId,
+        'senderName': senderName,
+        'targetId': targetId,
+        'ttl': ttl,
+        'type': type,
+        'timestampMs': timestampMs,
+        'encryptedPayload': encryptedPayload,
+        'lat': lat,
+        'lng': lng,
+      };
+
+  String encodePacket() => jsonEncode(toJson());
+
+  static MeshPacket? tryDecodePacket(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      final msgId = (map['messageId'] ?? '').toString().trim();
+      final sId = (map['senderId'] ?? '').toString().trim();
+      final enc = (map['encryptedPayload'] ?? '').toString();
+      if (msgId.isEmpty || sId.isEmpty || enc.isEmpty) return null;
+      return MeshPacket(
+        messageId: msgId,
+        senderId: sId,
+        senderName: (map['senderName'] ?? 'مستخدم').toString(),
+        targetId: (map['targetId'] ?? 'ALL').toString(),
+        ttl: (map['ttl'] as num?)?.toInt() ?? 1,
+        type: (map['type'] ?? 'SOS').toString(),
+        timestampMs: (map['timestampMs'] as num?)?.toInt() ??
+            DateTime.now().millisecondsSinceEpoch,
+        encryptedPayload: enc,
+        lat: (map['lat'] as num?)?.toDouble(),
+        lng: (map['lng'] as num?)?.toDouble(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key});
 
@@ -57,21 +147,21 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
 
-  final targets = List.empty(growable: true);
-  final linkedEndpoints = List.empty(growable: true);
-  final connectingEndpoints = List.empty(growable: true);
-  final processedIds = LinkedHashSet();
-  final processedAckKeys = LinkedHashSet();
-  final uploadedOnlineIds = LinkedHashSet();
-  final ackedMessageIds = LinkedHashSet();
-  final lastAckSentMsByMsg = {};
-  final locallyRelayedByEndpoint = {};
-  final storeForwardQueue = {};
-  final onlinePeers = {};
-  final trustMap = {};
-  final messageLog = List.empty(growable: true);
-  final voiceCache = {};
-  final pendingSos = Queue();
+  final targets = List>.empty(growable: true);
+  final linkedEndpoints = List<String>.empty(growable: true);
+  final connectingEndpoints = List<String>.empty(growable: true);
+  final processedIds = LinkedHashSet<String>();
+  final processedAckKeys = LinkedHashSet<String>();
+  final uploadedOnlineIds = LinkedHashSet<String>();
+  final ackedMessageIds = LinkedHashSet<String>();
+  final lastAckSentMsByMsg = <String, int>{};
+  final locallyRelayedByEndpoint = <String, LinkedHashSet<String>>{};
+  final storeForwardQueue = <String, MeshPacket>{};
+  final onlinePeers = <String, Map<String, dynamic>>{};
+  final trustMap = <String, Map<String, dynamic>>{};
+  final messageLog = List<SosMessage>.empty(growable: true);
+  final voiceCache = <String, Uint8List>{};
+  final pendingSos = Queue<SosMessage>();
 
   RealtimeChannel? _channel;
   Timer? _healthTimer;
@@ -85,6 +175,8 @@ class _RadarScreenState extends State<RadarScreen>
   String _deviceId = '';
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
+  String _radarVisibilityMode = 'all';
+  List<String> _allowedRadarFriendIds = [];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -184,10 +276,35 @@ class _RadarScreenState extends State<RadarScreen>
                   avatarRaw.contains(',') ? avatarRaw.split(',').last : avatarRaw;
               _myAvatarBytes = base64Decode(clean);
             }
+            final savedMode =
+                (decoded['radarVisibilityMode'] ?? '').toString().trim();
+            if (savedMode == 'all' ||
+                savedMode == 'selected' ||
+                savedMode == 'none') {
+              _radarVisibilityMode = savedMode;
+            }
+            final rawAllowed = decoded['allowedRadarFriendIds'];
+            if (rawAllowed is List) {
+              _allowedRadarFriendIds = rawAllowed
+                  .map((e) => e.toString().trim().toUpperCase())
+                  .where((e) => e.isNotEmpty)
+                  .toList();
+            }
           }
         }
       }
     } catch (_) {}
+  }
+
+  bool _canBroadcastPresenceToTarget({String? targetFriendId}) {
+    if (_radarVisibilityMode == 'all') return true;
+    if (_radarVisibilityMode == 'none') return false;
+    if (_radarVisibilityMode == 'selected') {
+      final cleanTarget = (targetFriendId ?? '').trim().toUpperCase();
+      if (cleanTarget.isEmpty) return false;
+      return _allowedRadarFriendIds.contains(cleanTarget);
+    }
+    return true;
   }
 
   Future<void> _initAll() async {
@@ -422,7 +539,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _pruneOldMessages() {
     final now = DateTime.now().millisecondsSinceEpoch;
     messageLog.removeWhere(
-      (raw) => (now - (raw as SosMessage).timestampMs) > _retentionMs,
+      (msg) => (now - msg.timestampMs) > _retentionMs,
     );
   }
 
@@ -438,13 +555,8 @@ class _RadarScreenState extends State<RadarScreen>
 
   LinkedHashSet<String> _getRelayedSet(String endpointId) {
     final existing = locallyRelayedByEndpoint[endpointId];
-    if (existing is LinkedHashSet<String>) return existing;
+    if (existing != null) return existing;
     final set = LinkedHashSet<String>();
-    if (existing is Iterable) {
-      for (final item in existing) {
-        if (item != null) set.add(item.toString());
-      }
-    }
     locallyRelayedByEndpoint[endpointId] = set;
     return set;
   }
@@ -464,9 +576,9 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStoreForward() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final expiredKeys = List.empty(growable: true);
+    final expiredKeys = <String>[];
     for (final entry in storeForwardQueue.entries) {
-      final pkt = entry.value as MeshPacket;
+      final pkt = entry.value;
       if (ackedMessageIds.contains(pkt.messageId) ||
           (now - pkt.timestampMs) > _storeForwardMaxAgeMs) {
         expiredKeys.add(entry.key);
@@ -489,8 +601,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _flushStoreForward({String? targetEndpoint}) {
     _pruneStoreForward();
     if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
-    for (final rawPkt in storeForwardQueue.values.toList()) {
-      final pkt = rawPkt as MeshPacket;
+    for (final pkt in storeForwardQueue.values.toList()) {
       if (ackedMessageIds.contains(pkt.messageId)) {
         storeForwardQueue.remove(pkt.messageId);
         continue;
@@ -499,7 +610,7 @@ class _RadarScreenState extends State<RadarScreen>
         _sendToSpecificEndpoint(targetEndpoint, pkt);
       } else {
         for (final ep in List.of(linkedEndpoints)) {
-          _sendToSpecificEndpoint(ep as String, pkt);
+          _sendToSpecificEndpoint(ep, pkt);
         }
       }
       if (_onlineEnabled &&
@@ -664,7 +775,7 @@ class _RadarScreenState extends State<RadarScreen>
         strategy,
         onEndpointFound: (id, name, svcId) {
           if (svcId != serviceId) return;
-          final existed = targets.any((rawT) => (rawT as Map)['id'] == id);
+          final existed = targets.any((t) => t['id'] == id);
           final peerName = name.contains('_') ? name.split('_').last : name;
           final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
           _upsertPeer(id: id, name: cleanName, connected: false);
@@ -679,7 +790,7 @@ class _RadarScreenState extends State<RadarScreen>
         onEndpointLost: (id) {
           if (id != null) {
             _logDebug('Lost peer: $id');
-            targets.removeWhere((rawT) => (rawT as Map)['id'] == id);
+            targets.removeWhere((t) => t['id'] == id);
             linkedEndpoints.remove(id);
             connectingEndpoints.remove(id);
             locallyRelayedByEndpoint.remove(id);
@@ -714,8 +825,8 @@ class _RadarScreenState extends State<RadarScreen>
       if (!_isAdvertising || !_isScanning || shouldCycleMesh) {
         await _restartNearby(force: shouldCycleMesh);
       }
-      for (final rawT in List.of(targets)) {
-        final id = (rawT as Map)['id'] as String;
+      for (final t in List.of(targets)) {
+        final id = t['id'] as String;
         if (!linkedEndpoints.contains(id)) _requestLink(id);
       }
       if (mounted) setState(() {});
@@ -725,7 +836,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _recomputeAngles() {
     final n = max(1, targets.length);
     for (int i = 0; i < targets.length; i++) {
-      final t = targets[i] as Map;
+      final t = targets[i];
       t['angle'] = (i * (2 * pi / n)) - (pi / 2);
       t['radius'] = 114.0;
     }
@@ -738,7 +849,7 @@ class _RadarScreenState extends State<RadarScreen>
     double? distMeters,
     bool isOnlinePeer = false,
   }) {
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
+    final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx == -1) {
       targets.add({
         'id': id,
@@ -751,7 +862,7 @@ class _RadarScreenState extends State<RadarScreen>
       });
       _recomputeAngles();
     } else {
-      final t = targets[idx] as Map;
+      final t = targets[idx];
       t['name'] = name;
       t['connected'] = connected;
       t['isOnline'] = isOnlinePeer;
@@ -767,8 +878,8 @@ class _RadarScreenState extends State<RadarScreen>
     String status,
     LatLng? pt,
   ) {
-    final prev = (trustMap[name] as Map?)?['score'] as int? ?? 45;
-    final prevPt = (trustMap[name] as Map?)?['point'] as LatLng?;
+    final prev = trustMap[name]?['score'] as int? ?? 45;
+    final prevPt = trustMap[name]?['point'] as LatLng?;
     trustMap[name] = {
       'name': name,
       'source': source,
@@ -781,7 +892,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _onConnectInit(String id, ConnectionInfo info) async {
     if (linkedEndpoints.contains(id)) return;
     if (!connectingEndpoints.contains(id)) connectingEndpoints.add(id);
-    final existed = targets.any((rawT) => (rawT as Map)['id'] == id);
+    final existed = targets.any((t) => t['id'] == id);
     final peerName = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
         : info.endpointName;
@@ -809,9 +920,8 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _onConnectResult(String id, Status status) {
     connectingEndpoints.remove(id);
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
-    final name =
-        idx != -1 ? ((targets[idx] as Map)['name'] as String) : 'مستخدم';
+    final idx = targets.indexWhere((t) => t['id'] == id);
+    final name = idx != -1 ? (targets[idx]['name'] as String) : 'مستخدم';
     if (status == Status.CONNECTED) {
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet<String>());
@@ -828,9 +938,9 @@ class _RadarScreenState extends State<RadarScreen>
     connectingEndpoints.remove(id);
     linkedEndpoints.remove(id);
     locallyRelayedByEndpoint.remove(id);
-    final idx = targets.indexWhere((rawT) => (rawT as Map)['id'] == id);
+    final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx != -1) {
-      (targets[idx] as Map)['connected'] = false;
+      targets[idx]['connected'] = false;
     }
     if (mounted) setState(() {});
   }
@@ -947,8 +1057,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
     if (!_hasActiveKey) return;
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
-    for (final ep in List.of(linkedEndpoints)) {
-      final epStr = ep as String;
+    for (final epStr in List.of(linkedEndpoints)) {
       if (epStr != skipEpId) {
         _recordRelayedMessage(epStr, pkt.messageId);
         Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
@@ -973,7 +1082,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendAckToSender(MeshPacket ack, {required String originalMessageId}) {
     if (!_hasActiveKey) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final prevMs = lastAckSentMsByMsg[originalMessageId] as int?;
+    final prevMs = lastAckSentMsByMsg[originalMessageId];
     if (prevMs != null && (now - prevMs) < _ackSendCooldownMs) {
       return;
     }
@@ -983,8 +1092,8 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
-    for (final ep in List.of(linkedEndpoints)) {
-      Nearby().sendBytesPayload(ep as String, raw).catchError((_) {});
+    for (final epStr in List.of(linkedEndpoints)) {
+      Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
     }
     if (_onlineEnabled && _channel != null && _isOnline) {
       _channel!
@@ -1236,7 +1345,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (mounted) setState(() => _playingVoice = false);
       return;
     }
-    final bytes = voiceCache[msgId] as Uint8List?;
+    final bytes = voiceCache[msgId];
     if (bytes == null || bytes.isEmpty) {
       _showToast('لا يوجد مقطع صوتي');
       return;
@@ -1256,7 +1365,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _showNextAlert() {
     if (_dialogOpen || pendingSos.isEmpty || !mounted) return;
     _dialogOpen = true;
-    final msg = pendingSos.removeFirst() as SosMessage;
+    final msg = pendingSos.removeFirst();
     unawaited(_startReceiveAlert());
 
     String infoLine = '🕒 ${_fmtTime(msg.timestampMs)}';
@@ -1589,7 +1698,7 @@ class _RadarScreenState extends State<RadarScreen>
                 : ListView.builder(
                     itemCount: messageLog.length,
                     itemBuilder: (_, i) {
-                      final m = messageLog[i] as SosMessage;
+                      final m = messageLog[i];
                       final hasV = voiceCache[m.id] != null;
                       return ListTile(
                         title: Text('${m.sender} • ${_fmtTime(m.timestampMs)}',
@@ -1884,8 +1993,7 @@ class _RadarScreenState extends State<RadarScreen>
     final searchText = foundCount == 0
         ? 'جاري المسح...'
         : 'قريب: $nearbyCount • عالمي: $onlineCount';
-    final latestMsg =
-        messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
+    final latestMsg = messageLog.isNotEmpty ? messageLog.first : null;
     final media = MediaQuery.of(context);
     final bottomPad =
         max(media.padding.bottom, media.viewPadding.bottom) + 22.0;
@@ -2039,564 +2147,4 @@ class _RadarScreenState extends State<RadarScreen>
                   onTap: () => unawaited(
                     _openCurrentLocationMap(
                       target: _trackedPoint,
-                      label: _trackedName!,
-                    ),
-                  ),
-                  child: Container(
-                    width: double.infinity,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _cardDark,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _royalBlue.withValues(alpha: 0.65),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.radar,
-                            color: Colors.cyanAccent, size: 16),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'تتبع: $_trackedName • $_moveTrend',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const Icon(Icons.chevron_left,
-                            color: Colors.cyanAccent, size: 18),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            Expanded(
-              child: Center(
-                child: SizedBox(
-                  width: 304,
-                  height: 304,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      AnimatedBuilder(
-                        animation: _sweepController,
-                        builder: (_, __) => CustomPaint(
-                          size: const Size(304, 304),
-                          painter: _SweepPainter(
-                            _sweepController.value * 2 * pi,
-                            0.9 + (_pulseController.value * 0.1),
-                          ),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => unawaited(_openCurrentLocationMap()),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 50,
-                              height: 50,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: _bgDark,
-                                border: Border.all(
-                                    color: Colors.cyanAccent, width: 2.2),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.cyanAccent
-                                        .withValues(alpha: 0.35),
-                                    blurRadius: 12,
-                                  ),
-                                ],
-                                image: _myAvatarBytes != null
-                                    ? DecorationImage(
-                                        image: MemoryImage(_myAvatarBytes!),
-                                        fit: BoxFit.cover,
-                                      )
-                                    : null,
-                              ),
-                              child: _myAvatarBytes == null
-                                  ? const Icon(
-                                      Icons.person_pin_circle,
-                                      color: Colors.cyanAccent,
-                                      size: 26,
-                                    )
-                                  : null,
-                            ),
-                            const SizedBox(height: 3),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: _bgDark.withValues(alpha: 0.9),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                    color: Colors.cyanAccent
-                                        .withValues(alpha: 0.5)),
-                              ),
-                              child: Text(
-                                _effectiveName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.cyanAccent,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      for (final rawT in targets)
-                        Builder(
-                          builder: (_) {
-                            final t = rawT as Map;
-                            final ang = t['angle'] as double;
-                            final rad = t['radius'] as double;
-                            final conn = (t['connected'] as bool?) ?? false;
-                            final dist = t['dist'] as double?;
-                            final col =
-                                conn ? Colors.cyanAccent : Colors.amberAccent;
-                            final statusLabel = dist != null
-                                ? _fmtDist(dist)
-                                : (conn
-                                    ? 'متصل • بلا موقع'
-                                    : 'مكتشف • بلا موقع');
-                            return Transform.translate(
-                              offset: Offset(cos(ang) * rad, sin(ang) * rad),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 36,
-                                    height: 36,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: _cardDark,
-                                      border:
-                                          Border.all(color: col, width: 2),
-                                    ),
-                                    child: Icon(Icons.smartphone,
-                                        color: col, size: 18),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    t['name'] as String,
-                                    style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600),
-                                  ),
-                                  Text(
-                                    statusLabel,
-                                    style:
-                                        TextStyle(color: col, fontSize: 10),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            if (latestMsg != null)
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                child: Container(
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: _cardDark,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _sosRed.withValues(alpha: 0.65)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: _sosRed,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text('SOS',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold)),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '${latestMsg.sender}: ${latestMsg.content}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 12),
-                        ),
-                      ),
-                      if (voiceCache[latestMsg.id] != null)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(
-                            _playingVoice ? Icons.stop : Icons.volume_up,
-                            color: Colors.cyanAccent,
-                            size: 20,
-                          ),
-                          onPressed: () => unawaited(_toggleVoice(latestMsg.id)),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            Container(
-              color: _bgDark,
-              padding: EdgeInsets.fromLTRB(14, 10, 14, bottomPad),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: 54,
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _sosRed,
-                          elevation: 3,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(15),
-                          ),
-                        ),
-                        onPressed:
-                            _isSending ? null : () => unawaited(_sendSos()),
-                        icon: const Icon(Icons.sos,
-                            color: Colors.white, size: 22),
-                        label: Text(
-                          _isSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  _bottomCircleBtn(
-                    icon: Icons.my_location,
-                    color: Colors.cyanAccent,
-                    tooltip: 'الموقع الحالي',
-                    onTap: () => unawaited(_openCurrentLocationMap()),
-                  ),
-                  const SizedBox(width: 10),
-                  _bottomCircleBtn(
-                    icon: Icons.refresh,
-                    color: Colors.lightGreenAccent,
-                    tooltip: 'إعادة المسح',
-                    onTap: () async {
-                      _showToast('جاري المسح...');
-                      await _restartNearby(force: true);
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CurrentLocationMapScreen extends StatefulWidget {
-  final Position? initialPos;
-  final LatLng? target;
-  final String targetLabel;
-  final String trendText;
-
-  const _CurrentLocationMapScreen({
-    required this.initialPos,
-    required this.target,
-    required this.targetLabel,
-    required this.trendText,
-  });
-
-  @override
-  State<_CurrentLocationMapScreen> createState() =>
-      _CurrentLocationMapScreenState();
-}
-
-class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
-  final MapController _mapController = MapController();
-  Position? _livePos;
-  bool _locating = false;
-  String _gpsStatus = 'جاري تحديد موقعك الحقيقي عبر GPS...';
-
-  @override
-  void initState() {
-    super.initState();
-    _livePos = widget.initialPos;
-    if (_livePos != null) {
-      _gpsStatus =
-          'موقع حقيقي • دقة ±${_livePos!.accuracy.toStringAsFixed(0)} م';
-    }
-    unawaited(_refreshGps());
-  }
-
-  Future<void> _refreshGps() async {
-    if (_locating) return;
-    setState(() {
-      _locating = true;
-      _gpsStatus = 'جاري تحديث موقعك الحقيقي عبر GPS...';
-    });
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        if (mounted) {
-          setState(() => _gpsStatus = 'خدمة الموقع (GPS) متوقفة على الهاتف');
-        }
-        return;
-      }
-      final perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied ||
-          perm == LocationPermission.deniedForever) {
-        if (mounted) {
-          setState(() => _gpsStatus = 'صلاحية الموقع غير مفعّلة');
-        }
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 8),
-      );
-      if (!mounted) return;
-      setState(() {
-        _livePos = pos;
-        _gpsStatus = 'موقع حقيقي • دقة ±${pos.accuracy.toStringAsFixed(0)} م';
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        try {
-          _mapController.move(LatLng(pos.latitude, pos.longitude), 15);
-        } catch (_) {}
-      });
-    } catch (_) {
-      if (mounted) {
-        setState(() => _gpsStatus = 'تعذّر التقاط إشارة GPS حاليًا');
-      }
-    } finally {
-      if (mounted) setState(() => _locating = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hasMyPos = _livePos != null;
-    final center = hasMyPos
-        ? LatLng(_livePos!.latitude, _livePos!.longitude)
-        : widget.target;
-
-    final markers = List.empty(growable: true);
-    if (hasMyPos) {
-      markers.add(
-        Marker(
-          point: LatLng(_livePos!.latitude, _livePos!.longitude),
-          width: 96,
-          height: 58,
-          child: Column(
-            children: [
-              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 28),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF121212).withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.cyanAccent, width: 1),
-                ),
-                child: const Text(
-                  'موقعك الحالي',
-                  style: TextStyle(
-                    color: Colors.cyanAccent,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    if (widget.target != null) {
-      markers.add(
-        Marker(
-          point: widget.target!,
-          width: 86,
-          height: 54,
-          child: Column(
-            children: [
-              const Icon(Icons.sos, color: Color(0xFFD32F2F), size: 28),
-              Text(widget.targetLabel,
-                  style: const TextStyle(color: Colors.white, fontSize: 10)),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        backgroundColor: const Color(0xFF121212),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('خريطة الموقع الحالي',
-              style: TextStyle(color: Colors.white, fontSize: 16)),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.refresh, color: Colors.cyanAccent),
-              onPressed: () => unawaited(_refreshGps()),
-            ),
-            if (center != null)
-              IconButton(
-                icon: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
-                onPressed: () async {
-                  final uri = Uri.parse(
-                    'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
-                  );
-                  if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
-                },
-              ),
-          ],
-        ),
-        body: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              color: const Color(0xFF1E1E1E),
-              child: Text(
-                widget.target != null
-                    ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText} • $_gpsStatus'
-                    : _gpsStatus,
-                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-              ),
-            ),
-            Expanded(
-              child: center == null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.location_searching,
-                                color: Colors.cyanAccent, size: 42),
-                            const SizedBox(height: 10),
-                            Text(
-                              _locating
-                                  ? 'جاري التقاط موقعك الحقيقي...'
-                                  : _gpsStatus,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 13),
-                            ),
-                            const SizedBox(height: 14),
-                            ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1E88E5)),
-                              onPressed: () => unawaited(_refreshGps()),
-                              icon: const Icon(Icons.my_location,
-                                  color: Colors.white),
-                              label: const Text('إعادة محاولة تحديد الموقع',
-                                  style: TextStyle(color: Colors.white)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : FlutterMap(
-                      mapController: _mapController,
-                      options:
-                          MapOptions(initialCenter: center, initialZoom: 15),
-                      children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.elnaseh.app',
-                        ),
-                        if (hasMyPos && widget.target != null)
-                          PolylineLayer(
-                            polylines: [
-                              Polyline(
-                                points: [
-                                  LatLng(_livePos!.latitude, _livePos!.longitude),
-                                  widget.target!,
-                                ],
-                                strokeWidth: 3.5,
-                                color: const Color(0xFFD32F2F),
-                              ),
-                            ],
-                          ),
-                        MarkerLayer(markers: List.castFrom(markers)),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SweepPainter extends CustomPainter {
-  final double angle;
-  final double scale;
-  const _SweepPainter(this.angle, this.scale);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height / 2);
-    final r = size.width / 2;
-    final bg = Paint()..color = const Color(0xFF0E383A).withValues(alpha: 0.68);
-    canvas.drawCircle(c, r, bg);
-
-    final ring = Paint()
-      ..color = Colors.cyanAccent.withValues(alpha: 0.25)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1;
-    canvas.drawCircle(c, r * 0.35 * scale, ring);
-    canvas.drawCircle(c, r * 0.68 * scale, ring);
-    canvas.drawCircle(c, r, ring);
-
-    final sweep = Paint()
-      ..shader = SweepGradient(
-        center: Alignment.center,
-        endAngle: pi / 2,
-        colors: [
-          Colors.black.withValues(alpha: 0.45),
-          const Color(0xFF1E88E5).withValues(alpha: 0.28),
-        ],
-        transform: GradientRotation(angle),
-      ).createShader(Rect.fromCircle(center: c, radius: r));
-    canvas.drawCircle(c, r, sweep);
-  }
-
-  @override
-  bool shouldRepaint(covariant _SweepPainter old) =>
-      old.angle != angle || old.scale != scale;
-}
+                      label: _tracked
