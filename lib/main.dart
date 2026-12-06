@@ -1,22 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
+import 'package:path_provider/path_provider.dart';
 import 'models/user_account.dart';
 import 'screens/contacts_screen.dart';
+import 'screens/create_account_screen.dart';
+import 'services/friend_requests_service.dart';
+import 'services/trusted_chat_service.dart';
 
 late final MeshNetwork meshNetwork;
-
-final UserAccount ownerAccount = UserAccount(
-  userId: 'NS-OWNER-01',
-  displayName: 'أحمد',
-  pinHash: 'local-owner-direct',
-  pinSalt: 'local-salt-ahmed',
-  deviceLockId: 'local-device-ahmed',
-  createdAt: DateTime(2026, 1, 1),
-  updatedAt: DateTime(2026, 1, 1),
-);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,15 +27,6 @@ void main() async {
   meshNetwork = MeshNetwork(
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
-
-  try {
-    await meshNetwork.start(
-      userId: ownerAccount.userId,
-      userName: ownerAccount.displayName,
-    );
-  } catch (e) {
-    debugPrint('❌ Mesh start error: $e');
-  }
 
   runApp(const ElnasehApp());
 }
@@ -64,8 +51,110 @@ class ElnasehApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: ElnasehHomeScreen(account: ownerAccount),
+      home: const ElnasehEntryGate(),
     );
+  }
+}
+
+class ElnasehEntryGate extends StatefulWidget {
+  const ElnasehEntryGate({super.key});
+
+  @override
+  State<ElnasehEntryGate> createState() => _ElnasehEntryGateState();
+}
+
+class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
+  UserAccount? _account;
+  bool _loading = true;
+  bool _meshStarted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedAccount();
+  }
+
+  Future<void> _loadSavedAccount() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/elnaseh_audience_identity.json');
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            final userId =
+                (decoded['userId'] ?? '').toString().trim().toUpperCase();
+            final displayName = (decoded['displayName'] ?? '').toString().trim();
+            if (userId.isNotEmpty) {
+              final loaded = UserAccount(
+                userId: userId,
+                displayName:
+                    displayName.isNotEmpty ? displayName : 'مستخدم الناصح',
+                pinHash: 'local-account-created',
+                pinSalt: 'local-salt',
+                deviceLockId: 'local-device',
+                createdAt:
+                    DateTime.tryParse((decoded['createdAt'] ?? '').toString()) ??
+                        DateTime.now(),
+                updatedAt: DateTime.now(),
+              );
+              await _activateAccount(loaded);
+              return;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    setState(() {
+      _account = null;
+      _loading = false;
+    });
+  }
+
+  Future<void> _activateAccount(UserAccount account) async {
+    if (!_meshStarted) {
+      _meshStarted = true;
+      try {
+        await meshNetwork.start(
+          userId: account.userId,
+          userName: account.displayName,
+        );
+      } catch (e) {
+        debugPrint('❌ Mesh start error: $e');
+      }
+    }
+
+    FriendRequestsService.instance.attachToMesh(account);
+    TrustedChatService.instance.attachToMesh(account);
+
+    if (!mounted) return;
+    setState(() {
+      _account = account;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(
+        backgroundColor: Color(0xFF121212),
+        body: Center(
+          child: CircularProgressIndicator(color: Color(0xFF1E88E5)),
+        ),
+      );
+    }
+
+    if (_account == null) {
+      return CreateAccountScreen(
+        onAccountCreated: _activateAccount,
+      );
+    }
+
+    return ElnasehHomeScreen(account: _account!);
   }
 }
 
@@ -119,6 +208,8 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isOwner = widget.account.userId == 'NS-OWNER-01';
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -174,9 +265,11 @@ class _ElnasehHomeScreenState extends State<ElnasehHomeScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                'صاحب التطبيق • دخول مباشر',
-                                style: TextStyle(
+                              Text(
+                                isOwner
+                                    ? 'صاحب التطبيق • دخول مباشر'
+                                    : 'حسابك الشخصي في الناصح',
+                                style: const TextStyle(
                                   color: Colors.white54,
                                   fontSize: 12,
                                 ),
