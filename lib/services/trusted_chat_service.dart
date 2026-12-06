@@ -170,7 +170,7 @@ class TrustedChatService {
   Future<void> _saveLocalStorage() async {
     try {
       final file = await _storageFile();
-      final threadsMap = <String, List>>{};
+      final threadsMap = {};
       _threads.forEach((key, list) {
         threadsMap[key] = list.map((item) => item.toJson()).toList();
       });
