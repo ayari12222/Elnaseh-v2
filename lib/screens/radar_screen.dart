@@ -2147,4 +2147,563 @@ class _RadarScreenState extends State<RadarScreen>
                   onTap: () => unawaited(
                     _openCurrentLocationMap(
                       target: _trackedPoint,
-                      label: _tracked
+                      label: _trackedName!,
+                    ),
+                  ),
+                  child: Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _royalBlue.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.radar,
+                            color: Colors.cyanAccent, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'تتبع: $_trackedName • $_moveTrend',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const Icon(Icons.chevron_left,
+                            color: Colors.cyanAccent, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: Center(
+                child: SizedBox(
+                  width: 304,
+                  height: 304,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      AnimatedBuilder(
+                        animation: _sweepController,
+                        builder: (_, __) => CustomPaint(
+                          size: const Size(304, 304),
+                          painter: _SweepPainter(
+                            _sweepController.value * 2 * pi,
+                            0.9 + (_pulseController.value * 0.1),
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => unawaited(_openCurrentLocationMap()),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 50,
+                              height: 50,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _bgDark,
+                                border: Border.all(
+                                    color: Colors.cyanAccent, width: 2.2),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.cyanAccent
+                                        .withValues(alpha: 0.35),
+                                    blurRadius: 12,
+                                  ),
+                                ],
+                                image: _myAvatarBytes != null
+                                    ? DecorationImage(
+                                        image: MemoryImage(_myAvatarBytes!),
+                                        fit: BoxFit.cover,
+                                      )
+                                    : null,
+                              ),
+                              child: _myAvatarBytes == null
+                                  ? const Icon(
+                                      Icons.person_pin_circle,
+                                      color: Colors.cyanAccent,
+                                      size: 26,
+                                    )
+                                  : null,
+                            ),
+                            const SizedBox(height: 3),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: _bgDark.withValues(alpha: 0.9),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: Colors.cyanAccent
+                                        .withValues(alpha: 0.5)),
+                              ),
+                              child: Text(
+                                _effectiveName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.cyanAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      for (final t in targets)
+                        Builder(
+                          builder: (_) {
+                            final ang = t['angle'] as double;
+                            final rad = t['radius'] as double;
+                            final conn = (t['connected'] as bool?) ?? false;
+                            final dist = t['dist'] as double?;
+                            final col =
+                                conn ? Colors.cyanAccent : Colors.amberAccent;
+                            final statusLabel = dist != null
+                                ? _fmtDist(dist)
+                                : (conn
+                                    ? 'متصل • بلا موقع'
+                                    : 'مكتشف • بلا موقع');
+                            return Transform.translate(
+                              offset: Offset(cos(ang) * rad, sin(ang) * rad),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: _cardDark,
+                                      border:
+                                          Border.all(color: col, width: 2),
+                                    ),
+                                    child: Icon(Icons.smartphone,
+                                        color: col, size: 18),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    t['name'] as String,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    statusLabel,
+                                    style:
+                                        TextStyle(color: col, fontSize: 10),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (latestMsg != null)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: _cardDark,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _sosRed.withValues(alpha: 0.65)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _sosRed,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('SOS',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${latestMsg.sender}: ${latestMsg.content}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 12),
+                        ),
+                      ),
+                      if (voiceCache[latestMsg.id] != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            _playingVoice ? Icons.stop : Icons.volume_up,
+                            color: Colors.cyanAccent,
+                            size: 20,
+                          ),
+                          onPressed: () => unawaited(_toggleVoice(latestMsg.id)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            Container(
+              color: _bgDark,
+              padding: EdgeInsets.fromLTRB(14, 10, 14, bottomPad),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 54,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _sosRed,
+                          elevation: 3,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                        ),
+                        onPressed:
+                            _isSending ? null : () => unawaited(_sendSos()),
+                        icon: const Icon(Icons.sos,
+                            color: Colors.white, size: 22),
+                        label: Text(
+                          _isSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  _bottomCircleBtn(
+                    icon: Icons.my_location,
+                    color: Colors.cyanAccent,
+                    tooltip: 'الموقع الحالي',
+                    onTap: () => unawaited(_openCurrentLocationMap()),
+                  ),
+                  const SizedBox(width: 10),
+                  _bottomCircleBtn(
+                    icon: Icons.refresh,
+                    color: Colors.lightGreenAccent,
+                    tooltip: 'إعادة المسح',
+                    onTap: () async {
+                      _showToast('جاري المسح...');
+                      await _restartNearby(force: true);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CurrentLocationMapScreen extends StatefulWidget {
+  final Position? initialPos;
+  final LatLng? target;
+  final String targetLabel;
+  final String trendText;
+
+  const _CurrentLocationMapScreen({
+    required this.initialPos,
+    required this.target,
+    required this.targetLabel,
+    required this.trendText,
+  });
+
+  @override
+  State<_CurrentLocationMapScreen> createState() =>
+      _CurrentLocationMapScreenState();
+}
+
+class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
+  final MapController _mapController = MapController();
+  Position? _livePos;
+  bool _locating = false;
+  String _gpsStatus = 'جاري تحديد موقعك الحقيقي عبر GPS...';
+
+  @override
+  void initState() {
+    super.initState();
+    _livePos = widget.initialPos;
+    if (_livePos != null) {
+      _gpsStatus =
+          'موقع حقيقي • دقة ±${_livePos!.accuracy.toStringAsFixed(0)} م';
+    }
+    unawaited(_refreshGps());
+  }
+
+  Future<void> _refreshGps() async {
+    if (_locating) return;
+    setState(() {
+      _locating = true;
+      _gpsStatus = 'جاري تحديث موقعك الحقيقي عبر GPS...';
+    });
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() => _gpsStatus = 'خدمة الموقع (GPS) متوقفة على الهاتف');
+        }
+        return;
+      }
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() => _gpsStatus = 'صلاحية الموقع غير مفعّلة');
+        }
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 8),
+      );
+      if (!mounted) return;
+      setState(() {
+        _livePos = pos;
+        _gpsStatus = 'موقع حقيقي • دقة ±${pos.accuracy.toStringAsFixed(0)} م';
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        try {
+          _mapController.move(LatLng(pos.latitude, pos.longitude), 15);
+        } catch (_) {}
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _gpsStatus = 'تعذّر التقاط إشارة GPS حاليًا');
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasMyPos = _livePos != null;
+    final center = hasMyPos
+        ? LatLng(_livePos!.latitude, _livePos!.longitude)
+        : widget.target;
+
+    final markers = <Marker>[];
+    if (hasMyPos) {
+      markers.add(
+        Marker(
+          point: LatLng(_livePos!.latitude, _livePos!.longitude),
+          width: 96,
+          height: 58,
+          child: Column(
+            children: [
+              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 28),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF121212).withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.cyanAccent, width: 1),
+                ),
+                child: const Text(
+                  'موقعك الحالي',
+                  style: TextStyle(
+                    color: Colors.cyanAccent,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (widget.target != null) {
+      markers.add(
+        Marker(
+          point: widget.target!,
+          width: 86,
+          height: 54,
+          child: Column(
+            children: [
+              const Icon(Icons.sos, color: Color(0xFFD32F2F), size: 28),
+              Text(widget.targetLabel,
+                  style: const TextStyle(color: Colors.white, fontSize: 10)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF121212),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: const Text('خريطة الموقع الحالي',
+              style: TextStyle(color: Colors.white, fontSize: 16)),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh, color: Colors.cyanAccent),
+              onPressed: () => unawaited(_refreshGps()),
+            ),
+            if (center != null)
+              IconButton(
+                icon: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
+                onPressed: () async {
+                  final uri = Uri.parse(
+                    'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
+                  );
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                },
+              ),
+          ],
+        ),
+        body: Column(
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              color: const Color(0xFF1E1E1E),
+              child: Text(
+                widget.target != null
+                    ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText} • $_gpsStatus'
+                    : _gpsStatus,
+                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+              ),
+            ),
+            Expanded(
+              child: center == null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.location_searching,
+                                color: Colors.cyanAccent, size: 42),
+                            const SizedBox(height: 10),
+                            Text(
+                              _locating
+                                  ? 'جاري التقاط موقعك الحقيقي...'
+                                  : _gpsStatus,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 13),
+                            ),
+                            const SizedBox(height: 14),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF1E88E5)),
+                              onPressed: () => unawaited(_refreshGps()),
+                              icon: const Icon(Icons.my_location,
+                                  color: Colors.white),
+                              label: const Text('إعادة محاولة تحديد الموقع',
+                                  style: TextStyle(color: Colors.white)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : FlutterMap(
+                      mapController: _mapController,
+                      options:
+                          MapOptions(initialCenter: center, initialZoom: 15),
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.elnaseh.app',
+                        ),
+                        if (hasMyPos && widget.target != null)
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: [
+                                  LatLng(_livePos!.latitude, _livePos!.longitude),
+                                  widget.target!,
+                                ],
+                                strokeWidth: 3.5,
+                                color: const Color(0xFFD32F2F),
+                              ),
+                            ],
+                          ),
+                        MarkerLayer(markers: markers),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SweepPainter extends CustomPainter {
+  final double angle;
+  final double scale;
+  const _SweepPainter(this.angle, this.scale);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width / 2;
+    final bg = Paint()..color = const Color(0xFF0E383A).withValues(alpha: 0.68);
+    canvas.drawCircle(c, r, bg);
+
+    final ring = Paint()
+      ..color = Colors.cyanAccent.withValues(alpha: 0.25)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    canvas.drawCircle(c, r * 0.35 * scale, ring);
+    canvas.drawCircle(c, r * 0.68 * scale, ring);
+    canvas.drawCircle(c, r, ring);
+
+    final sweep = Paint()
+      ..shader = SweepGradient(
+        center: Alignment.center,
+        endAngle: pi / 2,
+        colors: [
+          Colors.black.withValues(alpha: 0.45),
+          const Color(0xFF1E88E5).withValues(alpha: 0.28),
+        ],
+        transform: GradientRotation(angle),
+      ).createShader(Rect.fromCircle(center: c, radius: r));
+    canvas.drawCircle(c, r, sweep);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SweepPainter old) =>
+      old.angle != angle || old.scale != scale;
+}
