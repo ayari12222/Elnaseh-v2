@@ -147,9 +147,9 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
 
-  final targets = List>.empty(growable: true);
-  final linkedEndpoints = List<String>.empty(growable: true);
-  final connectingEndpoints = List<String>.empty(growable: true);
+  final targets = >[];
+  final linkedEndpoints = <String>[];
+  final connectingEndpoints = <String>[];
   final processedIds = LinkedHashSet<String>();
   final processedAckKeys = LinkedHashSet<String>();
   final uploadedOnlineIds = LinkedHashSet<String>();
@@ -159,7 +159,7 @@ class _RadarScreenState extends State<RadarScreen>
   final storeForwardQueue = <String, MeshPacket>{};
   final onlinePeers = <String, Map<String, dynamic>>{};
   final trustMap = <String, Map<String, dynamic>>{};
-  final messageLog = List<SosMessage>.empty(growable: true);
+  final messageLog = <SosMessage>[];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
 
@@ -412,7 +412,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (rawKey != null && rawKey.trim().isNotEmpty) {
       final normalized = _normalizeKey(rawKey);
       if (normalized.isEmpty) {
-        _showToast('المفتاح قصير أو غير صالح (16 حرفًا على الأقل)');
+        _showToast('المفتاح قصير أو غير صالح 16 حرفا على الأقل');
         return;
       }
       _sharedKey = normalized;
@@ -457,8 +457,8 @@ class _RadarScreenState extends State<RadarScreen>
                   children: [
                     Text(
                       _hasActiveKey
-                          ? 'الحالة: مفتاح تشفير خاص مفعّل (قريب + بوابة عالمية)'
-                          : 'الحالة: لا يوجد مفتاح مفعّل (التشفير غير مهيأ بعد)',
+                          ? 'الحالة: مفتاح تشفير خاص مفعل قريب زائد بوابة عالمية'
+                          : 'الحالة: لا يوجد مفتاح مفعل التشفير غير مهيأ بعد',
                       style: TextStyle(
                         color: _hasActiveKey
                             ? Colors.lightGreenAccent
@@ -469,7 +469,7 @@ class _RadarScreenState extends State<RadarScreen>
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'ولّد مفتاحاً عشوائياً جديداً لمشاركته بأمان مع أجهزتك، أو الصق مفتاحاً مشتركاً لربط الأجهزة محلياً وعالمياً:',
+                      'ولد مفتاحا عشوائيا جديدا لمشاركته بأمان مع أجهزتك، أو الصق مفتاحا مشتركا لربط الأجهزة محليا وعالميا:',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
@@ -526,7 +526,7 @@ class _RadarScreenState extends State<RadarScreen>
                       style:
                           const TextStyle(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
-                        hintText: 'الصق مفتاح التشفير هنا...',
+                        hintText: 'الصق مفتاح التشفير هنا',
                         hintStyle: const TextStyle(color: Colors.white38),
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.paste,
@@ -546,7 +546,7 @@ class _RadarScreenState extends State<RadarScreen>
                       const Padding(
                         padding: EdgeInsets.only(top: 6),
                         child: Text(
-                          'تحذير: المفتاح المدخل قصير نسبيًا؛ يُفضّل مفتاح عشوائي أطول (24 حرفًا أو أكثر) لأمان أقوى.',
+                          'تحذير: المفتاح المدخل قصير نسبيا؛ يفضل مفتاح عشوائي أطول 24 حرفا أو أكثر لأمان أقوى.',
                           style: TextStyle(
                               color: Colors.amberAccent, fontSize: 11),
                         ),
@@ -737,11 +737,11 @@ class _RadarScreenState extends State<RadarScreen>
     if (_lastDistanceMeters != null) {
       final diff = _lastDistanceMeters! - d;
       if (diff > 2.5) {
-        _moveTrend = 'تقترب نحوه (-${_fmtDist(diff)})';
+        _moveTrend = 'تقترب نحوه ناقص ${_fmtDist(diff)}';
       } else if (diff < -2.5) {
-        _moveTrend = 'تبتعد عنه (+${_fmtDist(diff.abs())})';
+        _moveTrend = 'تبتعد عنه زائد ${_fmtDist(diff.abs())}';
       } else {
-        _moveTrend = 'ثابت حاليًا';
+        _moveTrend = 'ثابت حاليا';
       }
     }
     _lastDistanceMeters = d;
@@ -751,7 +751,7 @@ class _RadarScreenState extends State<RadarScreen>
     _trackedName = name;
     _trackedPoint = pt;
     _lastDistanceMeters = null;
-    _moveTrend = 'جاري حساب المسافة الحقيقية...';
+    _moveTrend = 'جاري حساب المسافة الحقيقية';
     if (mounted) setState(() {});
     await _fetchLocation();
     if (_myPosition != null) {
@@ -845,7 +845,7 @@ class _RadarScreenState extends State<RadarScreen>
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
             _logDebug('Found peer: $cleanName ($id)');
-            _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبًا', null);
+            _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null);
             HapticFeedback.selectionClick();
             _showToast('تم العثور على جهاز قريب: $cleanName');
           }
@@ -965,7 +965,7 @@ class _RadarScreenState extends State<RadarScreen>
     final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
     _upsertPeer(id: id, name: cleanName, connected: false);
     if (!existed) {
-      _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبًا', null);
+      _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null);
       HapticFeedback.selectionClick();
       _showToast('تم العثور على جهاز قريب: $cleanName');
     }
@@ -992,7 +992,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet<String>());
       _upsertPeer(id: id, name: name, connected: true);
-      _addTrust(name, 'قريب', 92, 'متصل قريبًا', null);
+      _addTrust(name, 'قريب', 92, 'متصل قريبا', null);
       _flushStoreForward(targetEndpoint: id);
     } else {
       linkedEndpoints.remove(id);
@@ -1279,7 +1279,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (!existedOnline) {
         HapticFeedback.selectionClick();
-        _showToast('تم العثور على جهاز مقترن عن بُعد: ${pkt.senderName}');
+        _showToast('تم العثور على جهاز مقترن عن بعد: ${pkt.senderName}');
       }
     }
 
@@ -1434,7 +1434,7 @@ class _RadarScreenState extends State<RadarScreen>
     final msg = pendingSos.removeFirst();
     unawaited(_startReceiveAlert());
 
-    String infoLine = '🕒 ${_fmtTime(msg.timestampMs)}';
+    String infoLine = 'وقت ${_fmtTime(msg.timestampMs)}';
     if (_myPosition != null && msg.lat != null && msg.lng != null) {
       final m = Geolocator.distanceBetween(
         _myPosition!.latitude,
@@ -1448,9 +1448,9 @@ class _RadarScreenState extends State<RadarScreen>
         msg.lat!,
         msg.lng!,
       );
-      infoLine += ' • ${_fmtDist(m)} • ${_dirName(deg)}';
+      infoLine += ' - ${_fmtDist(m)} - ${_dirName(deg)}';
     } else {
-      infoLine += ' • إحداثيات GPS غير متوفرة';
+      infoLine += ' - إحداثيات GPS غير متوفرة';
     }
     final hasVoice = voiceCache[msg.id] != null;
 
@@ -1528,7 +1528,7 @@ class _RadarScreenState extends State<RadarScreen>
   Future<void> _sendSos() async {
     if (_isSending) return;
     if (!_hasActiveKey) {
-      _showToast('يرجى ضبط مفتاح التشفير المشترك أولاً قبل إرسال الاستغاثة');
+      _showToast('يرجى ضبط مفتاح التشفير المشترك أولا قبل إرسال الاستغاثة');
       await _openPairingDialog();
       return;
     }
@@ -1579,7 +1579,7 @@ class _RadarScreenState extends State<RadarScreen>
 
             return AlertDialog(
               backgroundColor: _cardDark,
-              title: const Text('إرسال استغاثة SOS مشفّرة',
+              title: const Text('إرسال استغاثة SOS مشفرة',
                   style: TextStyle(color: Colors.white)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1590,7 +1590,7 @@ class _RadarScreenState extends State<RadarScreen>
                     autofocus: true,
                     style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      hintText: 'اكتب وصف الحالة أو سجّل رسالة صوتية...',
+                      hintText: 'اكتب وصف الحالة أو سجل رسالة صوتية',
                       hintStyle: TextStyle(color: Colors.white38),
                     ),
                   ),
@@ -1633,7 +1633,7 @@ class _RadarScreenState extends State<RadarScreen>
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(
-                        'تم تسجيل مقطع صوتي (${(voiceBytes!.length / 1024).toStringAsFixed(1)} ك.ب)',
+                        'تم تسجيل مقطع صوتي ${(voiceBytes!.length / 1024).toStringAsFixed(1)} كب',
                         style: const TextStyle(
                             color: Colors.lightGreenAccent, fontSize: 11),
                       ),
@@ -1691,7 +1691,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     final packed = _packPayload(result.text, voice: result.voice);
     if (packed == null) {
-      _showToast('تعذّر تشفير الرسالة: لا يوجد مفتاح مفعّل');
+      _showToast('تعذر تشفير الرسالة: لا يوجد مفتاح مفعل');
       return;
     }
 
@@ -1724,7 +1724,7 @@ class _RadarScreenState extends State<RadarScreen>
       0,
       SosMessage(
         id: id,
-        sender: 'أنا (${_fmtTime(now)})',
+        sender: 'أنا ${_fmtTime(now)}',
         ttl: _maxTtl,
         content: displayBody,
         timestampMs: now,
@@ -1751,7 +1751,7 @@ class _RadarScreenState extends State<RadarScreen>
         textDirection: TextDirection.rtl,
         child: AlertDialog(
           backgroundColor: _cardDark,
-          title: Text('الأرشيف (${messageLog.length})',
+          title: Text('الأرشيف ${messageLog.length}',
               style: const TextStyle(color: Colors.white, fontSize: 16)),
           content: SizedBox(
             width: double.maxFinite,
@@ -1767,7 +1767,7 @@ class _RadarScreenState extends State<RadarScreen>
                       final m = messageLog[i];
                       final hasV = voiceCache[m.id] != null;
                       return ListTile(
-                        title: Text('${m.sender} • ${_fmtTime(m.timestampMs)}',
+                        title: Text('${m.sender} - ${_fmtTime(m.timestampMs)}',
                             style: const TextStyle(
                                 color: Colors.cyanAccent, fontSize: 12)),
                         subtitle: Text(m.content,
@@ -1866,7 +1866,7 @@ class _RadarScreenState extends State<RadarScreen>
                     items: const [
                       DropdownMenuItem(
                         value: 'all',
-                        child: Text('ظاهر للجميع (الافتراضي)'),
+                        child: Text('ظاهر للجميع'),
                       ),
                       DropdownMenuItem(
                         value: 'selected',
@@ -1909,8 +1909,8 @@ class _RadarScreenState extends State<RadarScreen>
                         style: TextStyle(color: Colors.white, fontSize: 13)),
                     subtitle: Text(
                       _hasActiveKey
-                          ? 'مفتاح خاص مفعّل • احتفاظ 72 ساعة'
-                          : 'غير مفعّل — مطلوب قبل الإرسال أو الفك',
+                          ? 'مفتاح خاص مفعل - احتفاظ 72 ساعة'
+                          : 'غير مفعل - مطلوب قبل الإرسال أو الفك',
                       style: TextStyle(
                         color: _hasActiveKey
                             ? Colors.lightGreenAccent
@@ -1942,7 +1942,7 @@ class _RadarScreenState extends State<RadarScreen>
                   SwitchListTile(
                     value: online,
                     activeColor: _royalBlue,
-                    title: const Text('البوابة العالمية (Global Gateway)',
+                    title: const Text('البوابة العالمية',
                         style: TextStyle(color: Colors.white)),
                     onChanged: (v) => setLocal(() => online = v),
                   ),
@@ -1959,7 +1959,7 @@ class _RadarScreenState extends State<RadarScreen>
                     child: const Padding(
                       padding: EdgeInsets.all(10),
                       child: Text(
-                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميًا عبر البوابة مشفّرة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
+                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميا عبر البوابة مشفرة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
                         style: TextStyle(color: Colors.amberAccent, fontSize: 11),
                       ),
                     ),
@@ -1981,7 +1981,7 @@ class _RadarScreenState extends State<RadarScreen>
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
                   final parsedAllowed = allowedCtrl.text
-                      .split(RegExp(r'[,\s،]+'))
+                      .split(RegExp(r'[,\s]+'))
                       .map((e) => e.trim().toUpperCase())
                       .where((e) => e.isNotEmpty)
                       .toList();
@@ -2010,7 +2010,8 @@ class _RadarScreenState extends State<RadarScreen>
                     _isOnline = false;
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
-                  _showToast('تم حفظ وضع الظهور: ${_visibilityModeLabel(visMode)}');
+                  _showToast(
+                      'تم حفظ وضع الظهور: ${_visibilityModeLabel(visMode)}');
                 },
                 child: const Text('حفظ', style: TextStyle(color: Colors.white)),
               ),
@@ -2121,8 +2122,8 @@ class _RadarScreenState extends State<RadarScreen>
     final onlineCount = onlinePeers.length;
     final foundCount = nearbyCount + onlineCount;
     final searchText = foundCount == 0
-        ? 'جاري المسح...'
-        : 'قريب: $nearbyCount • عالمي: $onlineCount';
+        ? 'جاري المسح'
+        : 'قريب: $nearbyCount - عالمي: $onlineCount';
     final latestMsg = messageLog.isNotEmpty ? messageLog.first : null;
     final media = MediaQuery.of(context);
     final bottomPad =
@@ -2248,7 +2249,7 @@ class _RadarScreenState extends State<RadarScreen>
                         Text(
                           _hasActiveKey
                               ? searchText
-                              : 'اضبط مفتاح التشفير أولاً',
+                              : 'اضبط مفتاح التشفير أولا',
                           style: TextStyle(
                             color: _hasActiveKey
                                 ? Colors.cyanAccent
@@ -2260,7 +2261,7 @@ class _RadarScreenState extends State<RadarScreen>
                       ],
                     ),
                     Text(
-                      '${_radarVisibilityMode == 'none' ? 'مخفي' : _visibilityModeLabel(_radarVisibilityMode)} • ${_isOnline ? 'عالمي' : 'قريب'}',
+                      '${_radarVisibilityMode == 'none' ? 'مخفي' : _visibilityModeLabel(_radarVisibilityMode)} - ${_isOnline ? 'عالمي' : 'قريب'}',
                       style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 11,
@@ -2298,7 +2299,7 @@ class _RadarScreenState extends State<RadarScreen>
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'تتبع: $_trackedName • $_moveTrend',
+                            'تتبع: $_trackedName - $_moveTrend',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -2405,8 +2406,8 @@ class _RadarScreenState extends State<RadarScreen>
                             final statusLabel = dist != null
                                 ? _fmtDist(dist)
                                 : (conn
-                                    ? 'متصل • بلا موقع'
-                                    : 'مكتشف • بلا موقع');
+                                    ? 'متصل - بلا موقع'
+                                    : 'مكتشف - بلا موقع');
                             return Transform.translate(
                               offset: Offset(cos(ang) * rad, sin(ang) * rad),
                               child: Column(
@@ -2520,7 +2521,7 @@ class _RadarScreenState extends State<RadarScreen>
                         icon: const Icon(Icons.sos,
                             color: Colors.white, size: 22),
                         label: Text(
-                          _isSending ? 'جاري الإرسال...' : 'إرسال استغاثة SOS',
+                          _isSending ? 'جاري الإرسال' : 'إرسال استغاثة SOS',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 15,
@@ -2543,7 +2544,7 @@ class _RadarScreenState extends State<RadarScreen>
                     color: Colors.lightGreenAccent,
                     tooltip: 'إعادة المسح',
                     onTap: () async {
-                      _showToast('جاري المسح...');
+                      _showToast('جاري المسح');
                       await _restartNearby(force: true);
                     },
                   ),
@@ -2579,7 +2580,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
   final MapController _mapController = MapController();
   Position? _livePos;
   bool _locating = false;
-  String _gpsStatus = 'جاري تحديد موقعك الحقيقي عبر GPS...';
+  String _gpsStatus = 'جاري تحديد موقعك الحقيقي عبر GPS';
 
   @override
   void initState() {
@@ -2587,7 +2588,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
     _livePos = widget.initialPos;
     if (_livePos != null) {
       _gpsStatus =
-          'موقع حقيقي • دقة ±${_livePos!.accuracy.toStringAsFixed(0)} م';
+          'موقع حقيقي - دقة ${_livePos!.accuracy.toStringAsFixed(0)} م';
     }
     unawaited(_refreshGps());
   }
@@ -2596,13 +2597,13 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
     if (_locating) return;
     setState(() {
       _locating = true;
-      _gpsStatus = 'جاري تحديث موقعك الحقيقي عبر GPS...';
+      _gpsStatus = 'جاري تحديث موقعك الحقيقي عبر GPS';
     });
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
         if (mounted) {
-          setState(() => _gpsStatus = 'خدمة الموقع (GPS) متوقفة على الهاتف');
+          setState(() => _gpsStatus = 'خدمة الموقع متوقفة على الهاتف');
         }
         return;
       }
@@ -2610,7 +2611,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
       if (perm == LocationPermission.denied ||
           perm == LocationPermission.deniedForever) {
         if (mounted) {
-          setState(() => _gpsStatus = 'صلاحية الموقع غير مفعّلة');
+          setState(() => _gpsStatus = 'صلاحية الموقع غير مفعلة');
         }
         return;
       }
@@ -2621,7 +2622,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
       if (!mounted) return;
       setState(() {
         _livePos = pos;
-        _gpsStatus = 'موقع حقيقي • دقة ±${pos.accuracy.toStringAsFixed(0)} م';
+        _gpsStatus = 'موقع حقيقي - دقة ${pos.accuracy.toStringAsFixed(0)} م';
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -2631,7 +2632,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
       });
     } catch (_) {
       if (mounted) {
-        setState(() => _gpsStatus = 'تعذّر التقاط إشارة GPS حاليًا');
+        setState(() => _gpsStatus = 'تعذر التقاط إشارة GPS حاليا');
       }
     } finally {
       if (mounted) setState(() => _locating = false);
@@ -2728,7 +2729,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
               color: const Color(0xFF1E1E1E),
               child: Text(
                 widget.target != null
-                    ? 'الطريق إلى ${widget.targetLabel} • ${widget.trendText} • $_gpsStatus'
+                    ? 'الطريق إلى ${widget.targetLabel} - ${widget.trendText} - $_gpsStatus'
                     : _gpsStatus,
                 style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
@@ -2746,7 +2747,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                             const SizedBox(height: 10),
                             Text(
                               _locating
-                                  ? 'جاري التقاط موقعك الحقيقي...'
+                                  ? 'جاري التقاط موقعك الحقيقي'
                                   : _gpsStatus,
                               textAlign: TextAlign.center,
                               style: const TextStyle(
