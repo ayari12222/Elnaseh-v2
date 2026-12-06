@@ -147,9 +147,9 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
 
-  final targets = >[];
-  final linkedEndpoints = <String>[];
-  final connectingEndpoints = <String>[];
+  final List targets = [];
+  final List linkedEndpoints = [];
+  final List connectingEndpoints = [];
   final processedIds = LinkedHashSet<String>();
   final processedAckKeys = LinkedHashSet<String>();
   final uploadedOnlineIds = LinkedHashSet<String>();
@@ -159,7 +159,7 @@ class _RadarScreenState extends State<RadarScreen>
   final storeForwardQueue = <String, MeshPacket>{};
   final onlinePeers = <String, Map<String, dynamic>>{};
   final trustMap = <String, Map<String, dynamic>>{};
-  final messageLog = <SosMessage>[];
+  final List messageLog = [];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
 
@@ -370,7 +370,7 @@ class _RadarScreenState extends State<RadarScreen>
     final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
       _allowedRadarFriendIds = prefAllowed
-          .map((e) => e.trim().toUpperCase())
+          .map((e) => e.toString().trim().toUpperCase())
           .where((e) => e.isNotEmpty)
           .toList();
     }
@@ -900,7 +900,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _recomputeAngles() {
-    final n = max(1, targets.length);
+    final int n = max<int>(1, targets.length);
     for (int i = 0; i < targets.length; i++) {
       final t = targets[i];
       t['angle'] = (i * (2 * pi / n)) - (pi / 2);
@@ -949,7 +949,7 @@ class _RadarScreenState extends State<RadarScreen>
     trustMap[name] = {
       'name': name,
       'source': source,
-      'score': max(prev, score).clamp(0, 100),
+      'score': max<int>(prev, score).clamp(0, 100),
       'status': status,
       'point': pt ?? prevPt,
     };
@@ -2127,7 +2127,7 @@ class _RadarScreenState extends State<RadarScreen>
     final latestMsg = messageLog.isNotEmpty ? messageLog.first : null;
     final media = MediaQuery.of(context);
     final bottomPad =
-        max(media.padding.bottom, media.viewPadding.bottom) + 22.0;
+        max<double>(media.padding.bottom, media.viewPadding.bottom) + 22.0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
