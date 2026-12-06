@@ -57,7 +57,7 @@ class TrustedChatService {
   static final TrustedChatService instance = TrustedChatService._();
 
   static const String ownerId = 'NS-OWNER-01';
-  static const String ownerName = 'أحمد';
+  static const String ownerName = 'احمد';
 
   UserAccount? _currentAccount;
   StreamSubscription? _meshSubscription;
@@ -71,7 +71,8 @@ class TrustedChatService {
 
   Map<String, List<TrustedChatMessage>> get allThreads {
     return _threads.map(
-      (key, value) => MapEntry(key, List<TrustedChatMessage>.unmodifiable(value)),
+      (key, value) =>
+          MapEntry(key, List<TrustedChatMessage>.unmodifiable(value)),
     );
   }
 
@@ -93,28 +94,29 @@ class TrustedChatService {
     _meshSubscription?.cancel();
     try {
       _meshSubscription = meshNetwork.onMessage.listen((msg) {
-        final rawPayload = msg.payload?.toString() ?? '';
+        final rawPayload = msg.payload.toString();
         if (rawPayload.isEmpty) return;
 
-        final senderId =
-            (msg.senderId ?? msg.senderName ?? 'PEER').toString().trim().toUpperCase();
-        final senderName =
-            (msg.senderName ?? senderId).toString().trim();
+        final senderId = msg.senderName.toString().trim().toUpperCase();
+        final senderName = msg.senderName.toString().trim();
 
         final incoming = TrustedChatMessage(
           id: '${DateTime.now().microsecondsSinceEpoch}_$senderId',
-          senderId: senderId,
-          senderName: senderName.isNotEmpty ? senderName : senderId,
+          senderId: senderId.isNotEmpty ? senderId : 'PEER',
+          senderName: senderName.isNotEmpty ? senderName : 'مستخدم',
           receiverId: (_currentAccount?.userId ?? ownerId).toUpperCase(),
           text: rawPayload,
           timestamp: DateTime.now(),
           isOutgoing: false,
         );
 
-        _appendMessage(threadKey: senderId, message: incoming);
+        _appendMessage(
+          threadKey: incoming.senderId,
+          message: incoming,
+        );
       });
     } catch (e) {
-      debugPrint('❌ TrustedChatService listen error: $e');
+      debugPrint('TrustedChatService listen error: $e');
     }
   }
 
@@ -154,7 +156,7 @@ class TrustedChatService {
 
       _emitThreads();
     } catch (e) {
-      debugPrint('❌ TrustedChatService load error: $e');
+      debugPrint('TrustedChatService load error: $e');
     }
   }
 
@@ -170,7 +172,7 @@ class TrustedChatService {
       };
       await file.writeAsString(jsonEncode(payload), flush: true);
     } catch (e) {
-      debugPrint('❌ TrustedChatService save error: $e');
+      debugPrint('TrustedChatService save error: $e');
     }
   }
 
@@ -213,13 +215,9 @@ class TrustedChatService {
     _appendMessage(threadKey: cleanTargetId, message: outgoing);
 
     try {
-      await meshNetwork.sendMessage(
-        targetUserId: cleanTargetId,
-        payload: cleanText,
-      );
-    } catch (e) {
-      debugPrint('❌ TrustedChatService send error: $e');
-    }
+      final dynamic mesh = meshNetwork;
+      await mesh.broadcast(cleanText);
+    } catch (_) {}
 
     return true;
   }
