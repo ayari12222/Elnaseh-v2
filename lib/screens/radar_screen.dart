@@ -232,6 +232,11 @@ class _RadarScreenState extends State<RadarScreen>
       _userName.trim().isEmpty ? 'مستخدم' : _userName.trim();
 
   String get _advName {
+    if (_radarVisibilityMode == 'none') {
+      final idPart =
+          _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId;
+      return 'E_${idPart}_HIDDEN';
+    }
     final idPart =
         _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId;
     final prefix = 'E_${idPart}_';
@@ -296,6 +301,39 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
+  Future<void> _saveVisibilityProfile({
+    required String mode,
+    required List<String> allowedIds,
+  }) async {
+    _radarVisibilityMode = mode;
+    _allowedRadarFriendIds = allowedIds
+        .map((e) => e.trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('radarVisibilityMode', _radarVisibilityMode);
+      await prefs.setStringList(
+          'allowedRadarFriendIds', _allowedRadarFriendIds);
+
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/elnaseh_audience_identity.json');
+      Map<String, dynamic> map = {};
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            map = decoded;
+          }
+        }
+      }
+      map['radarVisibilityMode'] = _radarVisibilityMode;
+      map['allowedRadarFriendIds'] = _allowedRadarFriendIds;
+      await file.writeAsString(jsonEncode(map), flush: true);
+    } catch (_) {}
+  }
+
   bool _canBroadcastPresenceToTarget({String? targetFriendId}) {
     if (_radarVisibilityMode == 'all') return true;
     if (_radarVisibilityMode == 'none') return false;
@@ -307,11 +345,35 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
+  String _visibilityModeLabel(String mode) {
+    switch (mode) {
+      case 'none':
+        return 'مخفي بالكامل';
+      case 'selected':
+        return 'أصدقاء محددون (${_allowedRadarFriendIds.length})';
+      case 'all':
+      default:
+        return 'ظاهر للجميع';
+    }
+  }
+
   Future<void> _initAll() async {
     final prefs = await SharedPreferences.getInstance();
     _userName = (prefs.getString('userName') ?? 'مستخدم').trim();
     if (_userName.isEmpty) _userName = 'مستخدم';
     await _loadIdentityProfile();
+
+    final prefMode = (prefs.getString('radarVisibilityMode') ?? '').trim();
+    if (prefMode == 'all' || prefMode == 'selected' || prefMode == 'none') {
+      _radarVisibilityMode = prefMode;
+    }
+    final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
+    if (prefAllowed != null && prefAllowed.isNotEmpty) {
+      _allowedRadarFriendIds = prefAllowed
+          .map((e) => e.trim().toUpperCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
 
     _deviceId = prefs.getString('deviceId') ??
         CryptoHelper.generateRandomKey().substring(0, 8);
@@ -755,17 +817,19 @@ class _RadarScreenState extends State<RadarScreen>
     _isAdvertising = false;
     _isScanning = false;
 
-    try {
-      await Nearby().startAdvertising(
-        _advName,
-        strategy,
-        onConnectionInitiated: _onConnectInit,
-        onConnectionResult: _onConnectResult,
-        onDisconnected: _onDisconnect,
-        serviceId: serviceId,
-      );
-      _isAdvertising = true;
-    } catch (_) {}
+    if (_canBroadcastPresenceToTarget()) {
+      try {
+        await Nearby().startAdvertising(
+          _advName,
+          strategy,
+          onConnectionInitiated: _onConnectInit,
+          onConnectionResult: _onConnectResult,
+          onDisconnected: _onDisconnect,
+          serviceId: serviceId,
+        );
+        _isAdvertising = true;
+      } catch (_) {}
+    }
 
     await Future.delayed(const Duration(milliseconds: 350));
 
@@ -822,7 +886,9 @@ class _RadarScreenState extends State<RadarScreen>
 
       final shouldCycleMesh =
           !_batterySaver && targets.length >= 6 && (_healthTickCount % 12 == 0);
-      if (!_isAdvertising || !_isScanning || shouldCycleMesh) {
+      if ((!_isAdvertising && _canBroadcastPresenceToTarget()) ||
+          !_isScanning ||
+          shouldCycleMesh) {
         await _restartNearby(force: shouldCycleMesh);
       }
       for (final t in List.of(targets)) {
@@ -1753,6 +1819,10 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _openSettings() async {
     final nameCtrl = TextEditingController(text: _effectiveName);
+    final allowedCtrl = TextEditingController(
+      text: _allowedRadarFriendIds.join(', '),
+    );
+    String visMode = _radarVisibilityMode;
     int ttl = _maxTtl;
     bool online = _onlineEnabled;
     bool saver = _batterySaver;
@@ -1768,6 +1838,7 @@ class _RadarScreenState extends State<RadarScreen>
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   TextField(
                     controller: nameCtrl,
@@ -1777,6 +1848,54 @@ class _RadarScreenState extends State<RadarScreen>
                       labelStyle: TextStyle(color: Colors.cyanAccent),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'الظهور والإخفاء على الرادار',
+                    style: TextStyle(
+                      color: Colors.cyanAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  DropdownButton<String>(
+                    value: visMode,
+                    isExpanded: true,
+                    dropdownColor: _cardDark,
+                    style: const TextStyle(color: Colors.white),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'all',
+                        child: Text('ظاهر للجميع (الافتراضي)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'selected',
+                        child: Text('ظاهر لأصدقاء محددين فقط'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'none',
+                        child: Text('مخفي بالكامل عن الرادار'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => visMode = v);
+                    },
+                  ),
+                  if (visMode == 'selected') ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: allowedCtrl,
+                      style:
+                          const TextStyle(color: Colors.white, fontSize: 12),
+                      decoration: const InputDecoration(
+                        labelText: 'معرفات الأصدقاء المسموح لهم',
+                        hintText: 'مثال: ID1, ID2',
+                        hintStyle: TextStyle(color: Colors.white38),
+                        labelStyle:
+                            TextStyle(color: Colors.amberAccent, fontSize: 12),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -1861,10 +1980,19 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
+                  final parsedAllowed = allowedCtrl.text
+                      .split(RegExp(r'[,\s،]+'))
+                      .map((e) => e.trim().toUpperCase())
+                      .where((e) => e.isNotEmpty)
+                      .toList();
                   await prefs.setString('userName', clean);
                   await prefs.setInt('maxTtl', ttl);
                   await prefs.setBool('onlineRadarEnabled', online);
                   await prefs.setBool('batterySaver', saver);
+                  await _saveVisibilityProfile(
+                    mode: visMode,
+                    allowedIds: parsedAllowed,
+                  );
                   if (!mounted) return;
                   setState(() {
                     _userName = clean;
@@ -1882,6 +2010,7 @@ class _RadarScreenState extends State<RadarScreen>
                     _isOnline = false;
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
+                  _showToast('تم حفظ وضع الظهور: ${_visibilityModeLabel(visMode)}');
                 },
                 child: const Text('حفظ', style: TextStyle(color: Colors.white)),
               ),
@@ -1891,6 +2020,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
     } finally {
       nameCtrl.dispose();
+      allowedCtrl.dispose();
     }
   }
 
@@ -2130,10 +2260,10 @@ class _RadarScreenState extends State<RadarScreen>
                       ],
                     ),
                     Text(
-                      '${_hasActiveKey ? 'مشفّر' : 'بلا مفتاح'} • ${_isOnline ? 'عالمي' : 'قريب'}',
+                      '${_radarVisibilityMode == 'none' ? 'مخفي' : _visibilityModeLabel(_radarVisibilityMode)} • ${_isOnline ? 'عالمي' : 'قريب'}',
                       style: const TextStyle(
                           color: Colors.white70,
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w500),
                     ),
                   ],
