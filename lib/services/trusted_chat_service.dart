@@ -78,6 +78,9 @@ class TrustedChatService {
   TrustedChatService._();
   static final TrustedChatService instance = TrustedChatService._();
 
+  static const String ownerUserId = 'NS-OWNER-01';
+  static const String ownerDisplayName = 'أحمد';
+
   static const String _chatPrefix = 'NS_ENC_DM:';
   static const List<int> _cipherKey = <int>[
     0x4E, 0x53, 0x2D, 0x45, 0x4C, 0x4E, 0x41, 0x53,
@@ -98,6 +101,9 @@ class TrustedChatService {
   Stream<String> get onThreadUpdated => _threadUpdatedController.stream;
   Stream<void> get onFriendsUpdated => _friendsUpdatedController.stream;
 
+  String get activeOwnerId => ownerUserId;
+  String get activeOwnerName => ownerDisplayName;
+
   List<SavedFriend> get savedFriends {
     final list = _savedFriends.values.toList();
     list.sort((a, b) => b.addedAt.compareTo(a.addedAt));
@@ -106,9 +112,7 @@ class TrustedChatService {
 
   Future<File> _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
-    final ownerSuffix =
-        (_currentAccount?.userId ?? 'default').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-    return File('${dir.path}/elnaseh_trusted_chat_$ownerSuffix.json');
+    return File('${dir.path}/elnaseh_trusted_chat_$ownerUserId.json');
   }
 
   Future<void> _loadLocalStorage() async {
@@ -164,6 +168,7 @@ class TrustedChatService {
       });
 
       final payload = jsonEncode({
+        'ownerId': ownerUserId,
         'friends': _savedFriends.values.map((f) => f.toJson()).toList(),
         'threads': threadsJson,
       });
@@ -177,10 +182,8 @@ class TrustedChatService {
     required String friendId,
     required String displayName,
   }) async {
-    final me = _currentAccount;
     final cleanId = friendId.trim().toUpperCase();
     if (cleanId.isEmpty) return;
-    if (me != null && cleanId == me.userId.toUpperCase()) return;
 
     await _loadLocalStorage();
 
@@ -195,29 +198,21 @@ class TrustedChatService {
       addedAt: existing?.addedAt ?? DateTime.now(),
     );
 
-    if (me != null) {
-      try {
-        await ContactsService.instance.addOrUpdateContact(
-          ownerUserId: me.userId,
-          friendId: cleanId,
-          displayName: cleanName,
-          isTrusted: true,
-        );
-      } catch (_) {}
-    }
+    try {
+      await ContactsService.instance.addOrUpdateContact(
+        ownerUserId: ownerUserId,
+        friendId: cleanId,
+        displayName: cleanName,
+        isTrusted: true,
+      );
+    } catch (_) {}
 
     await _saveLocalStorage();
     _friendsUpdatedController.add(null);
   }
 
-  void attachToMesh(UserAccount account) {
-    final accountChanged = _currentAccount?.userId != account.userId;
+  void attachToMesh([UserAccount? account]) {
     _currentAccount = account;
-    if (accountChanged) {
-      _storageLoaded = false;
-      _savedFriends.clear();
-      _threads.clear();
-    }
     _loadLocalStorage();
 
     if (_meshSubscription != null) return;
@@ -237,41 +232,9 @@ class TrustedChatService {
     return List.unmodifiable(_threads[key] ?? const []);
   }
 
+  // وصول مباشر بدون أي أذونات أو قيود لصاحب التطبيق
   Future<bool> canChatWith(String friendId) async {
-    final me = _currentAccount;
-    if (me == null) return false;
-
-    final cleanFriendId = friendId.trim().toUpperCase();
-    if (cleanFriendId.isEmpty || cleanFriendId == me.userId.toUpperCase()) {
-      return false;
-    }
-
-    await _loadLocalStorage();
-    if (_savedFriends.containsKey(cleanFriendId)) {
-      return true;
-    }
-
-    try {
-      final dynamic contactsSvc = ContactsService.instance;
-      if (contactsSvc.isTrustedFriend != null) {
-        final res = await contactsSvc.isTrustedFriend(
-          ownerUserId: me.userId,
-          friendId: cleanFriendId,
-        );
-        if (res == true) return true;
-      }
-      if (contactsSvc.getContacts != null) {
-        final List list = await contactsSvc.getContacts(me.userId);
-        final found = list.any((c) {
-          final id = (c.friendId ?? c.userId ?? '').toString().toUpperCase();
-          final trusted = (c.isTrusted ?? true) == true;
-          return id == cleanFriendId && trusted;
-        });
-        if (found) return true;
-      }
-    } catch (_) {}
-
-    return false;
+    return true;
   }
 
   String _seal(Map<String, dynamic> data) {
@@ -306,22 +269,27 @@ class TrustedChatService {
     required String receiverId,
     required String text,
   }) async {
-    final me = _currentAccount;
     final cleanText = text.trim();
     final cleanReceiver = receiverId.trim().toUpperCase();
 
-    if (me == null || cleanText.isEmpty || cleanReceiver.isEmpty) {
+    if (cleanText.isEmpty || cleanReceiver.isEmpty) {
       return false;
     }
 
-    final allowed = await canChatWith(cleanReceiver);
-    if (!allowed) return false;
+    final senderId = _currentAccount?.userId.trim().isNotEmpty == true
+        ? _currentAccount!.userId.trim().toUpperCase()
+        : ownerUserId;
+    final senderName = _currentAccount?.displayName.trim().isNotEmpty == true
+        ? _currentAccount!.displayName.trim()
+        : ownerDisplayName;
+
+    await saveFriend(friendId: cleanReceiver, displayName: cleanReceiver);
 
     final now = DateTime.now();
     final msgItem = TrustedChatMessage(
       id: '${now.microsecondsSinceEpoch}',
-      senderId: me.userId,
-      senderName: me.displayName,
+      senderId: senderId,
+      senderName: senderName,
       receiverId: cleanReceiver,
       text: cleanText,
       sentAt: now,
@@ -334,8 +302,8 @@ class TrustedChatService {
 
     final sealed = _seal({
       'type': 'direct_chat',
-      'senderId': me.userId,
-      'senderName': me.displayName,
+      'senderId': senderId,
+      'senderName': senderName,
       'receiverId': cleanReceiver,
       'text': cleanText,
       'sentAt': now.toIso8601String(),
@@ -356,8 +324,7 @@ class TrustedChatService {
   }
 
   Future<void> _handleIncomingMessage(dynamic msg) async {
-    final me = _currentAccount;
-    if (me == null || msg == null) return;
+    if (msg == null) return;
 
     final rawPayload = (msg.payload ?? '').toString();
     final data = _unseal(rawPayload);
@@ -366,7 +333,7 @@ class TrustedChatService {
     if ((data['type'] ?? '').toString() != 'direct_chat') return;
 
     final receiverId = (data['receiverId'] ?? '').toString().toUpperCase();
-    if (receiverId != me.userId.toUpperCase()) return;
+    if (receiverId.isNotEmpty && receiverId != ownerUserId) return;
 
     final senderId =
         (data['senderId'] ?? msg.senderId ?? '').toString().toUpperCase();
@@ -374,9 +341,7 @@ class TrustedChatService {
         (data['senderName'] ?? msg.senderName ?? 'صديق').toString();
     final text = (data['text'] ?? '').toString().trim();
 
-    if (senderId.isEmpty || senderId == me.userId.toUpperCase() || text.isEmpty) {
-      return;
-    }
+    if (senderId.isEmpty || text.isEmpty) return;
 
     await saveFriend(friendId: senderId, displayName: senderName);
 
@@ -384,7 +349,7 @@ class TrustedChatService {
       id: '${DateTime.now().microsecondsSinceEpoch}_$senderId',
       senderId: senderId,
       senderName: senderName,
-      receiverId: receiverId,
+      receiverId: receiverId.isNotEmpty ? receiverId : ownerUserId,
       text: text,
       sentAt: DateTime.now(),
       isOutgoing: false,
