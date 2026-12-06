@@ -83,6 +83,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _userName = 'مستخدم';
   String _deviceId = '';
+  Uint8List? _myAvatarBytes;
   String? _sharedKey;
   int _maxTtl = 12;
   int _batteryLevel = 100;
@@ -164,10 +165,37 @@ class _RadarScreenState extends State<RadarScreen>
     unawaited(_initAll());
   }
 
+  Future<void> _loadIdentityProfile() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/elnaseh_audience_identity.json');
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            final name = (decoded['displayName'] ?? '').toString().trim();
+            if (name.isNotEmpty) {
+              _userName = name;
+            }
+            final avatarRaw = (decoded['avatarBase64'] ?? '').toString().trim();
+            if (avatarRaw.isNotEmpty) {
+              final clean =
+                  avatarRaw.contains(',') ? avatarRaw.split(',').last : avatarRaw;
+              _myAvatarBytes = base64Decode(clean);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initAll() async {
     final prefs = await SharedPreferences.getInstance();
     _userName = (prefs.getString('userName') ?? 'مستخدم').trim();
     if (_userName.isEmpty) _userName = 'مستخدم';
+    await _loadIdentityProfile();
+
     _deviceId = prefs.getString('deviceId') ??
         CryptoHelper.generateRandomKey().substring(0, 8);
     await prefs.setString('deviceId', _deviceId);
@@ -2069,26 +2097,62 @@ class _RadarScreenState extends State<RadarScreen>
                       ),
                       GestureDetector(
                         onTap: () => unawaited(_openCurrentLocationMap()),
-                        child: Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _bgDark,
-                            border:
-                                Border.all(color: Colors.cyanAccent, width: 2.2),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.cyanAccent.withValues(alpha: 0.35),
-                                blurRadius: 12,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 50,
+                              height: 50,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _bgDark,
+                                border: Border.all(
+                                    color: Colors.cyanAccent, width: 2.2),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.cyanAccent
+                                        .withValues(alpha: 0.35),
+                                    blurRadius: 12,
+                                  ),
+                                ],
+                                image: _myAvatarBytes != null
+                                    ? DecorationImage(
+                                        image: MemoryImage(_myAvatarBytes!),
+                                        fit: BoxFit.cover,
+                                      )
+                                    : null,
                               ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.person_pin_circle,
-                            color: Colors.cyanAccent,
-                            size: 28,
-                          ),
+                              child: _myAvatarBytes == null
+                                  ? const Icon(
+                                      Icons.person_pin_circle,
+                                      color: Colors.cyanAccent,
+                                      size: 26,
+                                    )
+                                  : null,
+                            ),
+                            const SizedBox(height: 3),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: _bgDark.withValues(alpha: 0.9),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: Colors.cyanAccent
+                                        .withValues(alpha: 0.5)),
+                              ),
+                              child: Text(
+                                _effectiveName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.cyanAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       for (final rawT in targets)
