@@ -62,23 +62,21 @@ class TrustedChatService {
   UserAccount? _currentAccount;
   StreamSubscription? _meshSubscription;
   final Map<String, List<TrustedChatMessage>> _threads = {};
-  final StreamController>>
-      _threadsController =
-      StreamController>>.broadcast();
+  final _threadsController = StreamController.broadcast();
 
-  Stream>> get threadsStream =>
-      _threadsController.stream;
+  Stream get threadsStream => _threadsController.stream;
 
   Map<String, List<TrustedChatMessage>> get allThreads {
-    return _threads.map(
-      (key, value) =>
-          MapEntry(key, List<TrustedChatMessage>.unmodifiable(value)),
-    );
+    final copy = <String, List<TrustedChatMessage>>{};
+    _threads.forEach((key, value) {
+      copy[key] = List.unmodifiable(value);
+    });
+    return copy;
   }
 
   List<TrustedChatMessage> messagesFor(String peerId) {
     final cleanId = peerId.trim().toUpperCase();
-    return List<TrustedChatMessage>.unmodifiable(_threads[cleanId] ?? const []);
+    return List.unmodifiable(_threads[cleanId] ?? []);
   }
 
   Future<File> _storageFile() async {
@@ -142,14 +140,23 @@ class TrustedChatService {
 
       _threads.clear();
       final threadsRaw = decoded['threads'];
-      if (threadsRaw is Map<String, dynamic>) {
+      if (threadsRaw is Map) {
         threadsRaw.forEach((friendId, msgsRaw) {
           if (msgsRaw is List) {
-            final key = friendId.toUpperCase();
-            _threads[key] = msgsRaw
-                .whereType>()
-                .map(TrustedChatMessage.fromJson)
-                .toList();
+            final key = friendId.toString().toUpperCase();
+            final parsedList = <TrustedChatMessage>[];
+            for (final item in msgsRaw) {
+              if (item is Map<String, dynamic>) {
+                parsedList.add(TrustedChatMessage.fromJson(item));
+              } else if (item is Map) {
+                parsedList.add(
+                  TrustedChatMessage.fromJson(
+                    Map<String, dynamic>.from(item),
+                  ),
+                );
+              }
+            }
+            _threads[key] = parsedList;
           }
         });
       }
@@ -163,12 +170,14 @@ class TrustedChatService {
   Future<void> _saveLocalStorage() async {
     try {
       final file = await _storageFile();
+      final threadsMap = <String, List>>{};
+      _threads.forEach((key, list) {
+        threadsMap[key] = list.map((item) => item.toJson()).toList();
+      });
+
       final payload = {
         'updatedAt': DateTime.now().toIso8601String(),
-        'threads': _threads.map(
-          (key, list) =>
-              MapEntry(key, list.map((item) => item.toJson()).toList()),
-        ),
+        'threads': threadsMap,
       };
       await file.writeAsString(jsonEncode(payload), flush: true);
     } catch (e) {
@@ -183,7 +192,7 @@ class TrustedChatService {
     final key = threadKey.trim().toUpperCase();
     if (key.isEmpty) return;
 
-    final list = _threads.putIfAbsent(key, () => <TrustedChatMessage>[]);
+    final list = _threads.putIfAbsent(key, () => []);
     list.add(message);
     _emitThreads();
     _saveLocalStorage();
