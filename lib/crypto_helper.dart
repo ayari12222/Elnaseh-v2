@@ -1,12 +1,65 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:encrypt/encrypt.dart' as enc;
 
 class CryptoHelper {
+  static const int minKeyLength = 16;
+  static const int recommendedKeyLength = 24;
+
+  static bool isValidKeyLength(String raw, {int minLength = minKeyLength}) {
+    return raw.trim().length >= minLength;
+  }
+
   static enc.Key _keyFrom(String raw) {
-    final bytes = utf8.encode(raw.padRight(32, '0').substring(0, 32));
-    return enc.Key(Uint8List.fromList(bytes));
+    final trimmed = raw.trim();
+    final rawBytes = utf8.encode(trimmed);
+    if (rawBytes.length == 32) {
+      return enc.Key(Uint8List.fromList(rawBytes));
+    }
+    final digest = crypto.sha256.convert(rawBytes).bytes;
+    return enc.Key(Uint8List.fromList(digest.take(32).toList()));
+  }
+
+  /// اشتقاق مفتاح رئيسي عبر HMAC-SHA256 مع سياق واضح
+  static String deriveMasterKey(
+    String rawMaterial, {
+    String salt = 'elnaseh_mesh_master_v1',
+    String info = 'aes_cbc_master_key',
+  }) {
+    final clean = rawMaterial.trim();
+    if (clean.isEmpty) {
+      throw ArgumentError('Key material cannot be empty');
+    }
+    final keyBytes = utf8.encode('$salt:$info');
+    final msgBytes = utf8.encode(clean);
+    final mac = crypto.Hmac(crypto.sha256, keyBytes).convert(msgBytes);
+    return base64Url.encode(mac.bytes);
+  }
+
+  /// بصمة مفتاح بطول 96 بت (12 بايت = 24 حرف hex) مبنية على HMAC-SHA256
+  static String fingerprintOf(
+    String rawKey, {
+    String context = 'elnaseh_key_fingerprint_96bit',
+  }) {
+    final clean = rawKey.trim();
+    final mac = crypto.Hmac(crypto.sha256, utf8.encode(context))
+        .convert(utf8.encode(clean));
+    final first12Bytes = mac.bytes.take(12);
+    return first12Bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  /// اشتقاق معرّف القناة عبر HMAC-SHA256
+  static String channelIdOf(
+    String rawKey, {
+    String channelScope = 'elnaseh_radar_channel_v1',
+  }) {
+    final clean = rawKey.trim();
+    final mac = crypto.Hmac(crypto.sha256, utf8.encode(channelScope))
+        .convert(utf8.encode(clean));
+    return base64Url.encode(mac.bytes.take(16).toList()).replaceAll('=', '');
   }
 
   static String encrypt(String plain, String rawKey) {
@@ -22,7 +75,8 @@ class CryptoHelper {
       if (all.length < 16) return null;
       final iv = enc.IV(Uint8List.fromList(all.sublist(0, 16)));
       final cipherText = enc.Encrypted(Uint8List.fromList(all.sublist(16)));
-      final encrypter = enc.Encrypter(enc.AES(_keyFrom(rawKey), mode: enc.AESMode.cbc));
+      final encrypter =
+          enc.Encrypter(enc.AES(_keyFrom(rawKey), mode: enc.AESMode.cbc));
       return encrypter.decrypt(cipherText, iv: iv);
     } catch (_) {
       return null;
@@ -97,7 +151,9 @@ class SosMessage {
   }
 
   bool isExpired({Duration maxAge = const Duration(minutes: 30)}) {
-    return DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(timestampMs)) > maxAge;
+    return DateTime.now()
+            .difference(DateTime.fromMillisecondsSinceEpoch(timestampMs)) >
+        maxAge;
   }
 }
 
@@ -106,11 +162,11 @@ class MeshPacket {
   final String messageId;
   final String senderId;
   final String senderName;
-  final String targetId; 
+  final String targetId;
   final int ttl;
-  final String type; 
+  final String type;
   final int timestampMs;
-  final String encryptedPayload; 
+  final String encryptedPayload;
   final double? lat;
   final double? lng;
 
@@ -164,6 +220,8 @@ class MeshPacket {
   }
 
   bool isExpired({Duration maxAge = const Duration(minutes: 30)}) {
-    return DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(timestampMs)) > maxAge;
+    return DateTime.now()
+            .difference(DateTime.fromMillisecondsSinceEpoch(timestampMs)) >
+        maxAge;
   }
 }
