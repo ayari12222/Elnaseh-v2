@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -133,31 +134,55 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  String _generateDefaultPin() {
+    final rng = Random.secure();
+    return List.generate(6, (_) => rng.nextInt(10)).join();
+  }
+
   Future<void> _loadAccountSettings() async {
     try {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
       final rawMap = await GuestIdentityService.instance.readRawIdentity();
       final prefs = await SharedPreferences.getInstance();
 
-      String resolvedName = account.displayName.trim();
+      String resolvedName = (rawMap['displayName'] ?? account.displayName).toString().trim();
       if (resolvedName.isEmpty) {
         resolvedName = (prefs.getString(_userNameKey) ?? prefs.getString('userName') ?? '').trim();
       }
       if (resolvedName.isEmpty) {
-        resolvedName = 'مستخدم الناصح';
+        resolvedName = 'أحمد';
       }
 
-      final String resolvedId = account.userId.trim();
+      final String resolvedId = (rawMap['userId'] ?? account.userId).toString().trim();
 
       final String rawPinFromFile = (rawMap['secretPin'] ?? '').toString().trim();
-      final String resolvedPin = rawPinFromFile.isNotEmpty
+      String resolvedPin = rawPinFromFile.isNotEmpty
           ? rawPinFromFile
           : (prefs.getString(_secretPinKey) ?? '').toString().trim();
+      if (resolvedPin.isEmpty) {
+        resolvedPin = _generateDefaultPin();
+      }
 
       final String rawAvatarFromFile = (rawMap['avatarBase64'] ?? '').toString().trim();
       final String rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').toString().trim();
       final Uint8List? resolvedAvatar =
           _decodeBase64Image(rawAvatarFromFile) ?? _decodeBase64Image(rawAvatarFromPrefs);
+
+      final String encodedAvatar = (resolvedAvatar != null && resolvedAvatar.isNotEmpty)
+          ? base64Encode(resolvedAvatar)
+          : '';
+
+      await GuestIdentityService.instance.saveIdentityDetails(
+        displayName: resolvedName,
+        avatarBase64: encodedAvatar,
+        secretPin: resolvedPin,
+      );
+      await prefs.setString(_userNameKey, resolvedName);
+      await prefs.setString('userName', resolvedName);
+      await prefs.setString(_secretPinKey, resolvedPin);
+      if (encodedAvatar.isNotEmpty) {
+        await prefs.setString(_avatarKey, encodedAvatar);
+      }
 
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
       final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
@@ -278,8 +303,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                       onPressed: () async {
                         final cleanName = nameCtrl.text.trim().isNotEmpty
                             ? nameCtrl.text.trim()
-                            : (_userName.isNotEmpty ? _userName : 'مستخدم الناصح');
-                        final updatedPin = pinCtrl.text.trim();
+                            : _userName;
+                        final updatedPin = pinCtrl.text.trim().isNotEmpty
+                            ? pinCtrl.text.trim()
+                            : _secretPin;
                         final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanOpenRadar = tempOpenRadar.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanBlocked = tempBlocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
@@ -297,9 +324,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         final prefs = await SharedPreferences.getInstance();
                         await prefs.setString(_userNameKey, cleanName);
                         await prefs.setString('userName', cleanName);
-                        if (updatedPin.isNotEmpty) {
-                          await prefs.setString(_secretPinKey, updatedPin);
-                        }
+                        await prefs.setString(_secretPinKey, updatedPin);
                         if (encodedAvatar.isNotEmpty) {
                           await prefs.setString(_avatarKey, encodedAvatar);
                         }
@@ -1194,7 +1219,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   Widget build(BuildContext context) {
-    final String badgeName = _userName.isNotEmpty ? _userName : 'مستخدم الناصح';
+    final String badgeName = _userName;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -1326,11 +1351,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               backgroundImage: MemoryImage(_avatarBytes!),
                             )
                           : const Icon(Icons.person, color: _accentCyan, size: 15),
-                      const SizedBox(width: 6),
-                      Text(
-                        badgeName,
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
+                      if (badgeName.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          badgeName,
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                      if (_secretPin.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '• $_secretPin',
+                          style: const TextStyle(color: _accentCyan, fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ],
                       if (_selectedCategory != 'الكل') ...[
                         const SizedBox(width: 6),
                         Text(
