@@ -13,6 +13,11 @@ class GuestIdentityService {
   static const String ownerName = 'أحمد';
 
   UserAccount? _cachedAccount;
+  String? _cachedAvatarBase64;
+  String? _cachedSecretPin;
+
+  String? get cachedAvatarBase64 => _cachedAvatarBase64;
+  String? get cachedSecretPin => _cachedSecretPin;
 
   Future<File> _identityFile() async {
     final dir = await getApplicationDocumentsDirectory();
@@ -23,6 +28,82 @@ class GuestIdentityService {
     final random = Random.secure();
     final digits = List.generate(4, (_) => random.nextInt(10)).join();
     return 'NS-$digits';
+  }
+
+  Future> readRawIdentity() async {
+    try {
+      final file = await _identityFile();
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            _cachedAvatarBase64 = (decoded['avatarBase64'] ?? '').toString().trim();
+            _cachedSecretPin = (decoded['secretPin'] ?? '').toString().trim();
+            return decoded;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('❌ GuestIdentityService readRawIdentity error: $e');
+    }
+    return {};
+  }
+
+  Future<void> saveIdentityDetails({
+    String? displayName,
+    String? avatarBase64,
+    String? secretPin,
+  }) async {
+    try {
+      final currentAccount = await loadOrCreateAudienceAccount();
+      final existingMap = await readRawIdentity();
+
+      final cleanName = (displayName != null && displayName.trim().isNotEmpty)
+          ? displayName.trim()
+          : currentAccount.displayName;
+
+      final cleanAvatar = avatarBase64 != null
+          ? avatarBase64.trim()
+          : (existingMap['avatarBase64'] ?? _cachedAvatarBase64 ?? '').toString().trim();
+
+      final cleanPin = secretPin != null
+          ? secretPin.trim()
+          : (existingMap['secretPin'] ?? _cachedSecretPin ?? '').toString().trim();
+
+      final createdAtStr =
+          (existingMap['createdAt'] ?? currentAccount.createdAt.toIso8601String()).toString();
+      final now = DateTime.now();
+
+      final updatedAccount = UserAccount(
+        userId: currentAccount.userId,
+        displayName: cleanName,
+        pinHash: currentAccount.pinHash,
+        pinSalt: currentAccount.pinSalt,
+        deviceLockId: currentAccount.deviceLockId,
+        createdAt: DateTime.tryParse(createdAtStr) ?? currentAccount.createdAt,
+        updatedAt: now,
+      );
+
+      final file = await _identityFile();
+      await file.writeAsString(
+        jsonEncode({
+          'userId': updatedAccount.userId,
+          'displayName': updatedAccount.displayName,
+          'avatarBase64': cleanAvatar,
+          'secretPin': cleanPin,
+          'createdAt': createdAtStr,
+          'updatedAt': now.toIso8601String(),
+        }),
+        flush: true,
+      );
+
+      _cachedAccount = updatedAccount;
+      _cachedAvatarBase64 = cleanAvatar;
+      _cachedSecretPin = cleanPin;
+    } catch (e) {
+      debugPrint('❌ GuestIdentityService saveIdentityDetails error: $e');
+    }
   }
 
   Future<UserAccount> loadOrCreateAudienceAccount({
@@ -55,6 +136,9 @@ class GuestIdentityService {
           if (map is Map<String, dynamic>) {
             final savedId = (map['userId'] ?? '').toString().trim().toUpperCase();
             final savedName = (map['displayName'] ?? '').toString().trim();
+            _cachedAvatarBase64 = (map['avatarBase64'] ?? '').toString().trim();
+            _cachedSecretPin = (map['secretPin'] ?? '').toString().trim();
+
             if (savedId.isNotEmpty) {
               final account = UserAccount(
                 userId: savedId,
@@ -89,12 +173,16 @@ class GuestIdentityService {
         jsonEncode({
           'userId': newAccount.userId,
           'displayName': newAccount.displayName,
+          'avatarBase64': '',
+          'secretPin': '',
           'createdAt': now.toIso8601String(),
         }),
         flush: true,
       );
 
       _cachedAccount = newAccount;
+      _cachedAvatarBase64 = '';
+      _cachedSecretPin = '';
       return newAccount;
     } catch (e) {
       debugPrint('❌ GuestIdentityService error: $e');
