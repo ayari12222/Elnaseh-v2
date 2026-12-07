@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/user_account.dart';
 
 class CreateAccountScreen extends StatefulWidget {
-  final ValueChanged<UserAccount> onAccountCreated;
+  final ValueChanged onAccountCreated;
 
   const CreateAccountScreen({
     super.key,
@@ -18,10 +18,10 @@ class CreateAccountScreen extends StatefulWidget {
   });
 
   @override
-  State<CreateAccountScreen> createState() => _CreateAccountScreenState();
+  State createState() => _CreateAccountScreenState();
 }
 
-class _CreateAccountScreenState extends State<CreateAccountScreen> {
+class _CreateAccountScreenState extends State {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
   final FocusNode _pinFocusNode = FocusNode();
@@ -33,7 +33,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
   bool _obscurePin = true;
   String? _errorMessage;
 
-  static const Set<String> _weakPins = {
+  static const Set _weakPins = {
     '123456',
     '1234567',
     '12345678',
@@ -95,7 +95,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
     return null;
   }
 
-  Future<void> _pickImageFromDevice() async {
+  Future _pickImageFromDevice() async {
     try {
       final XFile? picked = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -118,7 +118,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
     }
   }
 
-  Future<bool> _isNameTaken(String normalizedName) async {
+  Future _isNameTaken(String normalizedName) async {
     try {
       final doc = await FirebaseFirestore.instance
           .collection('elnaseh_usernames')
@@ -131,7 +131,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
     }
   }
 
-  Future<void> _reserveNameInCloud({
+  Future _reserveNameInCloud({
     required String normalizedName,
     required String displayName,
     required String userId,
@@ -153,7 +153,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
     } catch (_) {}
   }
 
-  Future<void> _submitAccount() async {
+  Future _submitAccount() async {
     if (_saving) return;
 
     final rawName = _nameController.text.trim();
@@ -225,6 +225,7 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
           'normalizedName': normalized,
           'pinHash': pinHash,
           'pinSalt': salt,
+          'secretPin': rawPin,
           'avatarBase64': _avatarBase64!,
           'createdAt': now.toIso8601String(),
         }),
