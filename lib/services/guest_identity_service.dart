@@ -19,7 +19,7 @@ class GuestIdentityService {
   String? get cachedAvatarBase64 => _cachedAvatarBase64;
   String? get cachedSecretPin => _cachedSecretPin;
 
-  Future<File> _identityFile() async {
+  Future _identityFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_audience_identity.json');
   }
@@ -32,15 +32,16 @@ class GuestIdentityService {
 
   Future readRawIdentity() async {
     try {
-      final file = await _identityFile();
+      final File file = await _identityFile();
       if (await file.exists()) {
         final raw = await file.readAsString();
         if (raw.trim().isNotEmpty) {
           final decoded = jsonDecode(raw);
-          if (decoded is Map<String, dynamic>) {
-            _cachedAvatarBase64 = (decoded['avatarBase64'] ?? '').toString().trim();
-            _cachedSecretPin = (decoded['secretPin'] ?? '').toString().trim();
-            return decoded;
+          if (decoded is Map) {
+            final map = Map.from(decoded);
+            _cachedAvatarBase64 = (map['avatarBase64'] ?? '').toString().trim();
+            _cachedSecretPin = (map['secretPin'] ?? '').toString().trim();
+            return map;
           }
         }
       }
@@ -50,14 +51,15 @@ class GuestIdentityService {
     return {};
   }
 
-  Future<void> saveIdentityDetails({
+  Future saveIdentityDetails({
     String? displayName,
     String? avatarBase64,
     String? secretPin,
   }) async {
     try {
-      final currentAccount = await loadOrCreateAudienceAccount();
-      final existingMap = await readRawIdentity();
+      final UserAccount currentAccount = await loadOrCreateAudienceAccount();
+      final rawExisting = await readRawIdentity();
+      final Map existingMap = rawExisting is Map ? rawExisting : const {};
 
       final cleanName = (displayName != null && displayName.trim().isNotEmpty)
           ? displayName.trim()
@@ -85,7 +87,7 @@ class GuestIdentityService {
         updatedAt: now,
       );
 
-      final file = await _identityFile();
+      final File file = await _identityFile();
       await file.writeAsString(
         jsonEncode({
           'userId': updatedAccount.userId,
@@ -106,7 +108,7 @@ class GuestIdentityService {
     }
   }
 
-  Future<UserAccount> loadOrCreateAudienceAccount({
+  Future loadOrCreateAudienceAccount({
     bool forceOwner = false,
   }) async {
     if (forceOwner) {
@@ -128,12 +130,13 @@ class GuestIdentityService {
     }
 
     try {
-      final file = await _identityFile();
+      final File file = await _identityFile();
       if (await file.exists()) {
         final raw = await file.readAsString();
         if (raw.trim().isNotEmpty) {
-          final map = jsonDecode(raw);
-          if (map is Map<String, dynamic>) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final map = Map.from(decoded);
             final savedId = (map['userId'] ?? '').toString().trim().toUpperCase();
             final savedName = (map['displayName'] ?? '').toString().trim();
             _cachedAvatarBase64 = (map['avatarBase64'] ?? '').toString().trim();
