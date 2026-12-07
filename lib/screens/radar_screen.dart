@@ -96,16 +96,16 @@ class MeshPacket {
       final msgId = (map['messageId'] ?? '').toString().trim();
       final sId = (map['senderId'] ?? '').toString().trim();
       final enc = (map['encryptedPayload'] ?? '').toString();
-      if (msgId.isEmpty || sId.isEmpty || enc.isEmpty) return null;
+      final ts = (map['timestampMs'] as num?)?.toInt() ?? 0;
+      if (msgId.isEmpty || sId.isEmpty || enc.isEmpty || ts <= 0) return null;
       return MeshPacket(
         messageId: msgId,
         senderId: sId,
         senderName: (map['senderName'] ?? 'مستخدم').toString(),
         targetId: (map['targetId'] ?? 'ALL').toString(),
-        ttl: (map['ttl'] as num?)?.toInt() ?? 1,
+        ttl: ((map['ttl'] as num?)?.toInt() ?? 1).clamp(0, 30),
         type: (map['type'] ?? 'SOS').toString(),
-        timestampMs: (map['timestampMs'] as num?)?.toInt() ??
-            DateTime.now().millisecondsSinceEpoch,
+        timestampMs: ts,
         encryptedPayload: enc,
         lat: (map['lat'] as num?)?.toDouble(),
         lng: (map['lng'] as num?)?.toDouble(),
@@ -142,7 +142,10 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _retentionMs = 24 * 60 * 60 * 1000;
   static const int _restartCooldownMs = 12000;
   static const int _storeForwardMaxAgeMs = 72 * 60 * 60 * 1000;
+  static const int _futureClockSkewMs = 10 * 60 * 1000;
+  static const int _onlinePeerStaleMs = 5 * 60 * 1000;
   static const int _ackSendCooldownMs = 4000;
+  static const int _maxVoiceBytes = 450 * 1024;
   static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
@@ -262,6 +265,36 @@ class _RadarScreenState extends State<RadarScreen>
     final remainingBytes = max(0, 17 - prefixBytes);
     final namePart = _truncateToUtf8Bytes(_effectiveName, remainingBytes);
     return '$prefix$namePart';
+  }
+
+  bool _isPacketFreshEnough(MeshPacket pkt) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (pkt.timestampMs > now + _futureClockSkewMs) {
+      _logDebug('Rejected future packet: ${pkt.messageId}');
+      return false;
+    }
+    if ((now - pkt.timestampMs) > _storeForwardMaxAgeMs) {
+      _logDebug('Rejected expired packet: ${pkt.messageId}');
+      return false;
+    }
+    return true;
+  }
+
+  void _pruneStaleOnlinePeers() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final staleIds = <String>[];
+    onlinePeers.forEach((peerId, info) {
+      final seenMs = (info['seenMs'] as int?) ?? 0;
+      if ((now - seenMs) > _onlinePeerStaleMs) {
+        staleIds.add(peerId);
+      }
+    });
+    if (staleIds.isEmpty) return;
+    for (final id in staleIds) {
+      onlinePeers.remove(id);
+      targets.removeWhere((t) => t['id'] == 'online_$id');
+    }
+    _recomputeAngles();
   }
 
   Future<void> _setTorchSafe(bool enable) async {
@@ -974,6 +1007,7 @@ class _RadarScreenState extends State<RadarScreen>
       _healthTickCount++;
       await _refreshBattery();
       _pruneOldMessages();
+      _pruneStaleOnlinePeers();
       _flushStoreForward();
 
       if (_onlineEnabled && _hasActiveKey && !_isOnline) {
@@ -1011,6 +1045,7 @@ class _RadarScreenState extends State<RadarScreen>
     double? distMeters,
     bool isOnlinePeer = false,
   }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
     final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx == -1) {
       targets.add({
@@ -1019,6 +1054,7 @@ class _RadarScreenState extends State<RadarScreen>
         'connected': connected,
         'dist': distMeters,
         'isOnline': isOnlinePeer,
+        'lastSeenMs': now,
         'angle': 0.0,
         'radius': 114.0,
       });
@@ -1028,6 +1064,7 @@ class _RadarScreenState extends State<RadarScreen>
       t['name'] = name;
       t['connected'] = connected;
       t['isOnline'] = isOnlinePeer;
+      t['lastSeenMs'] = now;
       if (distMeters != null) t['dist'] = distMeters;
     }
     if (mounted) setState(() {});
@@ -1194,7 +1231,14 @@ class _RadarScreenState extends State<RadarScreen>
         final txt = (d['text'] ?? '').toString();
         Uint8List? v;
         final rawV = d['voice'];
-        if (rawV is String && rawV.isNotEmpty) v = base64Decode(rawV);
+        if (rawV is String && rawV.isNotEmpty) {
+          final decodedV = base64Decode(rawV);
+          if (decodedV.length <= _maxVoiceBytes) {
+            v = decodedV;
+          } else {
+            _logDebug('Skipped oversized voice payload (${decodedV.length} B)');
+          }
+        }
         return (text: txt, voice: v);
       }
     } catch (_) {}
@@ -1299,6 +1343,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
     if (!_hasActiveKey) return;
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
+    if (!_isPacketFreshEnough(pkt)) return;
 
     if (pkt.type == 'ACK') {
       final ackPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
@@ -1684,7 +1729,12 @@ class _RadarScreenState extends State<RadarScreen>
                   if (await f.exists()) {
                     final raw = await f.readAsBytes();
                     if (raw.isNotEmpty) {
-                      setLocal(() => voiceBytes = raw);
+                      if (raw.length > _maxVoiceBytes) {
+                        _showToast(
+                            'المقطع الصوتي كبير جدا (الحد الأقصى ${(_maxVoiceBytes / 1024).toStringAsFixed(0)} كب)');
+                      } else {
+                        setLocal(() => voiceBytes = raw);
+                      }
                     }
                   }
                 }
@@ -1773,7 +1823,14 @@ class _RadarScreenState extends State<RadarScreen>
                         final f = File(targetPath);
                         if (await f.exists()) {
                           final raw = await f.readAsBytes();
-                          if (raw.isNotEmpty) voiceBytes = raw;
+                          if (raw.isNotEmpty) {
+                            if (raw.length > _maxVoiceBytes) {
+                              _showToast(
+                                  'تم تجاهل المقطع الصوتي لأنه يتجاوز الحد المسموح');
+                            } else {
+                              voiceBytes = raw;
+                            }
+                          }
                         }
                       }
                     }
