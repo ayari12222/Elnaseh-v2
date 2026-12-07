@@ -25,9 +25,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
   static const String _activeRadioIndexKey = 'elnaseh_active_radio_idx_v1';
   static const String _postDraftKey = 'elnaseh_post_draft_v1';
+  static const String _allowMessagesKey = 'elnaseh_allow_messages_v1';
+  static const String _messagesFromFriendsOnlyKey = 'elnaseh_msg_friends_only_v1';
+  static const String _blockedUsersKey = 'elnaseh_blocked_users_v1';
   static const String _adminCode = "Abiromri2014";
 
-  static final List<dynamic> _radioPresets = [
+  static const Color _bgDark = Color(0xFF0C0F14);
+  static const Color _surfaceDark = Color(0xFF151A22);
+  static const Color _cardDark = Color(0xFF1D2430);
+  static const Color _accentBlue = Color(0xFF1E88E5);
+  static const Color _accentCyan = Color(0xFF00E5FF);
+  static const Color _sosRed = Color(0xFFD32F2F);
+
+  static final List _radioPresets = [
     {'name': 'إذاعة القرآن الكريم - السعودية', 'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv'},
     {'name': 'إذاعة الرياض', 'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv'},
     {'name': 'إذاعة نداء الإسلام', 'url': 'https://stream.radiojar.com/4g6w9p7tvzuvv'},
@@ -39,6 +49,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
   String _selectedCategory = 'الكل';
+  String _userName = 'مستخدم';
+  String _radarVisibilityMode = 'all';
+  List _allowedRadarFriendIds = [];
+  bool _allowMessages = true;
+  bool _messagesFriendsOnly = false;
+  List _blockedUsers = [];
   final PageController _pageController = PageController();
 
   bool _isSosActive = false;
@@ -49,19 +65,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _hasSavedDraft = false;
   bool _isAdmin = false;
 
-  List<String> _radioFrequencies = [
+  List _radioFrequencies = [
     'إذاعة القرآن الكريم - السعودية',
     'إذاعة الرياض',
     'موزاييك FM - تونس',
   ];
 
-  List<String> _radioUrls = [
+  List _radioUrls = [
     'https://stream.radiojar.com/8s5u5t6tvzuvv',
     'https://stream.radiojar.com/2x5z8n9tvzuvv',
     'https://radio.mosaiquefm.net/mosalive',
   ];
 
-  List<String> _dynamicCategories = ['الكل'];
+  List _dynamicCategories = ['الكل'];
 
   Timer? _flashTimer;
   Timer? _vibrationTimer;
@@ -73,6 +89,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   @override
   void initState() {
     super.initState();
+    _loadAccountSettings();
     _fetchCategories();
     _loadRadioSettings();
     _checkDraftStatus();
@@ -88,6 +105,290 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     TorchLight.disableTorch().catchError((_) {});
     Vibration.cancel().catchError((_) {});
     super.dispose();
+  }
+
+  Future<void> _loadAccountSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedName = (prefs.getString('userName') ?? '').trim();
+      final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
+      final savedAllowed = prefs.getStringList('allowedRadarFriendIds') ?? [];
+      final allowMsg = prefs.getBool(_allowMessagesKey) ?? true;
+      final friendsOnly = prefs.getBool(_messagesFromFriendsOnlyKey) ?? false;
+      final blocked = prefs.getStringList(_blockedUsersKey) ?? [];
+
+      if (mounted) {
+        setState(() {
+          if (savedName.isNotEmpty) _userName = savedName;
+          if (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none') {
+            _radarVisibilityMode = savedVis;
+          }
+          _allowedRadarFriendIds = savedAllowed.map((e) => e.toString().trim().toUpperCase()).where((e) => e.isNotEmpty).toList();
+          _allowMessages = allowMsg;
+          _messagesFriendsOnly = friendsOnly;
+          _blockedUsers = blocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _openAccountSheet() {
+    final nameCtrl = TextEditingController(text: _userName);
+    final allowedCtrl = TextEditingController(text: _allowedRadarFriendIds.join(', '));
+    final blockInputCtrl = TextEditingController();
+
+    String tempVis = _radarVisibilityMode;
+    bool tempAllowMsg = _allowMessages;
+    bool tempFriendsOnly = _messagesFriendsOnly;
+    List tempBlocked = List.from(_blockedUsers);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          void addBlockedValue() {
+            final val = blockInputCtrl.text.trim();
+            if (val.isEmpty) return;
+            final exists = tempBlocked.any((item) => item.toString().toLowerCase() == val.toLowerCase());
+            if (!exists) {
+              setModalState(() {
+                tempBlocked.add(val);
+                blockInputCtrl.clear();
+              });
+            }
+          }
+
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              backgroundColor: _cardDark,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: _accentCyan.withValues(alpha: 0.25)),
+              ),
+              title: const Row(
+                children: [
+                  Icon(Icons.manage_accounts, color: _accentCyan, size: 26),
+                  SizedBox(width: 8),
+                  Text(
+                    'إدارة الحساب والتحكم',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: _bgDark,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _isAdmin
+                              ? Colors.lightGreenAccent.withValues(alpha: 0.45)
+                              : _accentCyan.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _isAdmin ? Icons.verified : Icons.person_outline,
+                            size: 16,
+                            color: _isAdmin ? Colors.lightGreenAccent : _accentCyan,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _isAdmin ? 'الصفة: صاحب التطبيق والناشر' : 'الصفة: مستخدم التطبيق',
+                            style: TextStyle(
+                              color: _isAdmin ? Colors.lightGreenAccent : _accentCyan,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: nameCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: const InputDecoration(
+                        labelText: 'الاسم الظاهر',
+                        labelStyle: TextStyle(color: _accentCyan),
+                        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
+                        focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'الرادار: لمن يظهر ظهوري؟',
+                      style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButton<String>(
+                      value: tempVis,
+                      isExpanded: true,
+                      dropdownColor: _cardDark,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      items: const [
+                        DropdownMenuItem(value: 'all', child: Text('ظاهر للجميع')),
+                        DropdownMenuItem(value: 'selected', child: Text('ظاهر لأصدقاء محددين فقط')),
+                        DropdownMenuItem(value: 'none', child: Text('مخفي بالكامل عن الرادار')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setModalState(() => tempVis = val);
+                      },
+                    ),
+                    if (tempVis == 'selected') ...[
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: allowedCtrl,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                        decoration: const InputDecoration(
+                          labelText: 'معرفات الأصدقاء المسموح لهم',
+                          hintText: 'مثال: ID1, ID2',
+                          hintStyle: TextStyle(color: Colors.white38),
+                          labelStyle: TextStyle(color: _accentCyan, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    const Text(
+                      'الرسائل',
+                      style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: tempAllowMsg,
+                      activeColor: _accentBlue,
+                      title: const Text('استقبال الرسائل الواردة', style: TextStyle(color: Colors.white, fontSize: 13)),
+                      onChanged: (val) => setModalState(() => tempAllowMsg = val),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: tempFriendsOnly,
+                      activeColor: _accentBlue,
+                      title: const Text('رسائل الأصدقاء المحددين فقط', style: TextStyle(color: Colors.white, fontSize: 13)),
+                      onChanged: (val) => setModalState(() => tempFriendsOnly = val),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'قائمة الحظر',
+                      style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: blockInputCtrl,
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: 'اسم أو معرف لحظرـه...',
+                              hintStyle: TextStyle(color: Colors.white38),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: _sosRed,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          ),
+                          onPressed: addBlockedValue,
+                          child: const Text('حظر', style: TextStyle(color: Colors.white, fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (tempBlocked.isEmpty)
+                      const Text('لا يوجد مستخدمون محظورون', style: TextStyle(color: Colors.white54, fontSize: 11))
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: tempBlocked.map((item) {
+                          final label = item.toString();
+                          return Chip(
+                            backgroundColor: _bgDark,
+                            side: BorderSide(color: _sosRed.withValues(alpha: 0.6)),
+                            label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 11)),
+                            deleteIcon: const Icon(Icons.close, size: 15, color: Colors.redAccent),
+                            onDeleted: () {
+                              setModalState(() {
+                                tempBlocked.removeWhere((x) => x.toString() == label);
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إغلاق', style: TextStyle(color: Colors.white54)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _accentBlue,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () async {
+                    final cleanName = nameCtrl.text.trim().isEmpty ? 'مستخدم' : nameCtrl.text.trim();
+                    final parsedAllowed = allowedCtrl.text
+                        .split(RegExp(r'[,\s]+'))
+                        .map((e) => e.trim().toUpperCase())
+                        .where((e) => e.isNotEmpty)
+                        .toList();
+                    final cleanBlocked = tempBlocked
+                        .map((e) => e.toString().trim())
+                        .where((e) => e.isNotEmpty)
+                        .toList();
+
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('userName', cleanName);
+                    await prefs.setString('radarVisibilityMode', tempVis);
+                    await prefs.setStringList('allowedRadarFriendIds', parsedAllowed);
+                    await prefs.setBool(_allowMessagesKey, tempAllowMsg);
+                    await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
+                    await prefs.setStringList(_blockedUsersKey, cleanBlocked);
+
+                    if (mounted) {
+                      setState(() {
+                        _userName = cleanName;
+                        _radarVisibilityMode = tempVis;
+                        _allowedRadarFriendIds = parsedAllowed;
+                        _allowMessages = tempAllowMsg;
+                        _messagesFriendsOnly = tempFriendsOnly;
+                        _blockedUsers = cleanBlocked;
+                      });
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('تم حفظ إعدادات الحساب والخصوصية'), backgroundColor: _cardDark),
+                      );
+                    }
+                  },
+                  child: const Text('حفظ الكل', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    ).then((_) {
+      nameCtrl.dispose();
+      allowedCtrl.dispose();
+      blockInputCtrl.dispose();
+    });
   }
 
   Future<void> _checkDraftStatus() async {
@@ -113,7 +414,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     await _checkDraftStatus();
   }
 
-  Future<void> _deletePost(Map<String, dynamic> post) async {
+  Future<void> _deletePost(Map post) async {
     final String? postId = post['id']?.toString();
     if (postId == null || postId.isEmpty) return;
 
@@ -122,13 +423,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
+          backgroundColor: _cardDark,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('حذف المنشور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           content: const Text('هل أنت متأكد من حذف هذا المنشور نهائياً؟', style: TextStyle(color: Colors.white70)),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F), foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(backgroundColor: _sosRed, foregroundColor: Colors.white),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('حذف'),
             ),
@@ -142,11 +444,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       await _firestore.collection('announcements').doc(postId).delete();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: Color(0xFF1E1E1E)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: _cardDark),
+        );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: const Color(0xFFD32F2F)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: _sosRed),
+        );
       }
     }
   }
@@ -167,11 +473,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } catch (_) {}
   }
 
-  Future<void> _saveRadioSettings(List<String> freqs, List<String> urls, int activeIdx) async {
+  Future<void> _saveRadioSettings(List freqs, List urls, int activeIdx) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_radioFreqsKey, freqs);
-      await prefs.setStringList(_radioUrlsKey, urls);
+      await prefs.setStringList(_radioFreqsKey, freqs.map((e) => e.toString()).toList());
+      await prefs.setStringList(_radioUrlsKey, urls.map((e) => e.toString()).toList());
       await prefs.setInt(_activeRadioIndexKey, activeIdx);
     } catch (_) {}
   }
@@ -190,8 +496,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   Future<void> _playSelectedRadio(int index) async {
     if (index < 0 || index >= _radioUrls.length) return;
-    final String streamUrl = _radioUrls[index].trim();
-    final String stationName = _radioFrequencies[index].trim();
+    final String streamUrl = _radioUrls[index].toString().trim();
+    final String stationName = _radioFrequencies[index].toString().trim();
 
     if (_isSosActive) await _toggleSos();
 
@@ -206,7 +512,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (streamUrl.isEmpty) {
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: const Color(0xFFD32F2F)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: _sosRed),
+        );
       }
       return;
     }
@@ -217,12 +525,16 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: const Color(0xFF1E88E5)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: _accentBlue),
+        );
       }
     } catch (_) {
       if (mounted) {
         setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: const Color(0xFFD32F2F)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: _sosRed),
+        );
       }
     }
   }
@@ -230,7 +542,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Future<void> _fetchCategories() async {
     try {
       final QuerySnapshot snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
-      final List<String> fetchedCats = ['الكل'];
+      final List fetchedCats = ['الكل'];
       for (var doc in snapshot.docs) {
         final data = doc.data() as Map<String, dynamic>?;
         if (data != null && data['name'] != null) fetchedCats.add(data['name'].toString());
@@ -245,31 +557,42 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final controller = TextEditingController();
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('دخول الناشرين', style: TextStyle(color: Colors.cyanAccent)),
-        content: TextField(
-          controller: controller,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(hintText: 'أدخل الرمز السري'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          ElevatedButton(
-            onPressed: () async {
-              final bool isValid = controller.text.trim() == _adminCode;
-              if (isValid) setState(() => _isAdmin = true);
-              Navigator.pop(ctx);
-              if (isValid) await _checkDraftStatus();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'), backgroundColor: isValid ? Colors.green : Colors.red));
-              }
-            },
-            child: const Text('دخول'),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('دخول الناشرين', style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold)),
+          content: TextField(
+            controller: controller,
+            obscureText: true,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(hintText: 'أدخل الرمز السري', hintStyle: TextStyle(color: Colors.white38)),
           ),
-        ],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.white54))),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
+              onPressed: () async {
+                final bool isValid = controller.text.trim() == _adminCode;
+                if (isValid && mounted) setState(() => _isAdmin = true);
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (isValid) await _checkDraftStatus();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'),
+                      backgroundColor: isValid ? Colors.green.shade700 : _sosRed,
+                    ),
+                  );
+                }
+              },
+              child: const Text('دخول', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
       ),
-    );
+    ).then((_) => controller.dispose());
   }
 
   void _startFlashLoop() {
@@ -328,9 +651,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         _vibrationTimer?.cancel();
         _vibrationTimer = null;
 
-        try { await _audioPlayer.stop(); } catch (_) {}
-        try { await Vibration.cancel(); } catch (_) {}
-        try { await TorchLight.disableTorch(); } catch (_) {}
+        try {
+          await _audioPlayer.stop();
+        } catch (_) {}
+        try {
+          await Vibration.cancel();
+        } catch (_) {}
+        try {
+          await TorchLight.disableTorch();
+        } catch (_) {}
 
         _isFlashOn = false;
         if (mounted) setState(() => _isSosActive = false);
@@ -341,15 +670,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _openRadioModal() {
-    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i]));
-    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i]));
+    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i].toString()));
+    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i].toString()));
     int tempSelected = _activeRadioIndex;
     bool tempActive = _isRadioActive;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E1E1E),
+      backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) {
         return StatefulBuilder(
@@ -367,14 +696,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                       children: [
                         const Row(
                           children: [
-                            Icon(Icons.radio, color: Color(0xFF1E88E5), size: 26),
+                            Icon(Icons.radio, color: _accentBlue, size: 25),
                             SizedBox(width: 8),
-                            Text('إذاعات السعودية وتونس (3 قنوات)', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+                            Text('إذاعات السعودية وتونس (3 قنوات)', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
                           ],
                         ),
                         Switch(
                           value: tempActive,
-                          activeColor: const Color(0xFF1E88E5),
+                          activeColor: _accentBlue,
                           onChanged: (val) => setModalState(() => tempActive = val),
                         ),
                       ],
@@ -387,9 +716,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                       runSpacing: 8,
                       children: _radioPresets.map((preset) {
                         return ActionChip(
-                          backgroundColor: const Color(0xFF121212),
-                          side: const BorderSide(color: Color(0xFF1E88E5)),
-                          label: Text(preset['name']?.toString() ?? '', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                          backgroundColor: _bgDark,
+                          side: const BorderSide(color: _accentBlue),
+                          label: Text(
+                            preset['name']?.toString() ?? '',
+                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
                           onPressed: () {
                             setModalState(() {
                               nameControllers[tempSelected].text = preset['name']?.toString() ?? '';
@@ -407,9 +739,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF121212),
+                          color: _bgDark,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: isChosen ? const Color(0xFF1E88E5) : Colors.white12, width: isChosen ? 1.6 : 1),
+                          border: Border.all(color: isChosen ? _accentBlue : Colors.white12, width: isChosen ? 1.6 : 1),
                         ),
                         child: Column(
                           children: [
@@ -418,7 +750,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 Radio<int>(
                                   value: index,
                                   groupValue: tempSelected,
-                                  activeColor: const Color(0xFF1E88E5),
+                                  activeColor: _accentBlue,
                                   onChanged: (val) {
                                     if (val != null) {
                                       setModalState(() {
@@ -428,7 +760,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                     }
                                   },
                                 ),
-                                Text('قناة ${index + 1}', style: TextStyle(color: isChosen ? const Color(0xFF1E88E5) : Colors.white70, fontWeight: FontWeight.bold, fontSize: 13)),
+                                Text(
+                                  'قناة ${index + 1}',
+                                  style: TextStyle(color: isChosen ? _accentBlue : Colors.white70, fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: TextField(
@@ -442,7 +777,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                       }
                                     },
                                     style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                                    decoration: const InputDecoration(isDense: true, hintText: 'اسم الإذاعة أو الموجة...', hintStyle: TextStyle(color: Colors.white38), border: InputBorder.none),
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      hintText: 'اسم الإذاعة أو الموجة...',
+                                      hintStyle: TextStyle(color: Colors.white38),
+                                      border: InputBorder.none,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -451,8 +791,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               padding: const EdgeInsets.only(right: 12, left: 6),
                               child: TextField(
                                 controller: urlControllers[index],
-                                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-                                decoration: const InputDecoration(isDense: true, hintText: 'رابط البث المباشر (https://...)', hintStyle: TextStyle(color: Colors.white24), border: InputBorder.none),
+                                style: const TextStyle(color: _accentCyan, fontSize: 12),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  hintText: 'رابط البث المباشر (https://...)',
+                                  hintStyle: TextStyle(color: Colors.white24),
+                                  border: InputBorder.none,
+                                ),
                               ),
                             ),
                           ],
@@ -463,23 +808,33 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E88E5), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 13), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _accentBlue,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
                         icon: const Icon(Icons.play_arrow),
-                        label: Text(tempActive ? 'حفظ وتشغيل الإذاعة المختارة' : 'حفظ الاختيار وإيقاف البث', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                        label: Text(
+                          tempActive ? 'حفظ وتشغيل الإذاعة المختارة' : 'حفظ الاختيار وإيقاف البث',
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                        ),
                         onPressed: () async {
                           final updatedNames = List.generate(3, (i) {
                             final txt = nameControllers[i].text.trim();
-                            return txt.isEmpty ? _radioFrequencies[i] : txt;
+                            return txt.isEmpty ? _radioFrequencies[i].toString() : txt;
                           });
                           final updatedUrls = List.generate(3, (i) {
                             final txt = urlControllers[i].text.trim();
-                            return txt.isEmpty ? _radioUrls[i] : txt;
+                            return txt.isEmpty ? _radioUrls[i].toString() : txt;
                           });
-                          setState(() {
-                            _radioFrequencies = updatedNames;
-                            _radioUrls = updatedUrls;
-                            _activeRadioIndex = tempSelected;
-                          });
+                          if (mounted) {
+                            setState(() {
+                              _radioFrequencies = updatedNames;
+                              _radioUrls = updatedUrls;
+                              _activeRadioIndex = tempSelected;
+                            });
+                          }
                           await _saveRadioSettings(updatedNames, updatedUrls, tempSelected);
                           if (ctx.mounted) Navigator.pop(ctx);
                           if (tempActive) {
@@ -500,75 +855,79 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  void _showComments(Map<String, dynamic> post) {
+  void _showComments(Map post) {
     final TextEditingController commentController = TextEditingController();
-    final List<dynamic> comments = List<dynamic>.from(post['comments_list'] ?? const []);
+    final List comments = List.from(post['comments_list'] ?? const []);
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E1E1E),
+      backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setModalState) {
-            return Padding(
-              padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-              child: Container(
-                height: MediaQuery.of(context).size.height * 0.6,
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                    const Divider(color: Colors.grey),
-                    Expanded(
-                      child: comments.isEmpty
-                          ? const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.grey)))
-                          : ListView.builder(
-                              itemCount: comments.length,
-                              itemBuilder: (context, index) {
-                                return ListTile(
-                                  leading: const Icon(Icons.person, color: Colors.cyanAccent),
-                                  title: Text(comments[index].toString(), style: const TextStyle(color: Colors.white)),
-                                );
-                              },
-                            ),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: commentController,
-                            style: const TextStyle(color: Colors.white),
-                            decoration: const InputDecoration(
-                              hintText: 'أضف تعليقاً...',
-                              hintStyle: TextStyle(color: Colors.grey),
-                              border: OutlineInputBorder(),
-                              filled: true,
-                              fillColor: Color(0xFF121212),
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+                child: Container(
+                  height: MediaQuery.of(context).size.height * 0.6,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                      const Divider(color: Colors.white12),
+                      Expanded(
+                        child: comments.isEmpty
+                            ? const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.white54)))
+                            : ListView.builder(
+                                itemCount: comments.length,
+                                itemBuilder: (context, index) {
+                                  return ListTile(
+                                    leading: const Icon(Icons.person, color: _accentCyan),
+                                    title: Text(comments[index].toString(), style: const TextStyle(color: Colors.white)),
+                                  );
+                                },
+                              ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: commentController,
+                              style: const TextStyle(color: Colors.white),
+                              decoration: InputDecoration(
+                                hintText: 'أضف تعليقاً...',
+                                hintStyle: const TextStyle(color: Colors.white38),
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                filled: true,
+                                fillColor: _bgDark,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(Icons.send, color: Colors.cyanAccent),
-                          onPressed: () async {
-                            final text = commentController.text.trim();
-                            if (text.isNotEmpty) {
-                              await _firestore.collection('announcements').doc(post['id']).update({
-                                'comments_list': FieldValue.arrayUnion([text]),
-                                'comments': FieldValue.increment(1),
-                              });
-                              setModalState(() {
-                                comments.add(text);
-                                commentController.clear();
-                              });
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
+                          const SizedBox(width: 8),
+                          IconButton(
+                            icon: const Icon(Icons.send, color: _accentCyan),
+                            onPressed: () async {
+                              final text = commentController.text.trim();
+                              if (text.isNotEmpty) {
+                                await _firestore.collection('announcements').doc(post['id']).update({
+                                  'comments_list': FieldValue.arrayUnion([text]),
+                                  'comments': FieldValue.increment(1),
+                                });
+                                setModalState(() {
+                                  comments.add(text);
+                                  commentController.clear();
+                                });
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -592,118 +951,174 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF121212),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E1E),
-        leading: PopupMenuButton<String>(
-          icon: const Icon(Icons.menu, color: Colors.white),
-          onSelected: (value) => setState(() => _selectedCategory = value),
-          itemBuilder: (context) => _dynamicCategories.map((cat) => PopupMenuItem(value: cat, child: Text(cat))).toList(),
-        ),
-        title: GestureDetector(
-          onLongPress: _showAdminLoginDialog,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
-              _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
-              _buildCircleIcon(Icons.radar, Colors.white, () {
-                Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
-              }),
-              _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
-              _buildCircleIcon(Icons.notifications, Colors.white, () {}),
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          leading: PopupMenuButton<String>(
+            icon: const Icon(Icons.menu, color: Colors.white),
+            onSelected: (value) => setState(() => _selectedCategory = value),
+            itemBuilder: (context) => _dynamicCategories
+                .map((cat) => PopupMenuItem<String>(value: cat.toString(), child: Text(cat.toString())))
+                .toList(),
+          ),
+          title: GestureDetector(
+            onLongPress: _showAdminLoginDialog,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
+                const SizedBox(width: 6),
+                _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
+                const SizedBox(width: 6),
+                _buildCircleIcon(Icons.radar, _accentCyan, () {
+                  Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
+                }),
+                const SizedBox(width: 6),
+                _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
+                const SizedBox(width: 6),
+                _buildCircleIcon(Icons.notifications, Colors.amberAccent, () {}),
+              ],
+            ),
+          ),
+          actions: [
+            IconButton(
+              tooltip: 'الحساب',
+              icon: const Icon(Icons.account_circle, color: _accentCyan, size: 28),
+              onPressed: _openAccountSheet,
+            ),
+            if (_isAdmin) ...[
+              IconButton(
+                tooltip: 'المسودة',
+                icon: Icon(Icons.drafts, color: _hasSavedDraft ? Colors.amberAccent : Colors.white70, size: 24),
+                onPressed: _openPostStudio,
+              ),
+              IconButton(
+                tooltip: 'نشر جديد',
+                icon: const Icon(Icons.add_circle, color: _accentCyan, size: 28),
+                onPressed: _openPostStudio,
+              ),
             ],
-          ),
-        ),
-        actions: [
-          if (_isAdmin) ...[
-            IconButton(
-              tooltip: 'المسودة',
-              icon: Icon(Icons.drafts, color: _hasSavedDraft ? Colors.amberAccent : Colors.white70, size: 26),
-              onPressed: _openPostStudio,
-            ),
-            IconButton(
-              tooltip: 'نشر جديد',
-              icon: const Icon(Icons.add_circle, color: Colors.cyanAccent, size: 30),
-              onPressed: _openPostStudio,
-            ),
           ],
-        ],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
-        onTap: (index) => setState(() => _currentIndex = index),
-        backgroundColor: const Color(0xFF1E1E1E),
-        selectedItemColor: const Color(0xFF1E88E5),
-        unselectedItemColor: Colors.grey,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.campaign), label: 'المنشورات'),
-          BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'الدردشة'),
-          BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الأجهزة'),
-        ],
-      ),
-      body: Stack(
-        children: [
-          StreamBuilder<QuerySnapshot>(
-            stream: _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots(),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator(color: Colors.cyanAccent));
-              }
-              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white)));
-              }
+        ),
+        bottomNavigationBar: BottomNavigationBar(
+          currentIndex: _currentIndex,
+          onTap: (index) => setState(() => _currentIndex = index),
+          backgroundColor: _surfaceDark,
+          selectedItemColor: _accentBlue,
+          unselectedItemColor: Colors.grey,
+          type: BottomNavigationBarType.fixed,
+          items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.campaign), label: 'المنشورات'),
+            BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'الدردشة'),
+            BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الأجهزة'),
+          ],
+        ),
+        body: Stack(
+          children: [
+            StreamBuilder<QuerySnapshot>(
+              stream: _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator(color: _accentCyan));
+                }
+                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                  return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white70)));
+                }
 
-              final filteredDocs = snapshot.data!.docs.where((doc) {
-                if (_selectedCategory == 'الكل') return true;
-                final data = doc.data() as Map<String, dynamic>;
-                return (data['tag'] ?? 'الكل').toString() == _selectedCategory;
-              }).toList();
+                final filteredDocs = snapshot.data!.docs.where((doc) {
+                  if (_selectedCategory == 'الكل') return true;
+                  final data = doc.data() as Map<String, dynamic>;
+                  return (data['tag'] ?? 'الكل').toString() == _selectedCategory;
+                }).toList();
 
-              if (filteredDocs.isEmpty) {
-                return const Center(child: Text('لا توجد منشورات في هذا القسم', style: TextStyle(color: Colors.white)));
-              }
+                if (filteredDocs.isEmpty) {
+                  return const Center(child: Text('لا توجد منشورات في هذا القسم', style: TextStyle(color: Colors.white70)));
+                }
 
-              return PageView.builder(
-                controller: _pageController,
-                scrollDirection: Axis.vertical,
-                itemCount: filteredDocs.length,
-                itemBuilder: (context, index) {
-                  final post = filteredDocs[index].data() as Map<String, dynamic>;
-                  post['id'] = filteredDocs[index].id;
-                  return _buildPost(post);
-                },
-              );
-            },
-          ),
-          if (_isRadioActive)
+                return PageView.builder(
+                  controller: _pageController,
+                  scrollDirection: Axis.vertical,
+                  itemCount: filteredDocs.length,
+                  itemBuilder: (context, index) {
+                    final post = Map.from(filteredDocs[index].data() as Map<String, dynamic>);
+                    post['id'] = filteredDocs[index].id;
+                    return _buildPost(post);
+                  },
+                );
+              },
+            ),
             Positioned(
               top: 10,
-              left: 86,
-              right: 72,
-              child: Directionality(
-                textDirection: TextDirection.rtl,
+              right: 12,
+              child: GestureDetector(
+                onTap: _openAccountSheet,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _surfaceDark.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: _accentCyan.withValues(alpha: 0.25)),
+                    boxShadow: [
+                      BoxShadow(color: Colors.black.withValues(alpha: 0.4), blurRadius: 8),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.person, color: _accentCyan, size: 15),
+                      const SizedBox(width: 5),
+                      Text(
+                        _userName,
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                      if (_selectedCategory != 'الكل') ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '• $_selectedCategory',
+                          style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (_isRadioActive)
+              Positioned(
+                top: 10,
+                left: 86,
+                right: 120,
                 child: GestureDetector(
                   onTap: _openRadioModal,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E1E).withValues(alpha: 0.92),
+                      color: _cardDark.withValues(alpha: 0.95),
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: const Color(0xFF1E88E5), width: 1.2),
+                      border: Border.all(color: _accentBlue, width: 1.2),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (_isRadioLoading)
-                          const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.cyanAccent))
+                          const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: _accentCyan),
+                          )
                         else
-                          const Icon(Icons.radio, color: Colors.cyanAccent, size: 18),
+                          const Icon(Icons.radio, color: _accentCyan, size: 18),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            _isRadioLoading ? 'جاري تشغيل: ${_radioFrequencies[_activeRadioIndex]}' : 'الإذاعة: ${_radioFrequencies[_activeRadioIndex]}',
+                            _isRadioLoading
+                                ? 'جاري تشغيل: ${_radioFrequencies[_activeRadioIndex]}'
+                                : 'الإذاعة: ${_radioFrequencies[_activeRadioIndex]}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
@@ -719,68 +1134,76 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   ),
                 ),
               ),
-            ),
-          Positioned(
-            left: 14,
-            top: 0,
-            bottom: 0,
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  FloatingActionButton(
-                    heroTag: 'sos_btn',
-                    onPressed: _toggleSos,
-                    backgroundColor: _isSosActive ? Colors.green : const Color(0xFFD32F2F),
-                    child: Container(
-                      width: 70,
-                      height: 70,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          colors: _isSosActive ? [Colors.greenAccent, Colors.green] : [Colors.redAccent, const Color(0xFFB71C1C)],
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          _isSosActive ? 'إيقاف' : 'SOS',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 20),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  GestureDetector(
-                    onTap: _openRadioModal,
-                    child: Container(
-                      width: 58,
-                      height: 58,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: _isRadioActive ? const Color(0xFF1E88E5) : const Color(0xFF1E1E1E),
-                        border: Border.all(color: _isRadioActive ? Colors.cyanAccent : Colors.white24, width: 1.5),
-                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.55), blurRadius: 10, offset: const Offset(0, 4))],
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.radio, color: Colors.white, size: 20),
-                          const SizedBox(height: 2),
-                          Text(
-                            _isRadioActive ? _radioFrequencies[_activeRadioIndex] : 'راديو',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+            Positioned(
+              left: 14,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FloatingActionButton(
+                      heroTag: 'sos_btn',
+                      onPressed: _toggleSos,
+                      backgroundColor: _isSosActive ? Colors.green : _sosRed,
+                      child: Container(
+                        width: 70,
+                        height: 70,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: _isSosActive
+                                ? [Colors.greenAccent, Colors.green]
+                                : [Colors.redAccent, const Color(0xFFB71C1C)],
                           ),
-                        ],
+                        ),
+                        child: Center(
+                          child: Text(
+                            _isSosActive ? 'إيقاف' : 'SOS',
+                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 19),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 14),
+                    GestureDetector(
+                      onTap: _openRadioModal,
+                      child: Container(
+                        width: 58,
+                        height: 58,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _isRadioActive ? _accentBlue : _cardDark,
+                          border: Border.all(color: _isRadioActive ? _accentCyan : Colors.white24, width: 1.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.55),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.radio, color: Colors.white, size: 20),
+                            const SizedBox(height: 2),
+                            Text(
+                              _isRadioActive ? _radioFrequencies[_activeRadioIndex].toString() : 'راديو',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -789,18 +1212,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return GestureDetector(
       onTap: onPressed,
       child: Container(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          gradient: LinearGradient(colors: [color.withValues(alpha: 0.6), Colors.black.withValues(alpha: 0.8)]),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+          gradient: LinearGradient(
+            colors: [color.withValues(alpha: 0.55), Colors.black.withValues(alpha: 0.85)],
+          ),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
         ),
-        child: Icon(icon, color: Colors.white, size: 22),
+        child: Icon(icon, color: Colors.white, size: 19),
       ),
     );
   }
 
-  Widget _buildPost(Map<String, dynamic> post) {
+  Widget _buildPost(Map post) {
     final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
     final String imageUrl = (post['image_url'] ?? '').toString().trim();
 
@@ -823,10 +1248,30 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const ColoredBox(color: Color(0xFF121212)),
+        const ColoredBox(color: _bgDark),
         Positioned.fill(child: rawImage),
         Positioned(
-          bottom: 20,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: 220,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.75),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          bottom: 22,
           right: 14,
           child: Column(
             children: [
@@ -834,7 +1279,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 onTap: () async {
                   await _firestore.collection('announcements').doc(post['id']).update({'likes': FieldValue.increment(1)});
                 },
-                child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.red),
+                child: _buildActionButton(Icons.favorite, (post['likes'] ?? 0).toString(), Colors.redAccent),
               ),
               const SizedBox(height: 16),
               GestureDetector(
@@ -864,16 +1309,30 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Column(
       children: [
         Container(
+          padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 10, spreadRadius: 2, offset: const Offset(0, 4))],
+            color: Colors.black.withValues(alpha: 0.35),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.5),
+                blurRadius: 10,
+                spreadRadius: 1,
+                offset: const Offset(0, 4),
+              ),
+            ],
           ),
-          child: Icon(icon, color: color, size: 35, shadows: const [Shadow(color: Colors.black, blurRadius: 5)]),
+          child: Icon(icon, color: color, size: 30, shadows: const [Shadow(color: Colors.black, blurRadius: 6)]),
         ),
         const SizedBox(height: 4),
         Text(
           label,
-          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 5)]),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            shadows: [Shadow(color: Colors.black, blurRadius: 5)],
+          ),
         ),
       ],
     );
