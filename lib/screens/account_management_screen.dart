@@ -27,7 +27,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   final ImagePicker _picker = ImagePicker();
   final TextEditingController _searchFriendsCtrl = TextEditingController();
 
-  Map<String, dynamic> _identityData = {};
+  Map _identityData = {};
   String _displayName = '';
   String _normalizedName = '';
   String _userId = '';
@@ -38,7 +38,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   String _radarVisibilityMode = 'all';
 
-  List> _friends = [];
+  List _friends = [];
   String _friendSearchQuery = '';
   bool _loading = true;
   bool _busy = false;
@@ -94,6 +94,19 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   }
 
+  String _normalizeArabicForSort(String input) {
+    return input
+        .trim()
+        .toLowerCase()
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ؤ', 'و')
+        .replaceAll('ئ', 'ي');
+  }
+
   String _hashPin(String pin, String salt) {
     return sha256.convert(utf8.encode('$salt:$pin')).toString();
   }
@@ -134,14 +147,19 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     });
   }
 
-  List<String> get _allowedRadarFriendIds {
-    return _friends
-        .where((f) =>
-            !((f['blocked'] as bool?) ?? false) &&
-            ((f['canSeeMeOnRadar'] as bool?) ?? false))
-        .map((f) => (f['id'] ?? '').toString().trim())
-        .where((id) => id.isNotEmpty)
-        .toList();
+  List get _allowedRadarFriendIds {
+    final result = [];
+    for (final item in _friends) {
+      if (item is Map) {
+        final blocked = (item['blocked'] as bool?) ?? false;
+        final canSee = (item['canSeeMeOnRadar'] as bool?) ?? false;
+        final id = (item['id'] ?? '').toString().trim();
+        if (!blocked && canSee && id.isNotEmpty) {
+          result.add(id);
+        }
+      }
+    }
+    return result;
   }
 
   Future<void> _loadAccountAndFriends() async {
@@ -152,8 +170,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         final raw = await f.readAsString();
         if (raw.trim().isNotEmpty) {
           final decoded = jsonDecode(raw);
-          if (decoded is Map<String, dynamic>) {
-            _identityData = Map<String, dynamic>.from(decoded);
+          if (decoded is Map) {
+            _identityData = Map.from(decoded);
             _displayName = (decoded['displayName'] ?? '').toString().trim();
             _normalizedName =
                 (decoded['normalizedName'] ?? '').toString().trim();
@@ -186,11 +204,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         if (fRaw.trim().isNotEmpty) {
           final fDecoded = jsonDecode(fRaw);
           if (fDecoded is List) {
-            _friends = fDecoded.whereType().map((e) {
-              final map = Map<String, dynamic>.from(e);
-              map.putIfAbsent('canSeeMeOnRadar', () => true);
-              return map;
-            }).toList();
+            final loaded = [];
+            for (final e in fDecoded) {
+              if (e is Map) {
+                final map = Map.from(e);
+                map.putIfAbsent('canSeeMeOnRadar', () => true);
+                loaded.add(map);
+              }
+            }
+            _friends = loaded;
             _sortFriends();
           }
         }
@@ -204,10 +226,23 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   void _sortFriends() {
     _friends.sort((a, b) {
-      final aPinned = (a['pinned'] as bool?) ?? false;
-      final bPinned = (b['pinned'] as bool?) ?? false;
-      if (aPinned == bPinned) return 0;
-      return aPinned ? -1 : 1;
+      final mapA = a is Map ? a : const {};
+      final mapB = b is Map ? b : const {};
+
+      final aPinned = (mapA['pinned'] as bool?) ?? false;
+      final bPinned = (mapB['pinned'] as bool?) ?? false;
+      if (aPinned != bPinned) {
+        return aPinned ? -1 : 1;
+      }
+
+      final nameA = _normalizeArabicForSort((mapA['name'] ?? '').toString());
+      final nameB = _normalizeArabicForSort((mapB['name'] ?? '').toString());
+      final byName = nameA.compareTo(nameB);
+      if (byName != 0) return byName;
+
+      final idA = (mapA['id'] ?? '').toString().toLowerCase();
+      final idB = (mapB['id'] ?? '').toString().toLowerCase();
+      return idA.compareTo(idB);
     });
   }
 
@@ -236,7 +271,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     await f.writeAsString(jsonEncode(updated), flush: true);
   }
 
-  Future<void> _syncCloudIdentity(Map<String, dynamic> fields) async {
+  Future<void> _syncCloudIdentity(Map fields) async {
     final docId = _normalizedName.isNotEmpty
         ? _normalizedName
         : _normalizeName(_displayName);
@@ -286,7 +321,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _toggleFriendRadarVisibility(int index) async {
-    final cur = Map<String, dynamic>.from(_friends[index]);
+    final cur = Map.from(_friends[index] as Map);
     if ((cur['blocked'] as bool?) ?? false) {
       _setFeedback('ارفع الحظر عن الصديق أولاً لتفعيل ظهوره', isError: true);
       return;
@@ -477,6 +512,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     final currentCtrl = TextEditingController();
     final newCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
+    bool hideCurrent = true;
+    bool hideNew = true;
+    bool hideConfirm = true;
     String? dialogError;
 
     await showDialog(
@@ -496,31 +534,54 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                 children: [
                   TextField(
                     controller: currentCtrl,
-                    obscureText: true,
+                    obscureText: hideCurrent,
                     style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'الرمز السري الحالي',
-                      labelStyle: TextStyle(color: Colors.white60),
+                      labelStyle: const TextStyle(color: Colors.white60),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          hideCurrent ? Icons.visibility_off : Icons.visibility,
+                          color: Colors.white54,
+                        ),
+                        onPressed: () =>
+                            setLocal(() => hideCurrent = !hideCurrent),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: newCtrl,
-                    obscureText: true,
+                    obscureText: hideNew,
                     style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'الرمز السري الجديد (حروف + أرقام، 6+)',
-                      labelStyle: TextStyle(color: Colors.cyanAccent),
+                      labelStyle: const TextStyle(color: Colors.cyanAccent),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          hideNew ? Icons.visibility_off : Icons.visibility,
+                          color: Colors.white54,
+                        ),
+                        onPressed: () => setLocal(() => hideNew = !hideNew),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: confirmCtrl,
-                    obscureText: true,
+                    obscureText: hideConfirm,
                     style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'تأكيد الرمز السري الجديد',
-                      labelStyle: TextStyle(color: Colors.white60),
+                      labelStyle: const TextStyle(color: Colors.white60),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          hideConfirm ? Icons.visibility_off : Icons.visibility,
+                          color: Colors.white54,
+                        ),
+                        onPressed: () =>
+                            setLocal(() => hideConfirm = !hideConfirm),
+                      ),
                     ),
                   ),
                   if (dialogError != null) ...[
@@ -678,13 +739,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       : 'FR-${DateTime.now().millisecondsSinceEpoch % 10000}';
 
                   setState(() {
-                    _friends.insert(0, {
+                    _friends.add({
                       'id': friendId,
                       'name': n,
                       'blocked': false,
                       'pinned': false,
                       'canSeeMeOnRadar': allowRadar,
                     });
+                    _sortFriends();
                   });
                   await _saveFriendsLocal();
                   if (ctx.mounted) Navigator.pop(ctx);
@@ -704,10 +766,13 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _toggleFriendPin(int index) async {
-    final cur = Map<String, dynamic>.from(_friends[index]);
+    final cur = Map.from(_friends[index] as Map);
     final isPinned = (cur['pinned'] as bool?) ?? false;
     cur['pinned'] = !isPinned;
-    setState(() => _friends[index] = cur);
+    setState(() {
+      _friends[index] = cur;
+      _sortFriends();
+    });
     await _saveFriendsLocal();
     _setFeedback(!isPinned
         ? 'تم تثبيت ${cur['name']} في الأعلى'
@@ -715,13 +780,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _toggleFriendBlock(int index) async {
-    final cur = Map<String, dynamic>.from(_friends[index]);
+    final cur = Map.from(_friends[index] as Map);
     final isBlocked = (cur['blocked'] as bool?) ?? false;
     cur['blocked'] = !isBlocked;
     if (!isBlocked) {
       cur['canSeeMeOnRadar'] = false;
     }
-    setState(() => _friends[index] = cur);
+    setState(() {
+      _friends[index] = cur;
+      _sortFriends();
+    });
     await _saveFriendsLocal();
     _setFeedback(!isBlocked
         ? 'تم حظر ${cur['name']} وإخفاء ظهورك عنه'
@@ -729,20 +797,27 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _removeFriend(int index) async {
-    final removedName = (_friends[index]['name'] ?? '').toString();
+    final map = _friends[index] is Map ? _friends[index] as Map : const {};
+    final removedName = (map['name'] ?? '').toString();
     setState(() => _friends.removeAt(index));
     await _saveFriendsLocal();
     _setFeedback('تمت إزالة $removedName من الأصدقاء');
   }
 
-  List> get _filteredFriends {
+  List get _filteredFriends {
     final q = _friendSearchQuery.trim().toLowerCase();
     if (q.isEmpty) return _friends;
-    return _friends.where((f) {
-      final name = (f['name'] ?? '').toString().toLowerCase();
-      final id = (f['id'] ?? '').toString().toLowerCase();
-      return name.contains(q) || id.contains(q);
-    }).toList();
+    final result = [];
+    for (final f in _friends) {
+      if (f is Map) {
+        final name = (f['name'] ?? '').toString().toLowerCase();
+        final id = (f['id'] ?? '').toString().toLowerCase();
+        if (name.contains(q) || id.contains(q)) {
+          result.add(f);
+        }
+      }
+    }
+    return result;
   }
 
   @override
@@ -999,189 +1074,210 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'الأصدقاء ($allowedCount ظاهر من ${_friends.length})',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold),
-                      ),
-                      TextButton.icon(
-                        onPressed: _openAddFriendDialog,
-                        icon: const Icon(Icons.person_add,
-                            color: _accentRed, size: 18),
-                        label: const Text('إضافة صديق',
-                            style: TextStyle(
-                                color: _accentRed,
-                                fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                  if (_friends.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _searchFriendsCtrl,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      onChanged: (val) =>
-                          setState(() => _friendSearchQuery = val),
-                      decoration: InputDecoration(
-                        hintText: 'ابحث باسم الصديق أو المعرّف...',
-                        hintStyle: const TextStyle(color: Colors.white38),
-                        prefixIcon: const Icon(Icons.search,
-                            color: Colors.white54, size: 20),
-                        filled: true,
-                        fillColor: _cardDark,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+                  const SizedBox(height: 22),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white12),
                     ),
-                  ],
-                  const SizedBox(height: 8),
-                  if (visibleFriends.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: _cardDark,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Center(
-                        child: Text(
-                          _friends.isEmpty
-                              ? 'لا يوجد أصدقاء مضافون بعد، اضغط "إضافة صديق" للبدء'
-                              : 'لا توجد نتائج مطابقة للبحث',
-                          style: const TextStyle(
-                              color: Colors.white54, fontSize: 13),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'قائمة الأصدقاء ($allowedCount ظاهر من ${_friends.length})',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _openAddFriendDialog,
+                              icon: const Icon(Icons.person_add,
+                                  color: _accentRed, size: 18),
+                              label: const Text('إضافة صديق',
+                                  style: TextStyle(
+                                      color: _accentRed,
+                                      fontWeight: FontWeight.bold)),
+                            ),
+                          ],
                         ),
-                      ),
-                    )
-                  else
-                    ...List.generate(visibleFriends.length, (i) {
-                      final f = visibleFriends[i];
-                      final actualIndex = _friends.indexOf(f);
-                      final name = (f['name'] ?? '').toString();
-                      final id = (f['id'] ?? '').toString();
-                      final blocked = (f['blocked'] as bool?) ?? false;
-                      final pinned = (f['pinned'] as bool?) ?? false;
-                      final canSeeMe =
-                          !blocked && ((f['canSeeMeOnRadar'] as bool?) ?? false);
-
-                      return Card(
-                        color: _cardDark,
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: blocked
-                                ? Colors.redAccent.withValues(alpha: 0.2)
-                                : (canSeeMe
-                                    ? Colors.cyanAccent.withValues(alpha: 0.2)
-                                    : Colors.white10),
-                            child: Icon(
-                              blocked ? Icons.block : Icons.person,
-                              color: blocked
-                                  ? Colors.redAccent
-                                  : (canSeeMe
-                                      ? Colors.cyanAccent
-                                      : Colors.white54),
+                        if (_friends.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _searchFriendsCtrl,
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 13),
+                            onChanged: (val) =>
+                                setState(() => _friendSearchQuery = val),
+                            decoration: InputDecoration(
+                              hintText: 'ابحث باسم الصديق أو المعرّف...',
+                              hintStyle: const TextStyle(color: Colors.white38),
+                              prefixIcon: const Icon(Icons.search,
+                                  color: Colors.white54, size: 20),
+                              filled: true,
+                              fillColor: _bgDark,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none,
+                              ),
                             ),
                           ),
-                          title: Row(
-                            children: [
-                              if (pinned) ...[
-                                const Icon(Icons.push_pin,
-                                    color: Colors.amberAccent, size: 14),
-                                const SizedBox(width: 4),
-                              ],
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color:
-                                        blocked ? Colors.white54 : Colors.white,
-                                    fontWeight: FontWeight.bold,
+                        ],
+                        const SizedBox(height: 10),
+                        if (visibleFriends.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(18),
+                            decoration: BoxDecoration(
+                              color: _bgDark,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Center(
+                              child: Text(
+                                _friends.isEmpty
+                                    ? 'لا يوجد أصدقاء مضافون بعد، اضغط "إضافة صديق" للبدء'
+                                    : 'لا توجد نتائج مطابقة للبحث',
+                                style: const TextStyle(
+                                    color: Colors.white54, fontSize: 13),
+                              ),
+                            ),
+                          )
+                        else
+                          ...List.generate(visibleFriends.length, (i) {
+                            final f = visibleFriends[i] as Map;
+                            final actualIndex = _friends.indexOf(f);
+                            final name = (f['name'] ?? '').toString();
+                            final id = (f['id'] ?? '').toString();
+                            final blocked = (f['blocked'] as bool?) ?? false;
+                            final pinned = (f['pinned'] as bool?) ?? false;
+                            final canSeeMe = !blocked &&
+                                ((f['canSeeMeOnRadar'] as bool?) ?? false);
+
+                            return Card(
+                              color: _bgDark,
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: blocked
+                                      ? Colors.redAccent.withValues(alpha: 0.2)
+                                      : (canSeeMe
+                                          ? Colors.cyanAccent
+                                              .withValues(alpha: 0.2)
+                                          : Colors.white10),
+                                  child: Icon(
+                                    blocked ? Icons.block : Icons.person,
+                                    color: blocked
+                                        ? Colors.redAccent
+                                        : (canSeeMe
+                                            ? Colors.cyanAccent
+                                            : Colors.white54),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          subtitle: Text(
-                            blocked
-                                ? '$id • محظور'
-                                : (canSeeMe
-                                    ? '$id • يراك على الرادار'
-                                    : '$id • مخفي عنه على الرادار'),
-                            style: TextStyle(
-                              color: blocked
-                                  ? Colors.redAccent
-                                  : (canSeeMe
-                                      ? Colors.lightGreenAccent
-                                      : Colors.white54),
-                              fontSize: 12,
-                            ),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: canSeeMe
-                                    ? 'إخفاء ظهوري عنه على الرادار'
-                                    : 'السماح له برؤيتي على الرادار',
-                                icon: Icon(
-                                  canSeeMe
-                                      ? Icons.visibility
-                                      : Icons.visibility_off,
-                                  color: canSeeMe
-                                      ? Colors.lightGreenAccent
-                                      : Colors.white38,
+                                title: Row(
+                                  children: [
+                                    if (pinned) ...[
+                                      const Icon(Icons.push_pin,
+                                          color: Colors.amberAccent, size: 14),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        name,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: blocked
+                                              ? Colors.white54
+                                              : Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                onPressed: actualIndex >= 0
-                                    ? () => _toggleFriendRadarVisibility(
-                                        actualIndex)
-                                    : null,
-                              ),
-                              IconButton(
-                                tooltip: pinned ? 'إلغاء التثبيت' : 'تثبيت',
-                                icon: Icon(
-                                  pinned
-                                      ? Icons.push_pin
-                                      : Icons.push_pin_outlined,
-                                  color: Colors.cyanAccent,
+                                subtitle: Text(
+                                  blocked
+                                      ? '$id • محظور'
+                                      : (canSeeMe
+                                          ? '$id • يراك على الرادار'
+                                          : '$id • مخفي عنه على الرادار'),
+                                  style: TextStyle(
+                                    color: blocked
+                                        ? Colors.redAccent
+                                        : (canSeeMe
+                                            ? Colors.lightGreenAccent
+                                            : Colors.white54),
+                                    fontSize: 12,
+                                  ),
                                 ),
-                                onPressed: actualIndex >= 0
-                                    ? () => _toggleFriendPin(actualIndex)
-                                    : null,
-                              ),
-                              IconButton(
-                                tooltip: blocked ? 'فك الحظر' : 'حظر',
-                                icon: Icon(
-                                  blocked ? Icons.lock_open : Icons.block,
-                                  color: Colors.amberAccent,
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: canSeeMe
+                                          ? 'إخفاء ظهوري عنه على الرادار'
+                                          : 'السماح له برؤيتي على الرادار',
+                                      icon: Icon(
+                                        canSeeMe
+                                            ? Icons.visibility
+                                            : Icons.visibility_off,
+                                        color: canSeeMe
+                                            ? Colors.lightGreenAccent
+                                            : Colors.white38,
+                                      ),
+                                      onPressed: actualIndex >= 0
+                                          ? () => _toggleFriendRadarVisibility(
+                                              actualIndex)
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip:
+                                          pinned ? 'إلغاء التثبيت' : 'تثبيت',
+                                      icon: Icon(
+                                        pinned
+                                            ? Icons.push_pin
+                                            : Icons.push_pin_outlined,
+                                        color: Colors.cyanAccent,
+                                      ),
+                                      onPressed: actualIndex >= 0
+                                          ? () => _toggleFriendPin(actualIndex)
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip: blocked ? 'فك الحظر' : 'حظر',
+                                      icon: Icon(
+                                        blocked ? Icons.lock_open : Icons.block,
+                                        color: Colors.amberAccent,
+                                      ),
+                                      onPressed: actualIndex >= 0
+                                          ? () =>
+                                              _toggleFriendBlock(actualIndex)
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip: 'إزالة',
+                                      icon: const Icon(Icons.delete_outline,
+                                          color: Colors.redAccent),
+                                      onPressed: actualIndex >= 0
+                                          ? () => _removeFriend(actualIndex)
+                                          : null,
+                                    ),
+                                  ],
                                 ),
-                                onPressed: actualIndex >= 0
-                                    ? () => _toggleFriendBlock(actualIndex)
-                                    : null,
                               ),
-                              IconButton(
-                                tooltip: 'إزالة',
-                                icon: const Icon(Icons.delete_outline,
-                                    color: Colors.redAccent),
-                                onPressed: actualIndex >= 0
-                                    ? () => _removeFriend(actualIndex)
-                                    : null,
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
+                            );
+                          }),
+                      ],
+                    ),
+                  ),
                 ],
               ),
       ),
