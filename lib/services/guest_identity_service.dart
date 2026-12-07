@@ -30,6 +30,24 @@ class GuestIdentityService {
     return 'NS-$digits';
   }
 
+  String _pickPinFromMap(Map map) {
+    const keys = [
+      'secretPin',
+      'secret_pin',
+      'pin',
+      'userPin',
+      'user_pin',
+      'accountPin',
+      'account_pin',
+      'password',
+    ];
+    for (final k in keys) {
+      final v = (map[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
   Future readRawIdentity() async {
     try {
       final File file = await _identityFile();
@@ -39,14 +57,19 @@ class GuestIdentityService {
           final decoded = jsonDecode(raw);
           if (decoded is Map) {
             final map = Map.from(decoded);
-            _cachedAvatarBase64 = (map['avatarBase64'] ?? '').toString().trim();
-            _cachedSecretPin = (map['secretPin'] ?? '').toString().trim();
+            final avatar = (map['avatarBase64'] ?? '').toString().trim();
+            final pin = _pickPinFromMap(map);
+            if (avatar.isNotEmpty) _cachedAvatarBase64 = avatar;
+            if (pin.isNotEmpty) {
+              _cachedSecretPin = pin;
+              map['secretPin'] = pin;
+            }
             return map;
           }
         }
       }
     } catch (e) {
-      debugPrint('❌ GuestIdentityService readRawIdentity error: $e');
+      debugPrint('GuestIdentityService readRawIdentity error: $e');
     }
     return {};
   }
@@ -69,9 +92,11 @@ class GuestIdentityService {
           ? avatarBase64.trim()
           : (existingMap['avatarBase64'] ?? _cachedAvatarBase64 ?? '').toString().trim();
 
-      final cleanPin = secretPin != null
-          ? secretPin.trim()
-          : (existingMap['secretPin'] ?? _cachedSecretPin ?? '').toString().trim();
+      final String incomingPin = (secretPin ?? '').trim();
+      final String fallbackPin = _pickPinFromMap(existingMap).isNotEmpty
+          ? _pickPinFromMap(existingMap)
+          : (_cachedSecretPin ?? '').trim();
+      final String cleanPin = incomingPin.isNotEmpty ? incomingPin : fallbackPin;
 
       final createdAtStr =
           (existingMap['createdAt'] ?? currentAccount.createdAt.toIso8601String()).toString();
@@ -104,7 +129,7 @@ class GuestIdentityService {
       _cachedAvatarBase64 = cleanAvatar;
       _cachedSecretPin = cleanPin;
     } catch (e) {
-      debugPrint('❌ GuestIdentityService saveIdentityDetails error: $e');
+      debugPrint('GuestIdentityService saveIdentityDetails error: $e');
     }
   }
 
@@ -140,7 +165,8 @@ class GuestIdentityService {
             final savedId = (map['userId'] ?? '').toString().trim().toUpperCase();
             final savedName = (map['displayName'] ?? '').toString().trim();
             _cachedAvatarBase64 = (map['avatarBase64'] ?? '').toString().trim();
-            _cachedSecretPin = (map['secretPin'] ?? '').toString().trim();
+            final pin = _pickPinFromMap(map);
+            if (pin.isNotEmpty) _cachedSecretPin = pin;
 
             if (savedId.isNotEmpty) {
               final account = UserAccount(
@@ -172,12 +198,14 @@ class GuestIdentityService {
         updatedAt: now,
       );
 
+      final initialPin = (_cachedSecretPin ?? '').trim();
+
       await file.writeAsString(
         jsonEncode({
           'userId': newAccount.userId,
           'displayName': newAccount.displayName,
           'avatarBase64': '',
-          'secretPin': '',
+          'secretPin': initialPin,
           'createdAt': now.toIso8601String(),
         }),
         flush: true,
@@ -185,10 +213,10 @@ class GuestIdentityService {
 
       _cachedAccount = newAccount;
       _cachedAvatarBase64 = '';
-      _cachedSecretPin = '';
+      _cachedSecretPin = initialPin;
       return newAccount;
     } catch (e) {
-      debugPrint('❌ GuestIdentityService error: $e');
+      debugPrint('GuestIdentityService error: $e');
       final fallback = UserAccount(
         userId: _generateAudienceId(),
         displayName: 'مستخدم الناصح',
