@@ -17,6 +17,7 @@ import '../services/guest_identity_service.dart';
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
+
   @override
   State createState() => _HomeScreenV9State();
 }
@@ -203,7 +204,8 @@ class _HomeScreenV9State extends State {
   Future _loadAccountSettings() async {
     try {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
-      final rawMap = await GuestIdentityService.instance.readRawIdentity();
+      final rawIdentity = await GuestIdentityService.instance.readRawIdentity();
+      final Map rawMap = rawIdentity is Map ? rawIdentity : const {};
       final prefs = await SharedPreferences.getInstance();
 
       String resolvedName = (rawMap['displayName'] ?? account.displayName).toString().trim();
@@ -528,25 +530,6 @@ class _HomeScreenV9State extends State {
                                 onPressed: () => setScreenState(() => obscurePin = !obscurePin),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                obscurePin
-                                    ? 'الرمز مخفي — اضغط العين للكشف'
-                                    : (pinCtrl.text.trim().isNotEmpty
-                                        ? 'الرمز الفعلي: ${pinCtrl.text.trim()}'
-                                        : 'لم يتم إدخال رمز بعد'),
-                                style: const TextStyle(color: Colors.white54, fontSize: 11),
-                              ),
-                              if (pinCtrl.text.trim().isNotEmpty)
-                                const Text(
-                                  'مرتبط بالحساب',
-                                  style: TextStyle(color: Colors.lightGreenAccent, fontSize: 11, fontWeight: FontWeight.bold),
-                                ),
-                            ],
                           ),
                         ],
                       ),
@@ -977,12 +960,12 @@ class _HomeScreenV9State extends State {
                 final bool isValid = entered.isNotEmpty && (_secretPin.isEmpty || entered == _secretPin);
                 if (isValid && mounted) {
                   setState(() {
-                    if (_secretPin.isEmpty) _secretPin = entered;
+                    _secretPin = entered;
                     _isAdmin = true;
                   });
                   final prefs = await SharedPreferences.getInstance();
-                  await prefs.setString(_secretPinKey, _secretPin);
-                  await GuestIdentityService.instance.saveIdentityDetails(secretPin: _secretPin);
+                  await prefs.setString(_secretPinKey, entered);
+                  await GuestIdentityService.instance.saveIdentityDetails(secretPin: entered);
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (isValid) await _checkDraftStatus();
