@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/user_account.dart';
 
 class CreateAccountScreen extends StatefulWidget {
-  final ValueChanged onAccountCreated;
+  final ValueChanged<UserAccount> onAccountCreated;
 
   const CreateAccountScreen({
     super.key,
@@ -18,10 +18,10 @@ class CreateAccountScreen extends StatefulWidget {
   });
 
   @override
-  State createState() => _CreateAccountScreenState();
+  State<CreateAccountScreen> createState() => _CreateAccountScreenState();
 }
 
-class _CreateAccountScreenState extends State {
+class _CreateAccountScreenState extends State<CreateAccountScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
   final FocusNode _pinFocusNode = FocusNode();
@@ -33,7 +33,7 @@ class _CreateAccountScreenState extends State {
   bool _obscurePin = true;
   String? _errorMessage;
 
-  static const Set _weakPins = {
+  static const Set<String> _weakPins = {
     '123456',
     '1234567',
     '12345678',
@@ -95,7 +95,7 @@ class _CreateAccountScreenState extends State {
     return null;
   }
 
-  Future _pickImageFromDevice() async {
+  Future<void> _pickImageFromDevice() async {
     try {
       final XFile? picked = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -118,7 +118,7 @@ class _CreateAccountScreenState extends State {
     }
   }
 
-  Future _isNameTaken(String normalizedName) async {
+  Future<bool> _isNameTaken(String normalizedName) async {
     try {
       final doc = await FirebaseFirestore.instance
           .collection('elnaseh_usernames')
@@ -131,7 +131,7 @@ class _CreateAccountScreenState extends State {
     }
   }
 
-  Future _reserveNameInCloud({
+  Future<void> _reserveNameInCloud({
     required String normalizedName,
     required String displayName,
     required String userId,
@@ -153,7 +153,7 @@ class _CreateAccountScreenState extends State {
     } catch (_) {}
   }
 
-  Future _submitAccount() async {
+  Future<void> _submitAccount() async {
     if (_saving) return;
 
     final rawName = _nameController.text.trim();
