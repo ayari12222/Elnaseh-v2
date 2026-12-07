@@ -142,6 +142,55 @@ class _HomeScreenV9State extends State {
     });
   }
 
+  String _normalizeAccountName(String name) {
+    return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  Future _isAccountNameTakenByOther(String displayName, String currentUserId) async {
+    final normalized = _normalizeAccountName(displayName);
+    if (normalized.isEmpty) return false;
+    try {
+      final doc = await _firestore
+          .collection('elnaseh_usernames')
+          .doc(normalized)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (!doc.exists) return false;
+      final data = doc.data() as Map?;
+      final ownerUserId = (data?['userId'] ?? '').toString().trim().toUpperCase();
+      final activeId = currentUserId.trim().toUpperCase();
+      if (ownerUserId.isNotEmpty && activeId.isNotEmpty && ownerUserId == activeId) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future _claimAccountNameInCloud({
+    required String displayName,
+    required String userId,
+    required String secretPin,
+    required String avatarBase64,
+  }) async {
+    final normalized = _normalizeAccountName(displayName);
+    if (normalized.isEmpty) return;
+    try {
+      await _firestore
+          .collection('elnaseh_usernames')
+          .doc(normalized)
+          .set({
+        'userId': userId,
+        'displayName': displayName.trim(),
+        'normalizedName': normalized,
+        'secretPin': secretPin,
+        'avatarBase64': avatarBase64,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true)).timeout(const Duration(seconds: 6));
+    } catch (_) {}
+  }
+
   Uint8List? _decodeBase64Image(dynamic rawImage) {
     if (rawImage == null) return null;
     final String str = rawImage.toString().trim();
@@ -375,6 +424,29 @@ class _HomeScreenV9State extends State {
                         final cleanName = nameCtrl.text.trim().isNotEmpty
                             ? nameCtrl.text.trim()
                             : _userName;
+
+                        if (cleanName.trim().length < 2) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('اكتب اسماً لا يقل عن حرفين'), backgroundColor: _sosRed),
+                            );
+                          }
+                          return;
+                        }
+
+                        final bool nameTaken = await _isAccountNameTakenByOther(cleanName, _userId);
+                        if (nameTaken) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('هذا الاسم محجوز لحساب آخر، اختر اسماً آخر'),
+                                backgroundColor: _sosRed,
+                              ),
+                            );
+                          }
+                          return;
+                        }
+
                         final enteredPin = pinCtrl.text.trim();
                         final updatedPin = enteredPin.isNotEmpty ? enteredPin : _secretPin;
                         final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
@@ -390,6 +462,13 @@ class _HomeScreenV9State extends State {
                           displayName: cleanName,
                           avatarBase64: encodedAvatar,
                           secretPin: updatedPin,
+                        );
+
+                        await _claimAccountNameInCloud(
+                          displayName: cleanName,
+                          userId: _userId,
+                          secretPin: updatedPin,
+                          avatarBase64: encodedAvatar,
                         );
 
                         final prefs = await SharedPreferences.getInstance();
