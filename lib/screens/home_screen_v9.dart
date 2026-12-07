@@ -33,7 +33,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _radarOpenFriendsKey = 'elnaseh_radar_open_friends_v1';
   static const String _avatarKey = 'elnaseh_user_avatar_b64_v1';
   static const String _secretPinKey = 'elnaseh_secret_pin_v1';
-  static const String _defaultAdminCode = "Abiromri2014";
 
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
@@ -54,8 +53,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
   String _selectedCategory = 'الكل';
-  String _userName = 'حسابي';
-  String _secretPin = _defaultAdminCode;
+  String _userName = '';
+  String _secretPin = '';
   Uint8List? _avatarBytes;
 
   String _radarVisibilityMode = 'all';
@@ -130,40 +129,127 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  String _readStringOrFirstList(SharedPreferences prefs, String key) {
+    try {
+      final direct = prefs.getString(key);
+      if (direct != null && direct.trim().isNotEmpty) return direct.trim();
+    } catch (_) {}
+    try {
+      final list = prefs.getStringList(key);
+      if (list != null && list.isNotEmpty) {
+        final first = list.first.toString().trim();
+        if (first.isNotEmpty) return first;
+      }
+    } catch (_) {}
+    return '';
+  }
+
   Future<void> _loadAccountSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      final nameCandidates = [
-        prefs.getString('userName'),
-        prefs.getString('account_name'),
-        prefs.getString('profile_name'),
-      ];
       String resolvedName = '';
-      for (var n in nameCandidates) {
-        final clean = (n ?? '').toString().trim();
-        if (clean.isNotEmpty) {
-          resolvedName = clean;
+      Uint8List? resolvedAvatar;
+      String resolvedPin = '';
+
+      final nameKeys = [
+        'userName',
+        'user_name',
+        'account_name',
+        'accountName',
+        'profile_name',
+        'profileName',
+        'displayName',
+        'display_name',
+        'username',
+        'user',
+        'name',
+      ];
+      for (var k in nameKeys) {
+        final v = _readStringOrFirstList(prefs, k);
+        if (v.isNotEmpty) {
+          resolvedName = v;
           break;
         }
       }
 
-      final avatarCandidates = [
-        prefs.getString(_avatarKey),
-        prefs.getString('userAvatarBase64'),
-        prefs.getString('avatar_base64'),
-        prefs.getString('profile_image'),
+      final avatarKeys = [
+        _avatarKey,
+        'userAvatarBase64',
+        'user_avatar_base64',
+        'userAvatar',
+        'user_avatar',
+        'avatar_base64',
+        'avatarBase64',
+        'avatar',
+        'profile_image',
+        'profileImage',
+        'photo',
+        'photoBase64',
+        'image',
       ];
-      Uint8List? resolvedAvatar;
-      for (var img in avatarCandidates) {
-        final decoded = _decodeBase64Image(img);
+      for (var k in avatarKeys) {
+        final rawImg = _readStringOrFirstList(prefs, k);
+        final decoded = _decodeBase64Image(rawImg);
         if (decoded != null && decoded.isNotEmpty) {
           resolvedAvatar = decoded;
           break;
         }
       }
 
-      final savedPin = (prefs.getString(_secretPinKey) ?? '').trim();
+      final pinKeys = [
+        _secretPinKey,
+        'accountPin',
+        'account_pin',
+        'userPin',
+        'user_pin',
+        'secretPin',
+        'secret_pin',
+        'secretCode',
+        'secret_code',
+        'adminPin',
+        'admin_pin',
+        'password',
+        'pass',
+        'pin',
+        'passcode',
+        'code',
+      ];
+      for (var k in pinKeys) {
+        final v = _readStringOrFirstList(prefs, k);
+        if (v.isNotEmpty) {
+          resolvedPin = v;
+          break;
+        }
+      }
+
+      for (var key in prefs.getKeys()) {
+        final raw = _readStringOrFirstList(prefs, key);
+        if (!raw.startsWith('{')) continue;
+        try {
+          final map = jsonDecode(raw);
+          if (map is Map) {
+            if (resolvedName.isEmpty) {
+              final n = (map['name'] ?? map['userName'] ?? map['user_name'] ?? map['displayName'] ?? map['account_name'] ?? '')
+                  .toString()
+                  .trim();
+              if (n.isNotEmpty) resolvedName = n;
+            }
+            if (resolvedAvatar == null) {
+              final img = map['avatar'] ?? map['avatarBase64'] ?? map['userAvatarBase64'] ?? map['photo'] ?? map['image'];
+              final decoded = _decodeBase64Image(img);
+              if (decoded != null && decoded.isNotEmpty) resolvedAvatar = decoded;
+            }
+            if (resolvedPin.isEmpty) {
+              final p = (map['pin'] ?? map['secretPin'] ?? map['secret_pin'] ?? map['accountPin'] ?? map['password'] ?? map['code'] ?? '')
+                  .toString()
+                  .trim();
+              if (p.isNotEmpty) resolvedPin = p;
+            }
+          }
+        } catch (_) {}
+      }
+
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
       final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
       final savedOpenRadar = prefs.getStringList(_radarOpenFriendsKey) ?? [];
@@ -174,8 +260,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       if (mounted) {
         setState(() {
           if (resolvedName.isNotEmpty) _userName = resolvedName;
-          _avatarBytes = resolvedAvatar;
-          if (savedPin.isNotEmpty) _secretPin = savedPin;
+          if (resolvedAvatar != null) _avatarBytes = resolvedAvatar;
+          if (resolvedPin.isNotEmpty) _secretPin = resolvedPin;
           if (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none') {
             _radarVisibilityMode = savedVis;
           }
@@ -216,8 +302,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
     final blockInputCtrl = TextEditingController();
-    final currentPinCtrl = TextEditingController();
-    final newPinCtrl = TextEditingController();
+    final pinCtrl = TextEditingController(text: _secretPin);
 
     Uint8List? tempAvatar = _avatarBytes;
     String tempVis = _radarVisibilityMode;
@@ -226,6 +311,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     bool tempAllowMsg = _allowMessages;
     bool tempFriendsOnly = _messagesFriendsOnly;
     List tempBlocked = List.from(_blockedUsers);
+    bool obscurePin = false;
 
     Navigator.push(
       context,
@@ -277,34 +363,24 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   actions: [
                     TextButton(
                       onPressed: () async {
-                        String updatedPin = _secretPin;
-                        final enteredCurrentPin = currentPinCtrl.text.trim();
-                        final enteredNewPin = newPinCtrl.text.trim();
-
-                        if (enteredNewPin.isNotEmpty) {
-                          if (enteredCurrentPin != _secretPin) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('الرمز السري الحالي غير صحيح'),
-                                backgroundColor: _sosRed,
-                              ),
-                            );
-                            return;
-                          }
-                          updatedPin = enteredNewPin;
-                        }
-
-                        final cleanName = nameCtrl.text.trim().isEmpty ? 'حسابي' : nameCtrl.text.trim();
+                        final cleanName = nameCtrl.text.trim();
+                        final updatedPin = pinCtrl.text.trim();
                         final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanOpenRadar = tempOpenRadar.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanBlocked = tempBlocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final upperAllowed = cleanOpenRadar.map((e) => e.toUpperCase()).toList();
 
                         final prefs = await SharedPreferences.getInstance();
-                        await prefs.setString('userName', cleanName);
-                        await prefs.setString('account_name', cleanName);
-                        await prefs.setString('profile_name', cleanName);
-                        await prefs.setString(_secretPinKey, updatedPin);
+                        if (cleanName.isNotEmpty) {
+                          await prefs.setString('userName', cleanName);
+                          await prefs.setString('account_name', cleanName);
+                          await prefs.setString('profile_name', cleanName);
+                        }
+                        if (updatedPin.isNotEmpty) {
+                          await prefs.setString(_secretPinKey, updatedPin);
+                          await prefs.setString('accountPin', updatedPin);
+                          await prefs.setString('pin', updatedPin);
+                        }
                         await prefs.setString('radarVisibilityMode', tempVis);
                         await prefs.setStringList(_friendsListKey, cleanFriends);
                         await prefs.setStringList(_radarOpenFriendsKey, cleanOpenRadar);
@@ -321,9 +397,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
                         if (mounted) {
                           setState(() {
-                            _userName = cleanName;
+                            if (cleanName.isNotEmpty) _userName = cleanName;
                             _avatarBytes = tempAvatar;
-                            _secretPin = updatedPin;
+                            if (updatedPin.isNotEmpty) _secretPin = updatedPin;
                             _radarVisibilityMode = tempVis;
                             _friendsList = cleanFriends;
                             _radarOpenFriends = cleanOpenRadar;
@@ -410,6 +486,26 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               labelStyle: TextStyle(color: _accentCyan),
                               enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
                               focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: pinCtrl,
+                            obscureText: obscurePin,
+                            style: const TextStyle(color: Colors.white, fontSize: 15),
+                            decoration: InputDecoration(
+                              labelText: 'الرمز السري للحساب',
+                              labelStyle: const TextStyle(color: _accentCyan),
+                              enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
+                              focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  obscurePin ? Icons.visibility : Icons.visibility_off,
+                                  color: _accentCyan,
+                                  size: 20,
+                                ),
+                                onPressed: () => setScreenState(() => obscurePin = !obscurePin),
+                              ),
                             ),
                           ),
                         ],
@@ -611,44 +707,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: _cardDark,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'تغيير الرمز السري',
-                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: currentPinCtrl,
-                            obscureText: true,
-                            style: const TextStyle(color: Colors.white, fontSize: 13),
-                            decoration: const InputDecoration(
-                              labelText: 'الرمز السري الحالي',
-                              labelStyle: TextStyle(color: Colors.white70, fontSize: 12),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: newPinCtrl,
-                            obscureText: true,
-                            style: const TextStyle(color: Colors.white, fontSize: 13),
-                            decoration: const InputDecoration(
-                              labelText: 'الرمز السري الجديد',
-                              labelStyle: TextStyle(color: _accentCyan, fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                     const SizedBox(height: 24),
                   ],
                 ),
@@ -661,8 +719,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       nameCtrl.dispose();
       friendInputCtrl.dispose();
       blockInputCtrl.dispose();
-      currentPinCtrl.dispose();
-      newPinCtrl.dispose();
+      pinCtrl.dispose();
     });
   }
 
@@ -849,7 +906,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
               onPressed: () async {
-                final bool isValid = controller.text.trim() == _secretPin;
+                final bool isValid = _secretPin.isNotEmpty && controller.text.trim() == _secretPin;
                 if (isValid && mounted) setState(() => _isAdmin = true);
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (isValid) await _checkDraftStatus();
@@ -1214,6 +1271,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   Widget build(BuildContext context) {
+    final String badgeName = _userName.isNotEmpty ? _userName : 'حسابي';
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -1346,7 +1405,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           : const Icon(Icons.person, color: _accentCyan, size: 15),
                       const SizedBox(width: 6),
                       Text(
-                        _userName,
+                        badgeName,
                         style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                       ),
                       if (_selectedCategory != 'الكل') ...[
