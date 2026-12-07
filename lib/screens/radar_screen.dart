@@ -146,6 +146,7 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
+  static const int _maxAckedEntries = 1200;
 
   final List targets = [];
   final List linkedEndpoints = [];
@@ -189,6 +190,8 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isSending = false;
   bool _dialogOpen = false;
   bool _torchOn = false;
+  bool _torchBusy = false;
+  bool _trackingStarting = false;
   bool _playingVoice = false;
   bool _fetchingLoc = false;
 
@@ -198,7 +201,8 @@ class _RadarScreenState extends State<RadarScreen>
   double? _lastDistanceMeters;
   String _moveTrend = 'بانتظار إحداثيات الموقع';
 
-  bool get _hasActiveKey => _sharedKey != null && _sharedKey!.trim().isNotEmpty;
+  bool get _hasActiveKey =>
+      _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
 
   String _generatePairingKey() {
     final bytes = List<int>.generate(32, (_) => _rng.nextInt(256));
@@ -218,7 +222,7 @@ class _RadarScreenState extends State<RadarScreen>
       final amp = rest.indexOf('&');
       candidate = (amp == -1 ? rest : rest.substring(0, amp)).trim();
     }
-    if (candidate.length < 16) return '';
+    if (!CryptoHelper.isValidKeyLength(candidate)) return '';
     return base64Encode(sha256.convert(utf8.encode(candidate)).bytes);
   }
 
@@ -231,18 +235,50 @@ class _RadarScreenState extends State<RadarScreen>
   String get _effectiveName =>
       _userName.trim().isEmpty ? 'مستخدم' : _userName.trim();
 
-  String get _advName {
-    if (_radarVisibilityMode == 'none') {
-      final idPart =
-          _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId;
-      return 'E_${idPart}_HIDDEN';
+  String _truncateToUtf8Bytes(String input, int maxBytes) {
+    if (maxBytes <= 0) return '';
+    final out = StringBuffer();
+    int usedBytes = 0;
+    for (final rune in input.runes) {
+      final ch = String.fromCharCode(rune);
+      final chBytes = utf8.encode(ch).length;
+      if (usedBytes + chBytes > maxBytes) break;
+      out.write(ch);
+      usedBytes += chBytes;
     }
-    final idPart =
-        _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId;
+    return out.toString();
+  }
+
+  String get _advName {
+    final idPart = _truncateToUtf8Bytes(
+      _deviceId.length > 6 ? _deviceId.substring(0, 6) : _deviceId,
+      6,
+    );
+    if (_radarVisibilityMode == 'none') {
+      return 'E_${idPart}_HID';
+    }
     final prefix = 'E_${idPart}_';
-    final left = max(0, 17 - prefix.runes.length);
-    final namePart = String.fromCharCodes(_effectiveName.runes.take(left));
+    final prefixBytes = utf8.encode(prefix).length;
+    final remainingBytes = max(0, 17 - prefixBytes);
+    final namePart = _truncateToUtf8Bytes(_effectiveName, remainingBytes);
     return '$prefix$namePart';
+  }
+
+  Future<void> _setTorchSafe(bool enable) async {
+    if (_torchBusy) return;
+    _torchBusy = true;
+    try {
+      if (enable) {
+        await TorchLight.enableTorch();
+        _torchOn = true;
+      } else {
+        await TorchLight.disableTorch();
+        _torchOn = false;
+      }
+    } catch (_) {
+    } finally {
+      _torchBusy = false;
+    }
   }
 
   @override
@@ -443,8 +479,10 @@ class _RadarScreenState extends State<RadarScreen>
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
             final currentInput = pasteCtrl.text.trim();
-            final isShortInput =
-                currentInput.isNotEmpty && currentInput.length < 24;
+            final isShortInput = currentInput.isNotEmpty &&
+                currentInput.length < CryptoHelper.recommendedKeyLength;
+            final activeFingerprint =
+                _hasActiveKey ? CryptoHelper.fingerprintOf(_sharedKey!) : '';
 
             return AlertDialog(
               backgroundColor: _cardDark,
@@ -467,6 +505,17 @@ class _RadarScreenState extends State<RadarScreen>
                         fontWeight: FontWeight.bold,
                       ),
                     ),
+                    if (_hasActiveKey && activeFingerprint.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          'بصمة المفتاح (96 بت): $activeFingerprint',
+                          style: const TextStyle(
+                            color: Colors.cyanAccent,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     const Text(
                       'ولد مفتاحا عشوائيا جديدا لمشاركته بأمان مع أجهزتك، أو الصق مفتاحا مشتركا لربط الأجهزة محليا وعالميا:',
@@ -605,6 +654,16 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  void _recordAckedMessage(String messageId) {
+    if (ackedMessageIds.contains(messageId)) {
+      ackedMessageIds.remove(messageId);
+    }
+    while (ackedMessageIds.length >= _maxAckedEntries) {
+      ackedMessageIds.remove(ackedMessageIds.first);
+    }
+    ackedMessageIds.add(messageId);
+  }
+
   void _cacheVoice(String id, Uint8List bytes) {
     if (voiceCache.containsKey(id)) {
       voiceCache.remove(id);
@@ -660,6 +719,27 @@ class _RadarScreenState extends State<RadarScreen>
     storeForwardQueue[pkt.messageId] = pkt;
   }
 
+  Future<void> _sendBytesWithRetry(
+    String endpointId,
+    Uint8List raw, {
+    String? relayMessageId,
+    int maxAttempts = 2,
+  }) async {
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await Nearby().sendBytesPayload(endpointId, raw);
+        if (relayMessageId != null && relayMessageId.isNotEmpty) {
+          _recordRelayedMessage(endpointId, relayMessageId);
+        }
+        return;
+      } catch (_) {
+        if (attempt < maxAttempts) {
+          await Future.delayed(Duration(milliseconds: 220 * attempt));
+        }
+      }
+    }
+  }
+
   void _flushStoreForward({String? targetEndpoint}) {
     _pruneStoreForward();
     if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
@@ -687,9 +767,10 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToSpecificEndpoint(String endpointId, MeshPacket pkt) {
     if (!_hasActiveKey) return;
     if (_hasRelayedMessage(endpointId, pkt.messageId)) return;
-    _recordRelayedMessage(endpointId, pkt.messageId);
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
-    Nearby().sendBytesPayload(endpointId, raw).catchError((_) {});
+    unawaited(
+      _sendBytesWithRetry(endpointId, raw, relayMessageId: pkt.messageId),
+    );
   }
 
   Future<Position?> _fetchLocation() async {
@@ -747,35 +828,50 @@ class _RadarScreenState extends State<RadarScreen>
     _lastDistanceMeters = d;
   }
 
-  void _startTrackingTarget(String name, LatLng pt) async {
+  Future<void> _startTrackingTarget(String name, LatLng pt) async {
+    final bool sameTarget = _trackedName == name &&
+        _trackedPoint != null &&
+        (_trackedPoint!.latitude - pt.latitude).abs() < 0.00001 &&
+        (_trackedPoint!.longitude - pt.longitude).abs() < 0.00001;
+
     _trackedName = name;
     _trackedPoint = pt;
-    _lastDistanceMeters = null;
-    _moveTrend = 'جاري حساب المسافة الحقيقية';
-    if (mounted) setState(() {});
-    await _fetchLocation();
-    if (_myPosition != null) {
-      _lastDistanceMeters = Geolocator.distanceBetween(
-        _myPosition!.latitude,
-        _myPosition!.longitude,
-        pt.latitude,
-        pt.longitude,
-      );
+    if (!sameTarget) {
+      _lastDistanceMeters = null;
+      _moveTrend = 'جاري حساب المسافة الحقيقية';
     }
-    _posSub?.cancel();
-    try {
-      _posSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 2,
-        ),
-      ).listen((p) {
-        if (!mounted) return;
-        _updateTrend(p);
-        setState(() => _myPosition = p);
-      });
-    } catch (_) {}
     if (mounted) setState(() {});
+
+    if (_trackingStarting && sameTarget) return;
+    _trackingStarting = true;
+    try {
+      await _fetchLocation();
+      if (_myPosition != null) {
+        _lastDistanceMeters = Geolocator.distanceBetween(
+          _myPosition!.latitude,
+          _myPosition!.longitude,
+          pt.latitude,
+          pt.longitude,
+        );
+      }
+      if (_posSub == null || !sameTarget) {
+        await _posSub?.cancel();
+        _posSub = Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 2,
+          ),
+        ).listen((p) {
+          if (!mounted) return;
+          _updateTrend(p);
+          setState(() => _myPosition = p);
+        });
+      }
+      if (mounted) setState(() {});
+    } catch (_) {
+    } finally {
+      _trackingStarting = false;
+    }
   }
 
   String _fmtDist(double meters) => meters < 1000
@@ -1029,13 +1125,20 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
+  String _activeChannelName() {
+    final base = _hasActiveKey
+        ? CryptoHelper.channelIdOf(_sharedKey!)
+        : 'default';
+    return 'elnaseh_radar_global_$base';
+  }
+
   Future<void> _startOnlineChannel() async {
     if (!_onlineEnabled || !_hasActiveKey) return;
     try {
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
       _channel = null;
-      final ch = client.channel('elnaseh_radar_global_v1');
+      final ch = client.channel(_activeChannelName());
       ch.onBroadcast(
         event: 'radar_packet',
         callback: (payload) {
@@ -1125,8 +1228,9 @@ class _RadarScreenState extends State<RadarScreen>
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
     for (final epStr in List.of(linkedEndpoints)) {
       if (epStr != skipEpId) {
-        _recordRelayedMessage(epStr, pkt.messageId);
-        Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
+        unawaited(
+          _sendBytesWithRetry(epStr, raw, relayMessageId: pkt.messageId),
+        );
       }
     }
   }
@@ -1145,7 +1249,12 @@ class _RadarScreenState extends State<RadarScreen>
         .catchError((_) {});
   }
 
-  void _sendAckToSender(MeshPacket ack, {required String originalMessageId}) {
+  void _sendAckToSender(
+    MeshPacket ack, {
+    required String originalMessageId,
+    String? incomingEpId,
+    bool fromOnlineChannel = false,
+  }) {
     if (!_hasActiveKey) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final prevMs = lastAckSentMsByMsg[originalMessageId];
@@ -1158,8 +1267,24 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
+
+    if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
+      unawaited(_sendBytesWithRetry(incomingEpId, raw));
+      return;
+    }
+
+    if (fromOnlineChannel && _onlineEnabled && _channel != null && _isOnline) {
+      _channel!
+          .sendBroadcastMessage(
+        event: 'radar_packet',
+        payload: {'packet': ack.encodePacket()},
+      )
+          .catchError((_) {});
+      return;
+    }
+
     for (final epStr in List.of(linkedEndpoints)) {
-      Nearby().sendBytesPayload(epStr, raw).catchError((_) {});
+      unawaited(_sendBytesWithRetry(epStr, raw));
     }
     if (_onlineEnabled && _channel != null && _isOnline) {
       _channel!
@@ -1180,7 +1305,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (ackPlain != 'ACK') return;
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
       if (pkt.targetId == _deviceId) {
-        ackedMessageIds.add(pkt.messageId);
+        _recordAckedMessage(pkt.messageId);
         storeForwardQueue.remove(pkt.messageId);
         _addTrust(
           pkt.senderName,
@@ -1238,7 +1363,12 @@ class _RadarScreenState extends State<RadarScreen>
       lat: _myPosition?.latitude,
       lng: _myPosition?.longitude,
     );
-    _sendAckToSender(ack, originalMessageId: pkt.messageId);
+    _sendAckToSender(
+      ack,
+      originalMessageId: pkt.messageId,
+      incomingEpId: fromEpId,
+      fromOnlineChannel: fromEpId == null,
+    );
 
     if (!isFirstTime) return;
 
@@ -1322,7 +1452,7 @@ class _RadarScreenState extends State<RadarScreen>
       }),
     );
 
-    if (pt != null) _startTrackingTarget(pkt.senderName, pt);
+    if (pt != null) unawaited(_startTrackingTarget(pkt.senderName, pt));
 
     pendingSos.add(msg);
     _showNextAlert();
@@ -1335,19 +1465,13 @@ class _RadarScreenState extends State<RadarScreen>
       await _voicePlayer.stop().catchError((_) {});
       if (mounted) setState(() => _playingVoice = false);
       HapticFeedback.mediumImpact();
-      try {
-        await TorchLight.enableTorch();
-        _torchOn = true;
-      } catch (_) {}
+      await _setTorchSafe(true);
       await _alarmPlayer.stop().catchError((_) {});
       await _alarmPlayer.setVolume(1.0);
       await _alarmPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
 
       _sendTorchTimer = Timer(const Duration(milliseconds: 900), () async {
-        _torchOn = false;
-        try {
-          await TorchLight.disableTorch();
-        } catch (_) {}
+        await _setTorchSafe(false);
       });
       _sendSoundTimer = Timer(const Duration(seconds: 2), () {
         _alarmPlayer.stop().catchError((_) {});
@@ -1380,14 +1504,7 @@ class _RadarScreenState extends State<RadarScreen>
     });
     _torchTimer = Timer.periodic(const Duration(milliseconds: 550), (_) async {
       if (!_dialogOpen || !mounted) return;
-      _torchOn = !_torchOn;
-      try {
-        if (_torchOn) {
-          await TorchLight.enableTorch();
-        } else {
-          await TorchLight.disableTorch();
-        }
-      } catch (_) {}
+      await _setTorchSafe(!_torchOn);
     });
   }
 
@@ -1396,10 +1513,7 @@ class _RadarScreenState extends State<RadarScreen>
     _sendTorchTimer?.cancel();
     _receiveRepeatTimer?.cancel();
     _torchTimer?.cancel();
-    _torchOn = false;
-    try {
-      await TorchLight.disableTorch();
-    } catch (_) {}
+    await _setTorchSafe(false);
     await _alarmPlayer.stop().catchError((_) {});
     await _voicePlayer.stop().catchError((_) {});
     if (mounted) setState(() => _playingVoice = false);
