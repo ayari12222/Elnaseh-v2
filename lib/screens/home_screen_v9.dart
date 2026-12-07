@@ -13,6 +13,7 @@ import 'package:image_picker/image_picker.dart';
 
 import 'radar_screen.dart';
 import '../post_studio_screen.dart';
+import '../services/guest_identity_service.dart';
 
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
@@ -33,6 +34,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _radarOpenFriendsKey = 'elnaseh_radar_open_friends_v1';
   static const String _avatarKey = 'elnaseh_user_avatar_b64_v1';
   static const String _secretPinKey = 'elnaseh_secret_pin_v1';
+  static const String _userNameKey = 'elnaseh_user_name_v1';
 
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
@@ -54,6 +56,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   int _activeRadioIndex = 0;
   String _selectedCategory = 'الكل';
   String _userName = '';
+  String _userId = '';
   String _secretPin = '';
   Uint8List? _avatarBytes;
 
@@ -123,161 +126,38 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (str.isEmpty) return null;
     try {
       final String cleanBase64 = str.contains(',') ? str.split(',').last : str;
+      if (cleanBase64.length < 40) return null;
       return base64Decode(cleanBase64);
     } catch (_) {
       return null;
     }
   }
 
-  String _readStringOrFirstList(SharedPreferences prefs, String key) {
-    try {
-      final direct = prefs.getString(key);
-      if (direct != null && direct.trim().isNotEmpty) return direct.trim();
-    } catch (_) {}
-    try {
-      final list = prefs.getStringList(key);
-      if (list != null && list.isNotEmpty) {
-        final first = list.first.toString().trim();
-        if (first.isNotEmpty) return first;
-      }
-    } catch (_) {}
-    return '';
-  }
-
   Future<void> _loadAccountSettings() async {
     try {
+      final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
+      final rawMap = await GuestIdentityService.instance.readRawIdentity();
       final prefs = await SharedPreferences.getInstance();
 
-      String resolvedName = '';
-      Uint8List? resolvedAvatar;
-      String resolvedPin = '';
-
-      final nameKeys = [
-        'userName',
-        'user_name',
-        'account_name',
-        'accountName',
-        'profile_name',
-        'profileName',
-        'displayName',
-        'display_name',
-        'username',
-        'user',
-        'name',
-      ];
-      for (var k in nameKeys) {
-        final v = _readStringOrFirstList(prefs, k);
-        if (v.isNotEmpty) {
-          resolvedName = v;
-          break;
-        }
+      String resolvedName = account.displayName.trim();
+      if (resolvedName.isEmpty) {
+        resolvedName = (prefs.getString(_userNameKey) ?? prefs.getString('userName') ?? '').trim();
+      }
+      if (resolvedName.isEmpty) {
+        resolvedName = 'مستخدم الناصح';
       }
 
-      final avatarKeys = [
-        _avatarKey,
-        'userAvatarBase64',
-        'user_avatar_base64',
-        'userAvatar',
-        'user_avatar',
-        'avatar_base64',
-        'avatarBase64',
-        'avatar',
-        'profile_image',
-        'profileImage',
-        'photo',
-        'photoBase64',
-        'image',
-      ];
-      for (var k in avatarKeys) {
-        final rawImg = _readStringOrFirstList(prefs, k);
-        final decoded = _decodeBase64Image(rawImg);
-        if (decoded != null && decoded.isNotEmpty) {
-          resolvedAvatar = decoded;
-          break;
-        }
-      }
+      final String resolvedId = account.userId.trim();
 
-      final pinKeys = [
-        _secretPinKey,
-        'accountPin',
-        'account_pin',
-        'userPin',
-        'user_pin',
-        'secretPin',
-        'secret_pin',
-        'secretCode',
-        'secret_code',
-        'adminPin',
-        'admin_pin',
-        'password',
-        'pass',
-        'pin',
-        'passcode',
-        'code',
-      ];
-      for (var k in pinKeys) {
-        final v = _readStringOrFirstList(prefs, k);
-        if (v.isNotEmpty) {
-          resolvedPin = v;
-          break;
-        }
-      }
+      final String rawPinFromFile = (rawMap['secretPin'] ?? '').toString().trim();
+      final String resolvedPin = rawPinFromFile.isNotEmpty
+          ? rawPinFromFile
+          : (prefs.getString(_secretPinKey) ?? '').toString().trim();
 
-      for (var key in prefs.getKeys()) {
-        final raw = _readStringOrFirstList(prefs, key);
-        if (!raw.startsWith('{')) continue;
-        try {
-          final map = jsonDecode(raw);
-          if (map is Map) {
-            if (resolvedName.isEmpty) {
-              final n = (map['name'] ?? map['userName'] ?? map['user_name'] ?? map['displayName'] ?? map['account_name'] ?? '')
-                  .toString()
-                  .trim();
-              if (n.isNotEmpty) resolvedName = n;
-            }
-            if (resolvedAvatar == null) {
-              final img = map['avatar'] ?? map['avatarBase64'] ?? map['userAvatarBase64'] ?? map['photo'] ?? map['image'];
-              final decoded = _decodeBase64Image(img);
-              if (decoded != null && decoded.isNotEmpty) resolvedAvatar = decoded;
-            }
-            if (resolvedPin.isEmpty) {
-              final p = (map['pin'] ?? map['secretPin'] ?? map['secret_pin'] ?? map['accountPin'] ?? map['password'] ?? map['code'] ?? '')
-                  .toString()
-                  .trim();
-              if (p.isNotEmpty) resolvedPin = p;
-            }
-          }
-        } catch (_) {}
-      }
-
-      if (resolvedName.isEmpty || resolvedAvatar == null || resolvedPin.isEmpty) {
-        for (var col in ['users', 'accounts', 'profiles']) {
-          try {
-            final snap = await _firestore.collection(col).limit(1).get();
-            if (snap.docs.isNotEmpty) {
-              final data = snap.docs.first.data();
-              if (resolvedName.isEmpty) {
-                final n = (data['name'] ?? data['userName'] ?? data['user_name'] ?? data['displayName'] ?? data['account_name'] ?? '')
-                    .toString()
-                    .trim();
-                if (n.isNotEmpty) resolvedName = n;
-              }
-              if (resolvedAvatar == null) {
-                final img = data['avatar'] ?? data['avatarBase64'] ?? data['userAvatarBase64'] ?? data['photo'] ?? data['image'];
-                final decoded = _decodeBase64Image(img);
-                if (decoded != null && decoded.isNotEmpty) resolvedAvatar = decoded;
-              }
-              if (resolvedPin.isEmpty) {
-                final p = (data['pin'] ?? data['secretPin'] ?? data['secret_pin'] ?? data['accountPin'] ?? data['password'] ?? data['code'] ?? '')
-                    .toString()
-                    .trim();
-                if (p.isNotEmpty) resolvedPin = p;
-              }
-            }
-          } catch (_) {}
-          if (resolvedName.isNotEmpty && resolvedAvatar != null && resolvedPin.isNotEmpty) break;
-        }
-      }
+      final String rawAvatarFromFile = (rawMap['avatarBase64'] ?? '').toString().trim();
+      final String rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').toString().trim();
+      final Uint8List? resolvedAvatar =
+          _decodeBase64Image(rawAvatarFromFile) ?? _decodeBase64Image(rawAvatarFromPrefs);
 
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
       final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
@@ -288,9 +168,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
       if (mounted) {
         setState(() {
-          if (resolvedName.isNotEmpty) _userName = resolvedName;
+          _userName = resolvedName;
+          _userId = resolvedId;
+          _secretPin = resolvedPin;
           if (resolvedAvatar != null) _avatarBytes = resolvedAvatar;
-          if (resolvedPin.isNotEmpty) _secretPin = resolvedPin;
           if (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none') {
             _radarVisibilityMode = savedVis;
           }
@@ -395,23 +276,32 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   actions: [
                     TextButton(
                       onPressed: () async {
-                        final cleanName = nameCtrl.text.trim();
+                        final cleanName = nameCtrl.text.trim().isNotEmpty
+                            ? nameCtrl.text.trim()
+                            : (_userName.isNotEmpty ? _userName : 'مستخدم الناصح');
                         final updatedPin = pinCtrl.text.trim();
                         final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanOpenRadar = tempOpenRadar.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final cleanBlocked = tempBlocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
                         final upperAllowed = cleanOpenRadar.map((e) => e.toUpperCase()).toList();
+                        final encodedAvatar = (tempAvatar != null && tempAvatar!.isNotEmpty)
+                            ? base64Encode(tempAvatar!)
+                            : '';
+
+                        await GuestIdentityService.instance.saveIdentityDetails(
+                          displayName: cleanName,
+                          avatarBase64: encodedAvatar,
+                          secretPin: updatedPin,
+                        );
 
                         final prefs = await SharedPreferences.getInstance();
-                        if (cleanName.isNotEmpty) {
-                          await prefs.setString('userName', cleanName);
-                          await prefs.setString('account_name', cleanName);
-                          await prefs.setString('profile_name', cleanName);
-                        }
+                        await prefs.setString(_userNameKey, cleanName);
+                        await prefs.setString('userName', cleanName);
                         if (updatedPin.isNotEmpty) {
                           await prefs.setString(_secretPinKey, updatedPin);
-                          await prefs.setString('accountPin', updatedPin);
-                          await prefs.setString('pin', updatedPin);
+                        }
+                        if (encodedAvatar.isNotEmpty) {
+                          await prefs.setString(_avatarKey, encodedAvatar);
                         }
                         await prefs.setString('radarVisibilityMode', tempVis);
                         await prefs.setStringList(_friendsListKey, cleanFriends);
@@ -421,17 +311,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
                         await prefs.setStringList(_blockedUsersKey, cleanBlocked);
 
-                        if (tempAvatar != null && tempAvatar!.isNotEmpty) {
-                          final encoded = base64Encode(tempAvatar!);
-                          await prefs.setString(_avatarKey, encoded);
-                          await prefs.setString('userAvatarBase64', encoded);
-                        }
-
                         if (mounted) {
                           setState(() {
-                            if (cleanName.isNotEmpty) _userName = cleanName;
+                            _userName = cleanName;
                             _avatarBytes = tempAvatar;
-                            if (updatedPin.isNotEmpty) _secretPin = updatedPin;
+                            _secretPin = updatedPin;
                             _radarVisibilityMode = tempVis;
                             _friendsList = cleanFriends;
                             _radarOpenFriends = cleanOpenRadar;
@@ -509,6 +393,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold),
                             ),
                           ),
+                          if (_userId.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'معرّف الحساب: $_userId',
+                              style: const TextStyle(color: Colors.white54, fontSize: 12),
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           TextField(
                             controller: nameCtrl,
@@ -1303,7 +1194,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   Widget build(BuildContext context) {
-    final String badgeName = _userName.isNotEmpty ? _userName : 'حسابي';
+    final String badgeName = _userName.isNotEmpty ? _userName : 'مستخدم الناصح';
 
     return Directionality(
       textDirection: TextDirection.rtl,
