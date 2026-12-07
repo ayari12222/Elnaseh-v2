@@ -9,6 +9,7 @@ import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'radar_screen.dart';
 import '../post_studio_screen.dart';
@@ -28,7 +29,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _allowMessagesKey = 'elnaseh_allow_messages_v1';
   static const String _messagesFromFriendsOnlyKey = 'elnaseh_msg_friends_only_v1';
   static const String _blockedUsersKey = 'elnaseh_blocked_users_v1';
-  static const String _adminCode = "Abiromri2014";
+  static const String _friendsListKey = 'elnaseh_friends_list_v1';
+  static const String _radarOpenFriendsKey = 'elnaseh_radar_open_friends_v1';
+  static const String _avatarKey = 'elnaseh_user_avatar_b64_v1';
+  static const String _secretPinKey = 'elnaseh_secret_pin_v1';
+  static const String _defaultAdminCode = "Abiromri2014";
 
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
@@ -49,13 +54,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
   String _selectedCategory = 'الكل';
-  String _userName = 'مستخدم';
+  String _userName = 'حسابي';
+  String _secretPin = _defaultAdminCode;
+  Uint8List? _avatarBytes;
+
   String _radarVisibilityMode = 'all';
-  List _allowedRadarFriendIds = [];
+  List _friendsList = [];
+  List _radarOpenFriends = [];
   bool _allowMessages = true;
   bool _messagesFriendsOnly = false;
   List _blockedUsers = [];
+
   final PageController _pageController = PageController();
+  final ImagePicker _picker = ImagePicker();
 
   bool _isSosActive = false;
   bool _isFlashOn = false;
@@ -107,287 +118,551 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     super.dispose();
   }
 
+  Uint8List? _decodeBase64Image(dynamic rawImage) {
+    if (rawImage == null) return null;
+    final String str = rawImage.toString().trim();
+    if (str.isEmpty) return null;
+    try {
+      final String cleanBase64 = str.contains(',') ? str.split(',').last : str;
+      return base64Decode(cleanBase64);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _loadAccountSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedName = (prefs.getString('userName') ?? '').trim();
+
+      final nameCandidates = [
+        prefs.getString('userName'),
+        prefs.getString('account_name'),
+        prefs.getString('profile_name'),
+      ];
+      String resolvedName = '';
+      for (var n in nameCandidates) {
+        final clean = (n ?? '').toString().trim();
+        if (clean.isNotEmpty) {
+          resolvedName = clean;
+          break;
+        }
+      }
+
+      final avatarCandidates = [
+        prefs.getString(_avatarKey),
+        prefs.getString('userAvatarBase64'),
+        prefs.getString('avatar_base64'),
+        prefs.getString('profile_image'),
+      ];
+      Uint8List? resolvedAvatar;
+      for (var img in avatarCandidates) {
+        final decoded = _decodeBase64Image(img);
+        if (decoded != null && decoded.isNotEmpty) {
+          resolvedAvatar = decoded;
+          break;
+        }
+      }
+
+      final savedPin = (prefs.getString(_secretPinKey) ?? '').trim();
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
-      final savedAllowed = prefs.getStringList('allowedRadarFriendIds') ?? [];
+      final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
+      final savedOpenRadar = prefs.getStringList(_radarOpenFriendsKey) ?? [];
       final allowMsg = prefs.getBool(_allowMessagesKey) ?? true;
       final friendsOnly = prefs.getBool(_messagesFromFriendsOnlyKey) ?? false;
       final blocked = prefs.getStringList(_blockedUsersKey) ?? [];
 
       if (mounted) {
         setState(() {
-          if (savedName.isNotEmpty) _userName = savedName;
+          if (resolvedName.isNotEmpty) _userName = resolvedName;
+          _avatarBytes = resolvedAvatar;
+          if (savedPin.isNotEmpty) _secretPin = savedPin;
           if (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none') {
             _radarVisibilityMode = savedVis;
           }
-          _allowedRadarFriendIds = savedAllowed.map((e) => e.toString().trim().toUpperCase()).where((e) => e.isNotEmpty).toList();
+          _friendsList = savedFriends
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          _radarOpenFriends = savedOpenRadar
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
           _allowMessages = allowMsg;
           _messagesFriendsOnly = friendsOnly;
-          _blockedUsers = blocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+          _blockedUsers = blocked
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
         });
       }
     } catch (_) {}
   }
 
-  void _openAccountSheet() {
-    final nameCtrl = TextEditingController(text: _userName);
-    final allowedCtrl = TextEditingController(text: _allowedRadarFriendIds.join(', '));
-    final blockInputCtrl = TextEditingController();
+  Future<Uint8List?> _pickAvatarBytes() async {
+    try {
+      final XFile? file = await _picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 75,
+        maxWidth: 600,
+      );
+      if (file == null) return null;
+      return await file.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
 
+  void _openFullScreenAccount() {
+    final nameCtrl = TextEditingController(text: _userName);
+    final friendInputCtrl = TextEditingController();
+    final blockInputCtrl = TextEditingController();
+    final currentPinCtrl = TextEditingController();
+    final newPinCtrl = TextEditingController();
+
+    Uint8List? tempAvatar = _avatarBytes;
     String tempVis = _radarVisibilityMode;
+    List tempFriends = List.from(_friendsList);
+    List tempOpenRadar = List.from(_radarOpenFriends);
     bool tempAllowMsg = _allowMessages;
     bool tempFriendsOnly = _messagesFriendsOnly;
     List tempBlocked = List.from(_blockedUsers);
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setModalState) {
-          void addBlockedValue() {
-            final val = blockInputCtrl.text.trim();
-            if (val.isEmpty) return;
-            final exists = tempBlocked.any((item) => item.toString().toLowerCase() == val.toLowerCase());
-            if (!exists) {
-              setModalState(() {
-                tempBlocked.add(val);
-                blockInputCtrl.clear();
-              });
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (context, setScreenState) {
+            void addFriendValue() {
+              final val = friendInputCtrl.text.trim();
+              if (val.isEmpty) return;
+              final exists = tempFriends.any((f) => f.toString().toLowerCase() == val.toLowerCase());
+              if (!exists) {
+                setScreenState(() {
+                  tempFriends.add(val);
+                  if (tempVis == 'all') tempOpenRadar.add(val);
+                  friendInputCtrl.clear();
+                });
+              }
             }
-          }
 
-          return Directionality(
-            textDirection: TextDirection.rtl,
-            child: AlertDialog(
-              backgroundColor: _cardDark,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: _accentCyan.withValues(alpha: 0.25)),
-              ),
-              title: const Row(
-                children: [
-                  Icon(Icons.manage_accounts, color: _accentCyan, size: 26),
-                  SizedBox(width: 8),
-                  Text(
-                    'إدارة الحساب والتحكم',
-                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+            void addBlockedValue(String rawVal) {
+              final val = rawVal.trim();
+              if (val.isEmpty) return;
+              final exists = tempBlocked.any((item) => item.toString().toLowerCase() == val.toLowerCase());
+              if (!exists) {
+                setScreenState(() {
+                  tempBlocked.add(val);
+                  tempFriends.removeWhere((f) => f.toString().toLowerCase() == val.toLowerCase());
+                  tempOpenRadar.removeWhere((f) => f.toString().toLowerCase() == val.toLowerCase());
+                });
+              }
+            }
+
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                backgroundColor: _bgDark,
+                appBar: AppBar(
+                  backgroundColor: _surfaceDark,
+                  elevation: 0,
+                  leading: IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => Navigator.pop(ctx),
                   ),
-                ],
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  title: const Text(
+                    'حسابي والتحكم',
+                    style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () async {
+                        String updatedPin = _secretPin;
+                        final enteredCurrentPin = currentPinCtrl.text.trim();
+                        final enteredNewPin = newPinCtrl.text.trim();
+
+                        if (enteredNewPin.isNotEmpty) {
+                          if (enteredCurrentPin != _secretPin) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('الرمز السري الحالي غير صحيح'),
+                                backgroundColor: _sosRed,
+                              ),
+                            );
+                            return;
+                          }
+                          updatedPin = enteredNewPin;
+                        }
+
+                        final cleanName = nameCtrl.text.trim().isEmpty ? 'حسابي' : nameCtrl.text.trim();
+                        final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                        final cleanOpenRadar = tempOpenRadar.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                        final cleanBlocked = tempBlocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                        final upperAllowed = cleanOpenRadar.map((e) => e.toUpperCase()).toList();
+
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('userName', cleanName);
+                        await prefs.setString('account_name', cleanName);
+                        await prefs.setString('profile_name', cleanName);
+                        await prefs.setString(_secretPinKey, updatedPin);
+                        await prefs.setString('radarVisibilityMode', tempVis);
+                        await prefs.setStringList(_friendsListKey, cleanFriends);
+                        await prefs.setStringList(_radarOpenFriendsKey, cleanOpenRadar);
+                        await prefs.setStringList('allowedRadarFriendIds', upperAllowed);
+                        await prefs.setBool(_allowMessagesKey, tempAllowMsg);
+                        await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
+                        await prefs.setStringList(_blockedUsersKey, cleanBlocked);
+
+                        if (tempAvatar != null && tempAvatar!.isNotEmpty) {
+                          final encoded = base64Encode(tempAvatar!);
+                          await prefs.setString(_avatarKey, encoded);
+                          await prefs.setString('userAvatarBase64', encoded);
+                        }
+
+                        if (mounted) {
+                          setState(() {
+                            _userName = cleanName;
+                            _avatarBytes = tempAvatar;
+                            _secretPin = updatedPin;
+                            _radarVisibilityMode = tempVis;
+                            _friendsList = cleanFriends;
+                            _radarOpenFriends = cleanOpenRadar;
+                            _allowMessages = tempAllowMsg;
+                            _messagesFriendsOnly = tempFriendsOnly;
+                            _blockedUsers = cleanBlocked;
+                          });
+                        }
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('تم حفظ إعدادات الحساب'), backgroundColor: _cardDark),
+                          );
+                        }
+                      },
+                      child: const Text(
+                        'حفظ',
+                        style: TextStyle(color: _accentCyan, fontSize: 15, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: _bgDark,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: _isAdmin
-                              ? Colors.lightGreenAccent.withValues(alpha: 0.45)
-                              : _accentCyan.withValues(alpha: 0.3),
-                        ),
+                        color: _cardDark,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                      child: Column(
                         children: [
-                          Icon(
-                            _isAdmin ? Icons.verified : Icons.person_outline,
-                            size: 16,
-                            color: _isAdmin ? Colors.lightGreenAccent : _accentCyan,
+                          GestureDetector(
+                            onTap: () async {
+                              final picked = await _pickAvatarBytes();
+                              if (picked != null && picked.isNotEmpty) {
+                                setScreenState(() => tempAvatar = picked);
+                              }
+                            },
+                            child: Stack(
+                              alignment: Alignment.bottomLeft,
+                              children: [
+                                CircleAvatar(
+                                  radius: 42,
+                                  backgroundColor: _bgDark,
+                                  backgroundImage: tempAvatar != null ? MemoryImage(tempAvatar!) : null,
+                                  child: tempAvatar == null
+                                      ? const Icon(Icons.person, color: _accentCyan, size: 42)
+                                      : null,
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.all(7),
+                                  decoration: const BoxDecoration(
+                                    color: _accentBlue,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.camera_alt, color: Colors.white, size: 16),
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            _isAdmin ? 'الصفة: صاحب التطبيق والناشر' : 'الصفة: مستخدم التطبيق',
-                            style: TextStyle(
-                              color: _isAdmin ? Colors.lightGreenAccent : _accentCyan,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: () async {
+                              final picked = await _pickAvatarBytes();
+                              if (picked != null && picked.isNotEmpty) {
+                                setScreenState(() => tempAvatar = picked);
+                              }
+                            },
+                            icon: const Icon(Icons.photo_library, color: _accentCyan, size: 18),
+                            label: const Text(
+                              'تغيير صورة الحساب',
+                              style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: nameCtrl,
+                            style: const TextStyle(color: Colors.white, fontSize: 15),
+                            decoration: const InputDecoration(
+                              labelText: 'اسم الحساب',
+                              labelStyle: TextStyle(color: _accentCyan),
+                              enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
+                              focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: nameCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: const InputDecoration(
-                        labelText: 'الاسم الظاهر',
-                        labelStyle: TextStyle(color: _accentCyan),
-                        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
-                        focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: _cardDark,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'التحكم في الرادار والأصدقاء',
+                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 10),
+                          DropdownButton<String>(
+                            value: tempVis,
+                            isExpanded: true,
+                            dropdownColor: _cardDark,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            items: const [
+                              DropdownMenuItem(value: 'all', child: Text('الرادار مفتوح للجميع')),
+                              DropdownMenuItem(value: 'selected', child: Text('الرادار حسب اختياري للأصدقاء')),
+                              DropdownMenuItem(value: 'none', child: Text('الرادار مغلق للجميع')),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setScreenState(() => tempVis = val);
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: friendInputCtrl,
+                                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    hintText: 'إضافة صديق للقائمة...',
+                                    hintStyle: TextStyle(color: Colors.white38),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
+                                onPressed: addFriendValue,
+                                child: const Text('إضافة', style: TextStyle(color: Colors.white)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          if (tempFriends.isEmpty)
+                            const Text(
+                              'لا يوجد أصدقاء في القائمة حالياً',
+                              style: TextStyle(color: Colors.white54, fontSize: 12),
+                            )
+                          else
+                            ...tempFriends.map((friend) {
+                              final friendName = friend.toString();
+                              final isRadarOpen = tempVis == 'all'
+                                  ? true
+                                  : (tempVis == 'none' ? false : tempOpenRadar.contains(friendName));
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: _bgDark,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: Colors.white10),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.person_outline, color: _accentCyan, size: 20),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        friendName,
+                                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                                      ),
+                                    ),
+                                    Text(
+                                      isRadarOpen ? 'الرادار مفتوح' : 'الرادار مغلق',
+                                      style: TextStyle(
+                                        color: isRadarOpen ? Colors.lightGreenAccent : Colors.white54,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                    Switch(
+                                      value: isRadarOpen,
+                                      activeColor: _accentBlue,
+                                      onChanged: (opened) {
+                                        setScreenState(() {
+                                          tempVis = 'selected';
+                                          if (opened) {
+                                            if (!tempOpenRadar.contains(friendName)) tempOpenRadar.add(friendName);
+                                          } else {
+                                            tempOpenRadar.removeWhere((x) => x.toString() == friendName);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                    TextButton(
+                                      onPressed: () => addBlockedValue(friendName),
+                                      child: const Text(
+                                        'حظر',
+                                        style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Text(
-                      'الرادار: لمن يظهر ظهوري؟',
-                      style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 6),
-                    DropdownButton<String>(
-                      value: tempVis,
-                      isExpanded: true,
-                      dropdownColor: _cardDark,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      items: const [
-                        DropdownMenuItem(value: 'all', child: Text('ظاهر للجميع')),
-                        DropdownMenuItem(value: 'selected', child: Text('ظاهر لأصدقاء محددين فقط')),
-                        DropdownMenuItem(value: 'none', child: Text('مخفي بالكامل عن الرادار')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) setModalState(() => tempVis = val);
-                      },
-                    ),
-                    if (tempVis == 'selected') ...[
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: allowedCtrl,
-                        style: const TextStyle(color: Colors.white, fontSize: 12),
-                        decoration: const InputDecoration(
-                          labelText: 'معرفات الأصدقاء المسموح لهم',
-                          hintText: 'مثال: ID1, ID2',
-                          hintStyle: TextStyle(color: Colors.white38),
-                          labelStyle: TextStyle(color: _accentCyan, fontSize: 12),
-                        ),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: _cardDark,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
                       ),
-                    ],
-                    const SizedBox(height: 14),
-                    const Text(
-                      'الرسائل',
-                      style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'الرسائل والحظر',
+                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: tempAllowMsg,
+                            activeColor: _accentBlue,
+                            title: const Text('استقبال الرسائل', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            onChanged: (val) => setScreenState(() => tempAllowMsg = val),
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: tempFriendsOnly,
+                            activeColor: _accentBlue,
+                            title: const Text('رسائل الأصدقاء فقط', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            onChanged: (val) => setScreenState(() => tempFriendsOnly = val),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: blockInputCtrl,
+                                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    hintText: 'حظر اسم أو معرف...',
+                                    hintStyle: TextStyle(color: Colors.white38),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
+                                onPressed: () {
+                                  addBlockedValue(blockInputCtrl.text);
+                                  blockInputCtrl.clear();
+                                },
+                                child: const Text('حظر', style: TextStyle(color: Colors.white)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          if (tempBlocked.isEmpty)
+                            const Text('لا توجد حسابات محظورة', style: TextStyle(color: Colors.white54, fontSize: 12))
+                          else
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: tempBlocked.map((b) {
+                                final label = b.toString();
+                                return Chip(
+                                  backgroundColor: _bgDark,
+                                  side: BorderSide(color: _sosRed.withValues(alpha: 0.6)),
+                                  label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                  deleteIcon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
+                                  onDeleted: () {
+                                    setScreenState(() {
+                                      tempBlocked.removeWhere((x) => x.toString() == label);
+                                    });
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                        ],
+                      ),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: tempAllowMsg,
-                      activeColor: _accentBlue,
-                      title: const Text('استقبال الرسائل الواردة', style: TextStyle(color: Colors.white, fontSize: 13)),
-                      onChanged: (val) => setModalState(() => tempAllowMsg = val),
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: tempFriendsOnly,
-                      activeColor: _accentBlue,
-                      title: const Text('رسائل الأصدقاء المحددين فقط', style: TextStyle(color: Colors.white, fontSize: 13)),
-                      onChanged: (val) => setModalState(() => tempFriendsOnly = val),
-                    ),
-                    const SizedBox(height: 10),
-                    const Text(
-                      'قائمة الحظر',
-                      style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: blockInputCtrl,
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: _cardDark,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'تغيير الرمز السري',
+                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: currentPinCtrl,
+                            obscureText: true,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
                             decoration: const InputDecoration(
-                              isDense: true,
-                              hintText: 'اسم أو معرف لحظرـه...',
-                              hintStyle: TextStyle(color: Colors.white38),
+                              labelText: 'الرمز السري الحالي',
+                              labelStyle: TextStyle(color: Colors.white70, fontSize: 12),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _sosRed,
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: newPinCtrl,
+                            obscureText: true,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            decoration: const InputDecoration(
+                              labelText: 'الرمز السري الجديد',
+                              labelStyle: TextStyle(color: _accentCyan, fontSize: 12),
+                            ),
                           ),
-                          onPressed: addBlockedValue,
-                          child: const Text('حظر', style: TextStyle(color: Colors.white, fontSize: 12)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (tempBlocked.isEmpty)
-                      const Text('لا يوجد مستخدمون محظورون', style: TextStyle(color: Colors.white54, fontSize: 11))
-                    else
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: tempBlocked.map((item) {
-                          final label = item.toString();
-                          return Chip(
-                            backgroundColor: _bgDark,
-                            side: BorderSide(color: _sosRed.withValues(alpha: 0.6)),
-                            label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 11)),
-                            deleteIcon: const Icon(Icons.close, size: 15, color: Colors.redAccent),
-                            onDeleted: () {
-                              setModalState(() {
-                                tempBlocked.removeWhere((x) => x.toString() == label);
-                              });
-                            },
-                          );
-                        }).toList(),
+                        ],
                       ),
+                    ),
+                    const SizedBox(height: 24),
                   ],
                 ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('إغلاق', style: TextStyle(color: Colors.white54)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _accentBlue,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: () async {
-                    final cleanName = nameCtrl.text.trim().isEmpty ? 'مستخدم' : nameCtrl.text.trim();
-                    final parsedAllowed = allowedCtrl.text
-                        .split(RegExp(r'[,\s]+'))
-                        .map((e) => e.trim().toUpperCase())
-                        .where((e) => e.isNotEmpty)
-                        .toList();
-                    final cleanBlocked = tempBlocked
-                        .map((e) => e.toString().trim())
-                        .where((e) => e.isNotEmpty)
-                        .toList();
-
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setString('userName', cleanName);
-                    await prefs.setString('radarVisibilityMode', tempVis);
-                    await prefs.setStringList('allowedRadarFriendIds', parsedAllowed);
-                    await prefs.setBool(_allowMessagesKey, tempAllowMsg);
-                    await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
-                    await prefs.setStringList(_blockedUsersKey, cleanBlocked);
-
-                    if (mounted) {
-                      setState(() {
-                        _userName = cleanName;
-                        _radarVisibilityMode = tempVis;
-                        _allowedRadarFriendIds = parsedAllowed;
-                        _allowMessages = tempAllowMsg;
-                        _messagesFriendsOnly = tempFriendsOnly;
-                        _blockedUsers = cleanBlocked;
-                      });
-                    }
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('تم حفظ إعدادات الحساب والخصوصية'), backgroundColor: _cardDark),
-                      );
-                    }
-                  },
-                  child: const Text('حفظ الكل', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     ).then((_) {
       nameCtrl.dispose();
-      allowedCtrl.dispose();
+      friendInputCtrl.dispose();
       blockInputCtrl.dispose();
+      currentPinCtrl.dispose();
+      newPinCtrl.dispose();
     });
   }
 
@@ -562,7 +837,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         child: AlertDialog(
           backgroundColor: _cardDark,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('دخول الناشرين', style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold)),
+          title: const Text('دخول الإدارة', style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold)),
           content: TextField(
             controller: controller,
             obscureText: true,
@@ -574,14 +849,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
               onPressed: () async {
-                final bool isValid = controller.text.trim() == _adminCode;
+                final bool isValid = controller.text.trim() == _secretPin;
                 if (isValid && mounted) setState(() => _isAdmin = true);
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (isValid) await _checkDraftStatus();
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(isValid ? 'تم تفعيل وضع النشر والحذف' : 'رمز خاطئ'),
+                      content: Text(isValid ? 'تم تفعيل صلاحيات الإدارة' : 'رمز خاطئ'),
                       backgroundColor: isValid ? Colors.green.shade700 : _sosRed,
                     ),
                   );
@@ -937,18 +1212,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  Uint8List? _decodeBase64Image(dynamic rawImage) {
-    if (rawImage == null) return null;
-    final String str = rawImage.toString().trim();
-    if (str.isEmpty) return null;
-    try {
-      final String cleanBase64 = str.contains(',') ? str.split(',').last : str;
-      return base64Decode(cleanBase64);
-    } catch (_) {
-      return null;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Directionality(
@@ -988,8 +1251,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           actions: [
             IconButton(
               tooltip: 'الحساب',
-              icon: const Icon(Icons.account_circle, color: _accentCyan, size: 28),
-              onPressed: _openAccountSheet,
+              icon: _avatarBytes != null
+                  ? CircleAvatar(
+                      radius: 15,
+                      backgroundImage: MemoryImage(_avatarBytes!),
+                    )
+                  : const Icon(Icons.account_circle, color: _accentCyan, size: 28),
+              onPressed: _openFullScreenAccount,
             ),
             if (_isAdmin) ...[
               IconButton(
@@ -1056,7 +1324,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               top: 10,
               right: 12,
               child: GestureDetector(
-                onTap: _openAccountSheet,
+                onTap: _openFullScreenAccount,
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                   decoration: BoxDecoration(
@@ -1070,8 +1338,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.person, color: _accentCyan, size: 15),
-                      const SizedBox(width: 5),
+                      _avatarBytes != null
+                          ? CircleAvatar(
+                              radius: 10,
+                              backgroundImage: MemoryImage(_avatarBytes!),
+                            )
+                          : const Icon(Icons.person, color: _accentCyan, size: 15),
+                      const SizedBox(width: 6),
                       Text(
                         _userName,
                         style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
