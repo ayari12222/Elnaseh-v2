@@ -250,6 +250,35 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         } catch (_) {}
       }
 
+      if (resolvedName.isEmpty || resolvedAvatar == null || resolvedPin.isEmpty) {
+        for (var col in ['users', 'accounts', 'profiles']) {
+          try {
+            final snap = await _firestore.collection(col).limit(1).get();
+            if (snap.docs.isNotEmpty) {
+              final data = snap.docs.first.data();
+              if (resolvedName.isEmpty) {
+                final n = (data['name'] ?? data['userName'] ?? data['user_name'] ?? data['displayName'] ?? data['account_name'] ?? '')
+                    .toString()
+                    .trim();
+                if (n.isNotEmpty) resolvedName = n;
+              }
+              if (resolvedAvatar == null) {
+                final img = data['avatar'] ?? data['avatarBase64'] ?? data['userAvatarBase64'] ?? data['photo'] ?? data['image'];
+                final decoded = _decodeBase64Image(img);
+                if (decoded != null && decoded.isNotEmpty) resolvedAvatar = decoded;
+              }
+              if (resolvedPin.isEmpty) {
+                final p = (data['pin'] ?? data['secretPin'] ?? data['secret_pin'] ?? data['accountPin'] ?? data['password'] ?? data['code'] ?? '')
+                    .toString()
+                    .trim();
+                if (p.isNotEmpty) resolvedPin = p;
+              }
+            }
+          } catch (_) {}
+          if (resolvedName.isNotEmpty && resolvedAvatar != null && resolvedPin.isNotEmpty) break;
+        }
+      }
+
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
       final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
       final savedOpenRadar = prefs.getStringList(_radarOpenFriendsKey) ?? [];
@@ -298,7 +327,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  void _openFullScreenAccount() {
+  Future<void> _openFullScreenAccount() async {
+    await _loadAccountSettings();
+    if (!mounted) return;
+
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
     final blockInputCtrl = TextEditingController();
