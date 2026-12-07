@@ -30,7 +30,7 @@ class GuestIdentityService {
     return 'NS-$digits';
   }
 
-  Future> readRawIdentity() async {
+  Future readRawIdentity() async {
     try {
       final file = await _identityFile();
       if (await file.exists()) {
