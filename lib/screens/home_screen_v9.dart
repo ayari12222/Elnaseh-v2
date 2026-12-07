@@ -218,6 +218,9 @@ class _HomeScreenV9State extends State {
 
       String resolvedPin = _extractPinFromMap(rawMap);
       if (resolvedPin.isEmpty) {
+        resolvedPin = (GuestIdentityService.instance.cachedSecretPin ?? '').trim();
+      }
+      if (resolvedPin.isEmpty) {
         resolvedPin = _extractPinFromPrefs(prefs);
       }
 
@@ -511,7 +514,7 @@ class _HomeScreenV9State extends State {
                             style: const TextStyle(color: Colors.white, fontSize: 15),
                             decoration: InputDecoration(
                               labelText: 'الرمز السري للحساب',
-                              hintText: 'أدخل الرمز السري الخاص بحسابك',
+                              hintText: 'رمز الحساب الحالي',
                               hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
                               labelStyle: const TextStyle(color: _accentCyan),
                               enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
@@ -525,6 +528,25 @@ class _HomeScreenV9State extends State {
                                 onPressed: () => setScreenState(() => obscurePin = !obscurePin),
                               ),
                             ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                obscurePin
+                                    ? 'الرمز مخفي — اضغط العين للكشف'
+                                    : (pinCtrl.text.trim().isNotEmpty
+                                        ? 'الرمز الفعلي: ${pinCtrl.text.trim()}'
+                                        : 'لم يتم إدخال رمز بعد'),
+                                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                              ),
+                              if (pinCtrl.text.trim().isNotEmpty)
+                                const Text(
+                                  'مرتبط بالحساب',
+                                  style: TextStyle(color: Colors.lightGreenAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                                ),
+                            ],
                           ),
                         ],
                       ),
