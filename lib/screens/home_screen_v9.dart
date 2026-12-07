@@ -18,10 +18,10 @@ import '../services/guest_identity_service.dart';
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
   @override
-  State<HomeScreenV9> createState() => _HomeScreenV9State();
+  State createState() => _HomeScreenV9State();
 }
 
-class _HomeScreenV9State extends State<HomeScreenV9> {
+class _HomeScreenV9State extends State {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
@@ -154,6 +154,52 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  String _extractPinFromMap(Map data) {
+    const keys = [
+      'secretPin',
+      'secret_pin',
+      'pin',
+      'userPin',
+      'user_pin',
+      'accountPin',
+      'account_pin',
+      'password',
+    ];
+    for (final k in keys) {
+      final val = (data[k] ?? '').toString().trim();
+      if (val.isNotEmpty) return val;
+    }
+    return '';
+  }
+
+  String _extractPinFromPrefs(SharedPreferences prefs) {
+    const keys = [
+      _secretPinKey,
+      'elnaseh_secret_pin',
+      'secret_pin',
+      'secretPin',
+      'user_pin',
+      'userPin',
+      'account_pin',
+      'accountPin',
+      'pin',
+    ];
+    for (final k in keys) {
+      final val = (prefs.getString(k) ?? '').toString().trim();
+      if (val.isNotEmpty) return val;
+    }
+    for (final key in prefs.getKeys()) {
+      final lower = key.toLowerCase();
+      if (lower.contains('pin')) {
+        final raw = prefs.get(key);
+        if (raw != null && raw.toString().trim().isNotEmpty) {
+          return raw.toString().trim();
+        }
+      }
+    }
+    return '';
+  }
+
   Future _loadAccountSettings() async {
     try {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
@@ -170,9 +216,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
       final String resolvedId = (rawMap['userId'] ?? account.userId).toString().trim();
 
-      final String rawPinFromFile = (rawMap['secretPin'] ?? '').toString().trim();
-      final String rawPinFromPrefs = (prefs.getString(_secretPinKey) ?? '').toString().trim();
-      final String resolvedPin = rawPinFromFile.isNotEmpty ? rawPinFromFile : rawPinFromPrefs;
+      String resolvedPin = _extractPinFromMap(rawMap);
+      if (resolvedPin.isEmpty) {
+        resolvedPin = _extractPinFromPrefs(prefs);
+      }
 
       final String rawAvatarFromFile = (rawMap['avatarBase64'] ?? '').toString().trim();
       final String rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').toString().trim();
@@ -235,7 +282,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } catch (_) {}
   }
 
-  Future<Uint8List?> _pickAvatarBytes() async {
+  Future _pickAvatarBytes() async {
     try {
       final XFile? file = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -498,7 +545,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 10),
-                          DropdownButton<String>(
+                          DropdownButton(
                             value: tempVis,
                             isExpanded: true,
                             dropdownColor: _cardDark,
@@ -509,7 +556,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               DropdownMenuItem(value: 'none', child: Text('الرادار مغلق للجميع')),
                             ],
                             onChanged: (val) {
-                              if (val != null) setScreenState(() => tempVis = val);
+                              if (val != null) setScreenState(() => tempVis = val.toString());
                             },
                           ),
                         ],
@@ -748,7 +795,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final String? postId = post['id']?.toString();
     if (postId == null || postId.isEmpty) return;
 
-    final bool? confirmed = await showDialog<bool>(
+    final bool? confirmed = await showDialog(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
@@ -874,7 +921,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       final QuerySnapshot snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
       final List fetchedCats = ['الكل'];
       for (var doc in snapshot.docs) {
-        final data = doc.data() as Map<String, dynamic>?;
+        final data = doc.data() as Map?;
         if (data != null && data['name'] != null) fetchedCats.add(data['name'].toString());
       }
       if (mounted) setState(() => _dynamicCategories = fetchedCats);
@@ -1086,14 +1133,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           children: [
                             Row(
                               children: [
-                                Radio<int>(
+                                Radio(
                                   value: index,
                                   groupValue: tempSelected,
                                   activeColor: _accentBlue,
                                   onChanged: (val) {
                                     if (val != null) {
                                       setModalState(() {
-                                        tempSelected = val;
+                                        tempSelected = int.tryParse(val.toString()) ?? index;
                                         tempActive = true;
                                       });
                                     }
@@ -1287,11 +1334,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         appBar: AppBar(
           backgroundColor: _surfaceDark,
           elevation: 0,
-          leading: PopupMenuButton<String>(
+          leading: PopupMenuButton(
             icon: const Icon(Icons.menu, color: Colors.white),
-            onSelected: (value) => setState(() => _selectedCategory = value),
+            onSelected: (value) => setState(() => _selectedCategory = value.toString()),
             itemBuilder: (context) => _dynamicCategories
-                .map((cat) => PopupMenuItem<String>(value: cat.toString(), child: Text(cat.toString())))
+                .map((cat) => PopupMenuItem(value: cat.toString(), child: Text(cat.toString())))
                 .toList(),
           ),
           title: GestureDetector(
@@ -1354,7 +1401,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<QuerySnapshot>(
+            StreamBuilder(
               stream: _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
@@ -1366,8 +1413,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
                 final filteredDocs = snapshot.data!.docs.where((doc) {
                   if (_selectedCategory == 'الكل') return true;
-                  final data = doc.data() as Map<String, dynamic>;
-                  return (data['tag'] ?? 'الكل').toString() == _selectedCategory;
+                  final data = doc.data() as Map?;
+                  return ((data?['tag']) ?? 'الكل').toString() == _selectedCategory;
                 }).toList();
 
                 if (filteredDocs.isEmpty) {
@@ -1379,7 +1426,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   scrollDirection: Axis.vertical,
                   itemCount: filteredDocs.length,
                   itemBuilder: (context, index) {
-                    final post = Map.from(filteredDocs[index].data() as Map<String, dynamic>);
+                    final rawDocData = filteredDocs[index].data() as Map?;
+                    final post = Map.from(rawDocData ?? const {});
                     post['id'] = filteredDocs[index].id;
                     return _buildPost(post);
                   },
