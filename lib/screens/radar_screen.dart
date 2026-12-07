@@ -191,6 +191,7 @@ class _RadarScreenState extends State<RadarScreen>
   bool _onlineEnabled = true;
   bool _batterySaver = false;
   bool _isSending = false;
+  bool _flushingStoreForward = false;
   bool _dialogOpen = false;
   bool _torchOn = false;
   bool _torchBusy = false;
@@ -295,6 +296,7 @@ class _RadarScreenState extends State<RadarScreen>
       targets.removeWhere((t) => t['id'] == 'online_$id');
     }
     _recomputeAngles();
+    if (mounted) setState(() {});
   }
 
   Future<void> _setTorchSafe(bool enable) async {
@@ -773,27 +775,40 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  void _flushStoreForward({String? targetEndpoint}) {
-    _pruneStoreForward();
-    if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
-    for (final pkt in storeForwardQueue.values.toList()) {
-      if (ackedMessageIds.contains(pkt.messageId)) {
-        storeForwardQueue.remove(pkt.messageId);
-        continue;
-      }
-      if (targetEndpoint != null) {
-        _sendToSpecificEndpoint(targetEndpoint, pkt);
-      } else {
-        for (final ep in List.of(linkedEndpoints)) {
+  Future<void> _flushStoreForward({
+    String? targetEndpoint,
+    int batchSize = 10,
+  }) async {
+    if (_flushingStoreForward) return;
+    _flushingStoreForward = true;
+    try {
+      _pruneStoreForward();
+      if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
+
+      final eps = targetEndpoint != null
+          ? <String>[targetEndpoint]
+          : List<String>.from(linkedEndpoints);
+
+      int sent = 0;
+      for (final pkt in storeForwardQueue.values.toList()) {
+        if (sent >= batchSize) break;
+        if (ackedMessageIds.contains(pkt.messageId)) {
+          storeForwardQueue.remove(pkt.messageId);
+          continue;
+        }
+        for (final ep in eps) {
           _sendToSpecificEndpoint(ep, pkt);
         }
+        if (_onlineEnabled &&
+            _channel != null &&
+            _isOnline &&
+            !uploadedOnlineIds.contains(pkt.messageId)) {
+          _sendToOnlineOnce(pkt);
+        }
+        sent++;
       }
-      if (_onlineEnabled &&
-          _channel != null &&
-          _isOnline &&
-          !uploadedOnlineIds.contains(pkt.messageId)) {
-        _sendToOnlineOnce(pkt);
-      }
+    } finally {
+      _flushingStoreForward = false;
     }
   }
 
@@ -1008,7 +1023,7 @@ class _RadarScreenState extends State<RadarScreen>
       await _refreshBattery();
       _pruneOldMessages();
       _pruneStaleOnlinePeers();
-      _flushStoreForward();
+      await _flushStoreForward();
 
       if (_onlineEnabled && _hasActiveKey && !_isOnline) {
         unawaited(_startOnlineChannel());
@@ -1126,7 +1141,7 @@ class _RadarScreenState extends State<RadarScreen>
       locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet<String>());
       _upsertPeer(id: id, name: name, connected: true);
       _addTrust(name, 'قريب', 92, 'متصل قريبا', null);
-      _flushStoreForward(targetEndpoint: id);
+      unawaited(_flushStoreForward(targetEndpoint: id));
     } else {
       linkedEndpoints.remove(id);
       _upsertPeer(id: id, name: name, connected: false);
@@ -1163,9 +1178,8 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   String _activeChannelName() {
-    final base = _hasActiveKey
-        ? CryptoHelper.channelIdOf(_sharedKey!)
-        : 'default';
+    final base =
+        _hasActiveKey ? CryptoHelper.channelIdOf(_sharedKey!) : 'default';
     return 'elnaseh_radar_global_$base';
   }
 
@@ -1189,7 +1203,7 @@ class _RadarScreenState extends State<RadarScreen>
       ch.subscribe((status, _) {
         _isOnline = status == RealtimeSubscribeStatus.subscribed;
         if (_isOnline) {
-          _flushStoreForward();
+          unawaited(_flushStoreForward());
         }
         if (mounted) setState(() {});
       });
@@ -1311,32 +1325,27 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
+    bool sent = false;
 
     if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
       unawaited(_sendBytesWithRetry(incomingEpId, raw));
-      return;
+      sent = true;
     }
 
-    if (fromOnlineChannel && _onlineEnabled && _channel != null && _isOnline) {
+    if (_onlineEnabled && _channel != null) {
       _channel!
           .sendBroadcastMessage(
         event: 'radar_packet',
         payload: {'packet': ack.encodePacket()},
       )
           .catchError((_) {});
-      return;
+      sent = true;
     }
 
-    for (final epStr in List.of(linkedEndpoints)) {
-      unawaited(_sendBytesWithRetry(epStr, raw));
-    }
-    if (_onlineEnabled && _channel != null && _isOnline) {
-      _channel!
-          .sendBroadcastMessage(
-        event: 'radar_packet',
-        payload: {'packet': ack.encodePacket()},
-      )
-          .catchError((_) {});
+    if (!sent) {
+      for (final epStr in List.of(linkedEndpoints)) {
+        unawaited(_sendBytesWithRetry(epStr, raw));
+      }
     }
   }
 
@@ -1866,51 +1875,52 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
 
-    setState(() => _isSending = true);
-    unawaited(_playSendAlert());
-    await _fetchLocation();
+    if (mounted) setState(() => _isSending = true);
+    try {
+      unawaited(_playSendAlert());
+      await _fetchLocation();
 
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final id = '${now}_${_rng.nextInt(9999)}';
-    _markProcessed(id);
-    if (result.voice != null) _cacheVoice(id, result.voice!);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final id = '${now}_${_rng.nextInt(9999)}';
+      _markProcessed(id);
+      if (result.voice != null) _cacheVoice(id, result.voice!);
 
-    final displayBody =
-        result.text.isNotEmpty ? result.text : 'رسالة صوتية طارئة';
+      final displayBody =
+          result.text.isNotEmpty ? result.text : 'رسالة صوتية طارئة';
 
-    final pkt = MeshPacket(
-      messageId: id,
-      senderId: _deviceId,
-      senderName: _effectiveName,
-      targetId: 'ALL',
-      ttl: _maxTtl,
-      type: 'SOS',
-      timestampMs: now,
-      encryptedPayload: packed,
-      lat: _myPosition?.latitude,
-      lng: _myPosition?.longitude,
-    );
-
-    messageLog.insert(
-      0,
-      SosMessage(
-        id: id,
-        sender: 'أنا ${_fmtTime(now)}',
+      final pkt = MeshPacket(
+        messageId: id,
+        senderId: _deviceId,
+        senderName: _effectiveName,
+        targetId: 'ALL',
         ttl: _maxTtl,
-        content: displayBody,
-        timestampMs: now,
         type: 'SOS',
+        timestampMs: now,
+        encryptedPayload: packed,
         lat: _myPosition?.latitude,
         lng: _myPosition?.longitude,
-      ),
-    );
-    _enqueueStoreForward(pkt);
-    _sendToLocalPeers(pkt);
-    _sendToOnlineOnce(pkt);
+      );
 
-    await Future.delayed(const Duration(seconds: 2));
-    if (mounted) setState(() => _isSending = false);
-    _showToast('تم إرسال الاستغاثة للمدى القريب والعالمي');
+      messageLog.insert(
+        0,
+        SosMessage(
+          id: id,
+          sender: 'أنا ${_fmtTime(now)}',
+          ttl: _maxTtl,
+          content: displayBody,
+          timestampMs: now,
+          type: 'SOS',
+          lat: _myPosition?.latitude,
+          lng: _myPosition?.longitude,
+        ),
+      );
+      _enqueueStoreForward(pkt);
+      _sendToLocalPeers(pkt);
+      _sendToOnlineOnce(pkt);
+      _showToast('تم بث الاستغاثة - بانتظار التأكيد');
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
   }
 
   Future<void> _openArchive() async {
