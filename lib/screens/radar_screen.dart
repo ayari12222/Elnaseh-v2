@@ -155,9 +155,9 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxStoreForwardEntries = 180;
   static const int _maxAckedEntries = 1200;
 
-  final List> targets = [];
-  final List<String> linkedEndpoints = [];
-  final List<String> connectingEndpoints = [];
+  final List> targets = >[];
+  final List<String> linkedEndpoints = <String>[];
+  final List<String> connectingEndpoints = <String>[];
   final Set<String> knownPeerIds = <String>{};
   final Set<String> trustedSenderIds = <String>{};
   final processedIds = LinkedHashSet<String>();
@@ -171,7 +171,7 @@ class _RadarScreenState extends State<RadarScreen>
   final storeForwardQueue = <String, MeshPacket>{};
   final onlinePeers = <String, Map<String, dynamic>>{};
   final trustMap = <String, Map<String, dynamic>>{};
-  final List<SosMessage> messageLog = [];
+  final List<SosMessage> messageLog = <SosMessage>[];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
 
@@ -190,7 +190,7 @@ class _RadarScreenState extends State<RadarScreen>
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
   String _radarVisibilityMode = 'all';
-  List<String> _allowedRadarFriendIds = [];
+  List<String> _allowedRadarFriendIds = <String>[];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -222,7 +222,7 @@ class _RadarScreenState extends State<RadarScreen>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
 
   String _generatePairingKey() {
-    final bytes = List<int>.generate(32, (_) => _rng.nextInt(256));
+    final bytes = <int>[for (int i = 0; i < 32; i++) _rng.nextInt(256)];
     return base64Encode(bytes);
   }
 
@@ -1475,7 +1475,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
     if (!_hasActiveKey) return;
     final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
-    for (final epStr in List.of(linkedEndpoints)) {
+    for (final epStr in List<String>.from(linkedEndpoints)) {
       if (epStr != skipEpId) {
         unawaited(
           _sendBytesWithRetry(epStr, raw, relayMessageId: pkt.messageId),
@@ -1533,7 +1533,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     if (!sent) {
-      for (final epStr in List.of(linkedEndpoints)) {
+      for (final epStr in List<String>.from(linkedEndpoints)) {
         unawaited(_sendBytesWithRetry(epStr, raw));
       }
     }
@@ -2097,7 +2097,7 @@ class _RadarScreenState extends State<RadarScreen>
     bool isRecording = false;
     String? tempPath;
 
-    const presets = [
+    const presets = <String>[
       'حالة طارئة - أحتاج مساعدة فورية في موقعي',
       'حالة طبية عاجلة - بحاجة لإسعاف',
       'تعطل المركبة / تائه في الطريق',
