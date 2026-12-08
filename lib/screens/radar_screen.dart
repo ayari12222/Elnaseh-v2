@@ -75,6 +75,14 @@ class MeshPacket {
     this.lng,
   });
 
+  static String _clip(String raw, int maxLen, {String fallback = ''}) {
+    if (maxLen <= 0) return fallback;
+    final clean = raw.trim();
+    if (clean.isEmpty) return fallback;
+    if (clean.length <= maxLen) return clean;
+    return clean.substring(0, maxLen);
+  }
+
   Map<String, dynamic> toJson() => {
         'messageId': messageId,
         'senderId': senderId,
@@ -95,18 +103,31 @@ class MeshPacket {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       final map = Map<String, dynamic>.from(decoded);
-      final msgId = (map['messageId'] ?? '').toString().trim();
-      final sId = (map['senderId'] ?? '').toString().trim();
+      final msgId = _clip((map['messageId'] ?? '').toString(), 64);
+      final sId = _clip((map['senderId'] ?? '').toString(), 64);
       final enc = (map['encryptedPayload'] ?? '').toString();
       final ts = (map['timestampMs'] as num?)?.toInt() ?? 0;
       if (msgId.isEmpty || sId.isEmpty || enc.isEmpty || ts <= 0) return null;
+      if (enc.length > 200000) return null;
       return MeshPacket(
         messageId: msgId,
         senderId: sId,
-        senderName: (map['senderName'] ?? 'مستخدم').toString(),
-        targetId: (map['targetId'] ?? 'ALL').toString(),
+        senderName: _clip(
+          (map['senderName'] ?? 'مستخدم').toString(),
+          64,
+          fallback: 'مستخدم',
+        ),
+        targetId: _clip(
+          (map['targetId'] ?? 'ALL').toString(),
+          32,
+          fallback: 'ALL',
+        ),
         ttl: ((map['ttl'] as num?)?.toInt() ?? 1).clamp(0, 30),
-        type: (map['type'] ?? 'SOS').toString(),
+        type: _clip(
+          (map['type'] ?? 'SOS').toString(),
+          16,
+          fallback: 'SOS',
+        ),
         timestampMs: ts,
         encryptedPayload: enc,
         lat: (map['lat'] as num?)?.toDouble(),
@@ -354,9 +375,11 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // الإصلاح 10: رفض إضافة الرسالة عند امتلاء pendingSos بدلاً من حذف الأقدم
   void _enqueuePendingSos(SosMessage msg) {
-    while (pendingSos.length >= _maxPendingSos) {
-      pendingSos.removeFirst();
+    if (pendingSos.length >= _maxPendingSos) {
+      _logDebug('pendingSos full ($_maxPendingSos), dropped ${msg.id}');
+      return;
     }
     pendingSos.add(msg);
   }
@@ -516,7 +539,7 @@ class _RadarScreenState extends State<RadarScreen>
   }) async {
     _radarVisibilityMode = mode;
     _allowedRadarFriendIds = allowedIds
-        .map((e) => e.trim().toUpperCase())
+        .map((e) => e.toString().trim().toUpperCase())
         .where((e) => e.isNotEmpty)
         .toList();
     try {
@@ -1313,7 +1336,13 @@ class _RadarScreenState extends State<RadarScreen>
     };
   }
 
+  // الإصلاح 7: إرجاع مبكر عند وضع none أو عدم السماح بالبث/الحضور
   void _onConnectInit(String id, ConnectionInfo info) async {
+    if (_radarVisibilityMode == 'none' || !_canBroadcastPresenceToTarget()) {
+      _clearConnecting(id);
+      unawaited(Nearby().disconnectFromEndpoint(id).catchError((_) {}));
+      return;
+    }
     if (linkedEndpoints.contains(id)) {
       _clearConnecting(id);
       return;
@@ -1402,6 +1431,7 @@ class _RadarScreenState extends State<RadarScreen>
     return 'elnaseh_radar_global_$base';
   }
 
+  // الإصلاح 8: عدم إرسال lat/lng في PING أثناء وضع توفير البطارية
   void _sendPresencePing({String? targetEndpoint, bool force = false}) {
     if (!_hasActiveKey || !_canBroadcastPresenceToTarget()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1422,8 +1452,8 @@ class _RadarScreenState extends State<RadarScreen>
       type: 'PING',
       timestampMs: now,
       encryptedPayload: CryptoHelper.encrypt('PING', _sharedKey!),
-      lat: _myPosition?.latitude,
-      lng: _myPosition?.longitude,
+      lat: _batterySaver ? null : _myPosition?.latitude,
+      lng: _batterySaver ? null : _myPosition?.longitude,
     );
     if (targetEndpoint != null) {
       final raw = Uint8List.fromList(utf8.encode(ping.encodePacket()));
@@ -1689,6 +1719,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // الإصلاح 6 و 11: فحص الصلاحية قبل التمرير، وتوثيق قرار ACK للمرسلين غير المصرح لهم
   void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
     if (!_hasActiveKey) return;
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
@@ -1727,6 +1758,11 @@ class _RadarScreenState extends State<RadarScreen>
       final ackPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (ackPlain != 'ACK') return;
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
+      // قرار 11: قبول ACK فقط لرسائلنا الصادرة (targetId == _deviceId) والمصرح بها، وتوثيق استبعاد غير المصرح
+      if (!_isSenderAllowedInCurrentMode(pkt.senderId)) {
+        _logDebug('Ignored unauthorized ACK from ${pkt.senderId}');
+        return;
+      }
       if (pkt.targetId == _deviceId) {
         trustedSenderIds.add(pkt.senderId);
         _recordAckedMessage(pkt.messageId, senderName: safeSenderName);
@@ -1744,6 +1780,12 @@ class _RadarScreenState extends State<RadarScreen>
           setState(() {});
         }
       }
+      return;
+    }
+
+    // الإصلاح 6: التحقق من صلاحية المرسل قبل فك الحمولة أو تمرير الحزمة (relay)
+    if (!_isSenderAllowedInCurrentMode(pkt.senderId)) {
+      _logDebug('Rejected relay/packet from unauthorized sender: ${pkt.senderId}');
       return;
     }
 
@@ -1794,7 +1836,6 @@ class _RadarScreenState extends State<RadarScreen>
     );
 
     if (!isFirstTime) return;
-    if (!_isSenderAllowedInCurrentMode(pkt.senderId)) return;
 
     trustedSenderIds.add(pkt.senderId);
     _updatePeerGeoFromPacket(pkt, fromEpId: fromEpId, allowGeoUpdate: true);
@@ -1866,7 +1907,8 @@ class _RadarScreenState extends State<RadarScreen>
               (t) => t['id'] == targetId,
               orElse: () => target,
             );
-            final name = _sanitizeSenderName((current['name'] ?? 'مستخدم').toString());
+            final name =
+                _sanitizeSenderName((current['name'] ?? 'مستخدم').toString());
             final isOnlinePeer = (current['isOnline'] as bool?) ?? false;
             final connected = (current['connected'] as bool?) ?? false;
             final dist = current['dist'] as double?;
@@ -2183,6 +2225,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  // الإصلاح 9: تأجيل إنشاء AudioRecorder حتى بدء التسجيل الفعلي داخل الحوار
   Future<void> _sendSos() async {
     if (_isSending) return;
     if (!_hasActiveKey) {
@@ -2192,7 +2235,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final ctrl = TextEditingController();
-    final recorder = AudioRecorder();
+    AudioRecorder? recorder;
     Uint8List? voiceBytes;
     bool isRecording = false;
     String? tempPath;
@@ -2211,8 +2254,9 @@ class _RadarScreenState extends State<RadarScreen>
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
             Future<void> toggleRecord() async {
+              recorder ??= AudioRecorder();
               if (!isRecording) {
-                final ok = await recorder.hasPermission();
+                final ok = await recorder!.hasPermission();
                 if (!ok) {
                   _showToast('يرجى السماح بصلاحية الميكروفون');
                   return;
@@ -2220,13 +2264,13 @@ class _RadarScreenState extends State<RadarScreen>
                 final dir = await getTemporaryDirectory();
                 tempPath =
                     '${dir.path}/sos_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
-                await recorder.start(
+                await recorder!.start(
                   const RecordConfig(encoder: AudioEncoder.aacLc),
                   path: tempPath!,
                 );
                 setLocal(() => isRecording = true);
               } else {
-                final path = await recorder.stop();
+                final path = await recorder!.stop();
                 setLocal(() => isRecording = false);
                 final targetPath = path ?? tempPath;
                 if (targetPath != null) {
@@ -2344,7 +2388,9 @@ class _RadarScreenState extends State<RadarScreen>
               actions: [
                 TextButton(
                   onPressed: () async {
-                    if (isRecording) await recorder.stop().catchError((_) {});
+                    if (isRecording && recorder != null) {
+                      await recorder!.stop().catchError((_) {});
+                    }
                     await _deleteTempVoiceFile(tempPath);
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
@@ -2354,8 +2400,9 @@ class _RadarScreenState extends State<RadarScreen>
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
                   onPressed: () async {
-                    if (isRecording) {
-                      final path = await recorder.stop().catchError((_) => null);
+                    if (isRecording && recorder != null) {
+                      final path =
+                          await recorder!.stop().catchError((_) => null);
                       final targetPath = path ?? tempPath;
                       if (targetPath != null) {
                         final f = File(targetPath);
@@ -2391,10 +2438,14 @@ class _RadarScreenState extends State<RadarScreen>
     } finally {
       ctrl.dispose();
       try {
-        if (isRecording) await recorder.stop().catchError((_) {});
+        if (isRecording && recorder != null) {
+          await recorder!.stop().catchError((_) {});
+        }
       } catch (_) {}
       await _deleteTempVoiceFile(tempPath);
-      await recorder.dispose().catchError((_) {});
+      if (recorder != null) {
+        await recorder!.dispose().catchError((_) {});
+      }
     }
 
     if (result == null) return;
