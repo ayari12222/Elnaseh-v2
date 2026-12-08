@@ -20,10 +20,10 @@ class SocialAccountsScreen extends StatefulWidget {
   });
 
   @override
-  State createState() => _SocialAccountsScreenState();
+  State<SocialAccountsScreen> createState() => _SocialAccountsScreenState();
 }
 
-class _SocialAccountsScreenState extends State
+class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     with SingleTickerProviderStateMixin {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _cardDark = Color(0xFF1E1E1E);
@@ -547,7 +547,7 @@ class _SocialAccountsScreenState extends State
     final initial = clean.isNotEmpty ? clean.characters.first : '?';
     return CircleAvatar(
       radius: 23,
-      backgroundColor: _accentBlue.withValues(alpha: 0.2),
+      backgroundColor: _accentBlue.withOpacity(0.2),
       child: Text(
         initial,
         style: const TextStyle(
@@ -642,7 +642,7 @@ class _SocialAccountsScreenState extends State
                 style: TextButton.styleFrom(
                   backgroundColor: radarOpen
                       ? _accentRed
-                      : Colors.white.withValues(alpha: 0.08),
+                      : Colors.white.withOpacity(0.08),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                   shape: RoundedRectangleBorder(
