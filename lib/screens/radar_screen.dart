@@ -148,6 +148,7 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _onlinePeerStaleMs = 5 * 60 * 1000;
   static const int _ackSendCooldownMs = 4000;
   static const int _presencePingCooldownMs = 45000;
+  static const int _freshLocationMaxAgeMs = 30000;
   static const int _maxVoiceBytes = 450 * 1024;
   static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
@@ -157,10 +158,13 @@ class _RadarScreenState extends State<RadarScreen>
   final List> targets = [];
   final List<String> linkedEndpoints = [];
   final List<String> connectingEndpoints = [];
+  final Set<String> knownPeerIds = <String>{};
+  final Set<String> trustedSenderIds = <String>{};
   final processedIds = LinkedHashSet<String>();
   final processedAckKeys = LinkedHashSet<String>();
   final uploadedOnlineIds = LinkedHashSet<String>();
   final ackedMessageIds = LinkedHashSet<String>();
+  final _repliedPeerIds = LinkedHashSet<String>();
   final ackSendersByMsg = <String, Set<String>>{};
   final lastAckSentMsByMsg = <String, int>{};
   final locallyRelayedByEndpoint = <String, LinkedHashSet<String>>{};
@@ -178,6 +182,8 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _receiveRepeatTimer;
   Timer? _torchTimer;
   StreamSubscription<Position>? _posSub;
+  Completer<void>? _posSubCompleter;
+  bool _posSubStarting = false;
 
   String _userName = 'مستخدم';
   String _deviceId = '';
@@ -189,6 +195,9 @@ class _RadarScreenState extends State<RadarScreen>
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
   int _lastPresencePingMs = 0;
+  int _lastLocationFetchMs = 0;
+  int _onlineFailStreak = 0;
+  int _nextOnlineRetryAtMs = 0;
   int _healthTickCount = 0;
   bool _isScanning = false;
   bool _isAdvertising = false;
@@ -200,7 +209,6 @@ class _RadarScreenState extends State<RadarScreen>
   bool _dialogOpen = false;
   bool _torchOn = false;
   bool _torchBusy = false;
-  bool _trackingStarting = false;
   bool _playingVoice = false;
   bool _fetchingLoc = false;
 
@@ -286,26 +294,60 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
+  bool _isSenderAllowedInCurrentMode(String senderId) {
+    if (_radarVisibilityMode == 'none') return false;
+    if (_radarVisibilityMode == 'selected') {
+      final cleanId = senderId.trim().toUpperCase();
+      if (_allowedRadarFriendIds.isEmpty) return true;
+      return _allowedRadarFriendIds.contains(cleanId) ||
+          trustedSenderIds.contains(senderId);
+    }
+    return true;
+  }
+
+  void _recordRepliedPeer(String peerId) {
+    if (_repliedPeerIds.contains(peerId)) {
+      _repliedPeerIds.remove(peerId);
+    }
+    while (_repliedPeerIds.length >= _maxAckedEntries) {
+      _repliedPeerIds.remove(_repliedPeerIds.first);
+    }
+    _repliedPeerIds.add(peerId);
+  }
+
   void _recalculateAllTargetGeo() {
     if (_myPosition == null) return;
+    bool changed = false;
     for (final t in targets) {
       final pt = t['point'] as LatLng?;
       if (pt != null) {
-        t['dist'] = Geolocator.distanceBetween(
+        final newDist = Geolocator.distanceBetween(
           _myPosition!.latitude,
           _myPosition!.longitude,
           pt.latitude,
           pt.longitude,
         );
-        t['bearing'] = Geolocator.bearingBetween(
+        final newBearing = Geolocator.bearingBetween(
           _myPosition!.latitude,
           _myPosition!.longitude,
           pt.latitude,
           pt.longitude,
         );
+        final oldDist = t['dist'] as double?;
+        final oldBearing = t['bearing'] as double?;
+        if (oldDist == null ||
+            (oldDist - newDist).abs() >= 2.0 ||
+            oldBearing == null ||
+            (oldBearing - newBearing).abs() >= 3.0) {
+          t['dist'] = newDist;
+          t['bearing'] = newBearing;
+          changed = true;
+        }
       }
     }
-    _recomputeAngles();
+    if (changed) {
+      _recomputeAngles();
+    }
   }
 
   void _pruneStaleOnlinePeers() {
@@ -432,15 +474,9 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  bool _canBroadcastPresenceToTarget({String? targetFriendId}) {
-    if (_radarVisibilityMode == 'all') return true;
+  bool _canBroadcastPresenceToTarget() {
     if (_radarVisibilityMode == 'none') return false;
-    if (_radarVisibilityMode == 'selected') {
-      final cleanTarget = (targetFriendId ?? '').trim().toUpperCase();
-      if (cleanTarget.isEmpty) return false;
-      return _allowedRadarFriendIds.contains(cleanTarget);
-    }
-    return true;
+    return _radarVisibilityMode == 'all' || _radarVisibilityMode == 'selected';
   }
 
   String _visibilityModeLabel(String mode) {
@@ -500,13 +536,17 @@ class _RadarScreenState extends State<RadarScreen>
 
     unawaited(_fetchLocation());
     await _restartNearby(force: true);
-    if (_onlineEnabled && _hasActiveKey) unawaited(_startOnlineChannel());
+    if (_onlineEnabled && _hasActiveKey) {
+      unawaited(_startOnlineChannel(force: true));
+    }
     _startHealthTimer();
     if (mounted) setState(() {});
   }
 
   Future<void> _applyMeshKey(String? rawKey) async {
     final prefs = await SharedPreferences.getInstance();
+    _onlineFailStreak = 0;
+    _nextOnlineRetryAtMs = 0;
     if (rawKey != null && rawKey.trim().isNotEmpty) {
       final normalized = _normalizeKey(rawKey);
       if (normalized.isEmpty) {
@@ -527,7 +567,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (mounted) setState(() {});
     await _restartNearby(force: true);
     if (_onlineEnabled && _hasActiveKey) {
-      unawaited(_startOnlineChannel());
+      unawaited(_startOnlineChannel(force: true));
     }
   }
 
@@ -853,7 +893,16 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  Future<Position?> _fetchLocation() async {
+  bool _hasFreshLocation({int maxAgeMs = _freshLocationMaxAgeMs}) {
+    if (_myPosition == null || _lastLocationFetchMs <= 0) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return (now - _lastLocationFetchMs) <= maxAgeMs;
+  }
+
+  Future<Position?> _fetchLocation({bool forceFresh = true}) async {
+    if (!forceFresh && _hasFreshLocation()) {
+      return _myPosition;
+    }
     if (_fetchingLoc) return _myPosition;
     _fetchingLoc = true;
     try {
@@ -869,6 +918,7 @@ class _RadarScreenState extends State<RadarScreen>
       final last = await Geolocator.getLastKnownPosition();
       if (last != null && mounted) {
         _myPosition = last;
+        _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
         _updateTrend(last);
         _recalculateAllTargetGeo();
         setState(() {});
@@ -879,6 +929,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (mounted) {
         _myPosition = pos;
+        _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
         _updateTrend(pos);
         _recalculateAllTargetGeo();
         setState(() {});
@@ -923,6 +974,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _startTrackingTarget(String name, LatLng pt) async {
+    if (_posSubStarting && _posSubCompleter != null) {
+      await _posSubCompleter!.future.catchError((_) {});
+    }
+    _posSubStarting = true;
+    _posSubCompleter = Completer<void>();
+
     final bool sameTarget = _trackedName == name &&
         _trackedPoint != null &&
         (_trackedPoint!.latitude - pt.latitude).abs() < 0.00001 &&
@@ -936,23 +993,25 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (mounted) setState(() {});
 
-    if (_trackingStarting && sameTarget) return;
-    _trackingStarting = true;
     try {
-      await _fetchLocation();
+      await _fetchLocation(forceFresh: !sameTarget);
+      if (!mounted) return;
       if (_myPosition != null) {
         _updateTrend(_myPosition!);
       }
       if (_posSub == null || !sameTarget) {
         await _posSub?.cancel();
+        _posSub = null;
+        if (!mounted) return;
         _posSub = Geolocator.getPositionStream(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
-            distanceFilter: 2,
+            distanceFilter: 3,
           ),
         ).listen((p) {
           if (!mounted) return;
           _myPosition = p;
+          _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
           _updateTrend(p);
           _recalculateAllTargetGeo();
           setState(() {});
@@ -961,7 +1020,11 @@ class _RadarScreenState extends State<RadarScreen>
       if (mounted) setState(() {});
     } catch (_) {
     } finally {
-      _trackingStarting = false;
+      _posSubStarting = false;
+      if (_posSubCompleter != null && !_posSubCompleter!.isCompleted) {
+        _posSubCompleter!.complete();
+      }
+      _posSubCompleter = null;
     }
   }
 
@@ -1057,11 +1120,18 @@ class _RadarScreenState extends State<RadarScreen>
     if (mounted) setState(() {});
   }
 
+  int _computeBackoffDelayMs() {
+    final exp = min(_onlineFailStreak, 6);
+    final base = min(300000, 8000 * (1 << exp));
+    return base;
+  }
+
   void _startHealthTimer() {
     _healthTimer?.cancel();
     _healthTickCount = 0;
     final sec = _batterySaver ? 9 : 6;
     _healthTimer = Timer.periodic(Duration(seconds: sec), (_) async {
+      if (!mounted) return;
       _healthTickCount++;
       await _refreshBattery();
       _pruneOldMessages();
@@ -1069,9 +1139,10 @@ class _RadarScreenState extends State<RadarScreen>
       await _flushStoreForward();
 
       if (_onlineEnabled && _hasActiveKey) {
-        if (!_isOnline) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (!_isOnline && now >= _nextOnlineRetryAtMs) {
           unawaited(_startOnlineChannel());
-        } else {
+        } else if (_isOnline) {
           _sendPresencePing();
         }
       }
@@ -1166,6 +1237,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _onConnectInit(String id, ConnectionInfo info) async {
     if (linkedEndpoints.contains(id)) return;
     if (!connectingEndpoints.contains(id)) connectingEndpoints.add(id);
+    knownPeerIds.add(id);
     final existed = targets.any((t) => t['id'] == id);
     final peerName = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
@@ -1197,6 +1269,7 @@ class _RadarScreenState extends State<RadarScreen>
     final idx = targets.indexWhere((t) => t['id'] == id);
     final name = idx != -1 ? (targets[idx]['name'] as String) : 'مستخدم';
     if (status == Status.CONNECTED) {
+      knownPeerIds.add(id);
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet<String>());
       _upsertPeer(id: id, name: name, connected: true);
@@ -1283,8 +1356,12 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _startOnlineChannel() async {
+  Future<void> _startOnlineChannel({bool force = false}) async {
     if (!_onlineEnabled || !_hasActiveKey) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && now < _nextOnlineRetryAtMs) {
+      return;
+    }
     try {
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
@@ -1301,16 +1378,29 @@ class _RadarScreenState extends State<RadarScreen>
         },
       );
       ch.subscribe((status, _) {
-        _isOnline = status == RealtimeSubscribeStatus.subscribed;
-        if (_isOnline) {
+        if (!mounted) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _isOnline = true;
+          _onlineFailStreak = 0;
+          _nextOnlineRetryAtMs = 0;
           _sendPresencePing(force: true);
           unawaited(_flushStoreForward());
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          _isOnline = false;
+          _onlineFailStreak++;
+          _nextOnlineRetryAtMs =
+              DateTime.now().millisecondsSinceEpoch + _computeBackoffDelayMs();
         }
         if (mounted) setState(() {});
       });
       _channel = ch;
     } catch (_) {
       _isOnline = false;
+      _onlineFailStreak++;
+      _nextOnlineRetryAtMs =
+          DateTime.now().millisecondsSinceEpoch + _computeBackoffDelayMs();
     }
   }
 
@@ -1449,9 +1539,22 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  void _updatePeerGeoFromPacket(MeshPacket pkt, {String? fromEpId}) {
-    final pt =
-        (pkt.lat != null && pkt.lng != null) ? LatLng(pkt.lat!, pkt.lng!) : null;
+  bool _isValidLatLng(double? lat, double? lng) {
+    if (lat == null || lng == null) return false;
+    if (lat.isNaN || lng.isNaN || lat.isInfinite || lng.isInfinite) {
+      return false;
+    }
+    return lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
+  }
+
+  void _updatePeerGeoFromPacket(
+    MeshPacket pkt, {
+    String? fromEpId,
+    bool allowGeoUpdate = true,
+  }) {
+    final pt = allowGeoUpdate && _isValidLatLng(pkt.lat, pkt.lng)
+        ? LatLng(pkt.lat!, pkt.lng!)
+        : null;
     double? distM;
     double? bearingDeg;
     if (_myPosition != null && pt != null) {
@@ -1469,7 +1572,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
     }
 
-    if (fromEpId != null) {
+    if (fromEpId != null && knownPeerIds.contains(fromEpId)) {
       _upsertPeer(
         id: fromEpId,
         name: pkt.senderName,
@@ -1478,7 +1581,7 @@ class _RadarScreenState extends State<RadarScreen>
         bearingDeg: bearingDeg,
         point: pt,
       );
-    } else {
+    } else if (fromEpId == null) {
       final existedOnline = onlinePeers.containsKey(pkt.senderId);
       onlinePeers[pkt.senderId] = {
         'name': pkt.senderName,
@@ -1509,8 +1612,15 @@ class _RadarScreenState extends State<RadarScreen>
     if (pkt.type == 'PING') {
       final pingPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (pingPlain != 'PING') return;
-      _updatePeerGeoFromPacket(pkt, fromEpId: fromEpId);
-      final pt = (pkt.lat != null && pkt.lng != null)
+      final allowed = _isSenderAllowedInCurrentMode(pkt.senderId);
+      if (!allowed) return;
+      trustedSenderIds.add(pkt.senderId);
+      _updatePeerGeoFromPacket(
+        pkt,
+        fromEpId: fromEpId,
+        allowGeoUpdate: true,
+      );
+      final pt = _isValidLatLng(pkt.lat, pkt.lng)
           ? LatLng(pkt.lat!, pkt.lng!)
           : null;
       _addTrust(
@@ -1520,11 +1630,8 @@ class _RadarScreenState extends State<RadarScreen>
         'متصل ونشط',
         pt,
       );
-      if (fromEpId == null &&
-          !onlinePeers.containsKey('${pkt.senderId}_replied')) {
-        onlinePeers['${pkt.senderId}_replied'] = {
-          'seenMs': DateTime.now().millisecondsSinceEpoch,
-        };
+      if (fromEpId == null && !_repliedPeerIds.contains(pkt.senderId)) {
+        _recordRepliedPeer(pkt.senderId);
         _sendPresencePing(force: true);
       }
       return;
@@ -1535,6 +1642,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (ackPlain != 'ACK') return;
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
       if (pkt.targetId == _deviceId) {
+        trustedSenderIds.add(pkt.senderId);
         _recordAckedMessage(pkt.messageId, senderName: pkt.senderName);
         storeForwardQueue.remove(pkt.messageId);
         _addTrust(
@@ -1542,7 +1650,7 @@ class _RadarScreenState extends State<RadarScreen>
           fromEpId != null ? 'قريب' : 'عالمي',
           98,
           'أكد الاستلام',
-          (pkt.lat != null && pkt.lng != null)
+          _isValidLatLng(pkt.lat, pkt.lng)
               ? LatLng(pkt.lat!, pkt.lng!)
               : null,
         );
@@ -1600,11 +1708,14 @@ class _RadarScreenState extends State<RadarScreen>
     );
 
     if (!isFirstTime) return;
+    if (!_isSenderAllowedInCurrentMode(pkt.senderId)) return;
 
-    _updatePeerGeoFromPacket(pkt, fromEpId: fromEpId);
+    trustedSenderIds.add(pkt.senderId);
+    _updatePeerGeoFromPacket(pkt, fromEpId: fromEpId, allowGeoUpdate: true);
 
-    final pt =
-        (pkt.lat != null && pkt.lng != null) ? LatLng(pkt.lat!, pkt.lng!) : null;
+    final pt = _isValidLatLng(pkt.lat, pkt.lng)
+        ? LatLng(pkt.lat!, pkt.lng!)
+        : null;
 
     _addTrust(
       pkt.senderName,
@@ -1627,8 +1738,8 @@ class _RadarScreenState extends State<RadarScreen>
       content: body,
       timestampMs: pkt.timestampMs,
       type: pkt.type,
-      lat: pkt.lat,
-      lng: pkt.lng,
+      lat: pt?.latitude,
+      lng: pt?.longitude,
       isMine: false,
     );
 
@@ -1653,17 +1764,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _openTargetDetails(Map<String, dynamic> target) {
-    final name = (target['name'] ?? 'مستخدم').toString();
-    final isOnlinePeer = (target['isOnline'] as bool?) ?? false;
-    final connected = (target['connected'] as bool?) ?? false;
-    final dist = target['dist'] as double?;
-    final bearing = target['bearing'] as double?;
-    final pt = target['point'] as LatLng?;
-    final trust = trustMap[name];
-    final score = (trust?['score'] as int?) ?? (connected ? 85 : 70);
-    final status = (trust?['status'] as String?) ??
-        (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
-
+    final targetId = (target['id'] ?? '').toString();
     showModalBottomSheet(
       context: context,
       backgroundColor: _cardDark,
@@ -1672,103 +1773,126 @@ class _RadarScreenState extends State<RadarScreen>
       ),
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        child: Builder(
+          builder: (_) {
+            final current = targets.firstWhere(
+              (t) => t['id'] == targetId,
+              orElse: () => target,
+            );
+            final name = (current['name'] ?? 'مستخدم').toString();
+            final isOnlinePeer = (current['isOnline'] as bool?) ?? false;
+            final connected = (current['connected'] as bool?) ?? false;
+            final dist = current['dist'] as double?;
+            final bearing = current['bearing'] as double?;
+            final pt = current['point'] as LatLng?;
+            final trust = trustMap[name];
+            final score = (trust?['score'] as int?) ?? (connected ? 85 : 70);
+            final status = (trust?['status'] as String?) ??
+                (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  CircleAvatar(
-                    backgroundColor: _royalBlue.withValues(alpha: 0.2),
-                    child: Icon(
-                      isOnlinePeer ? Icons.public : Icons.bluetooth_connected,
-                      color: Colors.cyanAccent,
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: _royalBlue.withValues(alpha: 0.2),
+                        child: Icon(
+                          isOnlinePeer
+                              ? Icons.public
+                              : Icons.bluetooth_connected,
+                          color: Colors.cyanAccent,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              '${isOnlinePeer ? 'مدى عالمي' : 'مدى قريب'} • $status • ثقة $score%',
+                              style: const TextStyle(
+                                color: Colors.cyanAccent,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: _bgDark,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      dist != null
+                          ? 'المسافة: ${_fmtDist(dist)}${bearing != null ? ' • الاتجاه: ${_dirName(bearing)} (${bearing.round()}°)' : ''}'
+                          : 'الإحداثيات الجغرافية غير متوفرة حاليا لهذا الجهاز',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 13),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  if (pt != null) ...[
+                    const SizedBox(height: 14),
+                    Row(
                       children: [
-                        Text(
-                          name,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Colors.cyanAccent),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              unawaited(_startTrackingTarget(name, pt));
+                              _showToast('بدأ تتبع $name');
+                            },
+                            icon: const Icon(Icons.my_location,
+                                color: Colors.cyanAccent, size: 18),
+                            label: const Text('تتبع على الرادار',
+                                style: TextStyle(color: Colors.cyanAccent)),
                           ),
                         ),
-                        Text(
-                          '${isOnlinePeer ? 'مدى عالمي' : 'مدى قريب'} • $status • ثقة $score%',
-                          style: const TextStyle(
-                            color: Colors.cyanAccent,
-                            fontSize: 12,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _royalBlue,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              unawaited(
+                                _openCurrentLocationMap(
+                                    target: pt, label: name),
+                              );
+                            },
+                            icon: const Icon(Icons.map,
+                                color: Colors.white, size: 18),
+                            label: const Text('فتح الخريطة',
+                                style: TextStyle(color: Colors.white)),
                           ),
                         ),
                       ],
                     ),
-                  ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: _bgDark,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  dist != null
-                      ? 'المسافة: ${_fmtDist(dist)}${bearing != null ? ' • الاتجاه: ${_dirName(bearing)} (${bearing.round()}°)' : ''}'
-                      : 'الإحداثيات الجغرافية غير متوفرة حاليا لهذا الجهاز',
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-              ),
-              if (pt != null) ...[
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: Colors.cyanAccent),
-                        ),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          unawaited(_startTrackingTarget(name, pt));
-                          _showToast('بدأ تتبع $name');
-                        },
-                        icon: const Icon(Icons.my_location,
-                            color: Colors.cyanAccent, size: 18),
-                        label: const Text('تتبع على الرادار',
-                            style: TextStyle(color: Colors.cyanAccent)),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _royalBlue,
-                        ),
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          unawaited(
-                            _openCurrentLocationMap(target: pt, label: name),
-                          );
-                        },
-                        icon: const Icon(Icons.map,
-                            color: Colors.white, size: 18),
-                        label: const Text('فتح الخريطة',
-                            style: TextStyle(color: Colors.white)),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -1858,6 +1982,17 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  Future<void> _closeCurrentAlertDialog(BuildContext ctx) async {
+    _dialogOpen = false;
+    await _stopAlerts();
+    if (ctx.mounted && Navigator.canPop(ctx)) {
+      Navigator.pop(ctx);
+    }
+    if (mounted && pendingSos.isNotEmpty) {
+      _showNextAlert();
+    }
+  }
+
   void _showNextAlert() {
     if (_dialogOpen || pendingSos.isEmpty || !mounted) return;
     _dialogOpen = true;
@@ -1906,7 +2041,7 @@ class _RadarScreenState extends State<RadarScreen>
                   style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
                   onPressed: () async {
                     await _toggleVoice(msg.id);
-                    setLocal(() {});
+                    if (ctx.mounted) setLocal(() {});
                   },
                   icon: Icon(_playingVoice ? Icons.stop : Icons.play_arrow,
                       color: Colors.white),
@@ -1920,15 +2055,15 @@ class _RadarScreenState extends State<RadarScreen>
           ),
           actions: [
             TextButton(
-              onPressed: _stopAlerts,
+              onPressed: () => unawaited(_stopAlerts()),
               child: const Text('إيقاف الصوت',
                   style: TextStyle(color: Colors.amberAccent)),
             ),
             if (msg.lat != null && msg.lng != null)
               TextButton(
                 onPressed: () async {
-                  await _stopAlerts();
-                  if (ctx.mounted) Navigator.pop(ctx);
+                  await _closeCurrentAlertDialog(ctx);
+                  if (!mounted) return;
                   await _openCurrentLocationMap(
                     target: LatLng(msg.lat!, msg.lng!),
                     label: msg.sender,
@@ -1939,20 +2074,13 @@ class _RadarScreenState extends State<RadarScreen>
               ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
-              onPressed: () async {
-                await _stopAlerts();
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
+              onPressed: () => unawaited(_closeCurrentAlertDialog(ctx)),
               child: const Text('إغلاق', style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
       ),
-    ).then((_) async {
-      _dialogOpen = false;
-      await _stopAlerts();
-      if (mounted && pendingSos.isNotEmpty) _showNextAlert();
-    });
+    );
   }
 
   Future<void> _sendSos() async {
@@ -2177,7 +2305,9 @@ class _RadarScreenState extends State<RadarScreen>
     if (mounted) setState(() => _isSending = true);
     try {
       unawaited(_playSendAlert());
-      await _fetchLocation();
+      if (!_hasFreshLocation()) {
+        unawaited(_fetchLocation(forceFresh: true));
+      }
 
       final now = DateTime.now().millisecondsSinceEpoch;
       final id = '${now}_${_rng.nextInt(9999)}';
@@ -2520,11 +2650,13 @@ class _RadarScreenState extends State<RadarScreen>
                     _maxTtl = ttl;
                     _onlineEnabled = online;
                     _batterySaver = saver;
+                    _onlineFailStreak = 0;
+                    _nextOnlineRetryAtMs = 0;
                   });
                   _startHealthTimer();
                   unawaited(_restartNearby(force: true));
                   if (online && _hasActiveKey) {
-                    unawaited(_startOnlineChannel());
+                    unawaited(_startOnlineChannel(force: true));
                   } else {
                     await _channel?.unsubscribe().catchError((_) {});
                     _channel = null;
@@ -2550,7 +2682,7 @@ class _RadarScreenState extends State<RadarScreen>
     LatLng? target,
     String label = 'الهدف',
   }) async {
-    await _fetchLocation();
+    await _fetchLocation(forceFresh: !_hasFreshLocation());
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -2623,8 +2755,13 @@ class _RadarScreenState extends State<RadarScreen>
 
   @override
   void dispose() {
+    _dialogOpen = false;
     _healthTimer?.cancel();
     _posSub?.cancel();
+    _posSub = null;
+    if (_posSubCompleter != null && !_posSubCompleter!.isCompleted) {
+      _posSubCompleter!.complete();
+    }
     unawaited(_stopAlerts());
     _alarmPlayer.dispose().catchError((_) {});
     _voicePlayer.dispose().catchError((_) {});
@@ -3084,8 +3221,14 @@ class _RadarScreenState extends State<RadarScreen>
                     tooltip: 'إعادة المسح',
                     onTap: () async {
                       _showToast('جاري المسح');
-                      await _fetchLocation();
-                      _sendPresencePing(force: true);
+                      await _fetchLocation(forceFresh: true);
+                      _onlineFailStreak = 0;
+                      _nextOnlineRetryAtMs = 0;
+                      if (_onlineEnabled && _hasActiveKey && !_isOnline) {
+                        unawaited(_startOnlineChannel(force: true));
+                      } else {
+                        _sendPresencePing(force: true);
+                      }
                       await _restartNearby(force: true);
                     },
                   ),
