@@ -25,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../crypto_helper.dart';
 import '../database_helper.dart';
+import '../services/friend_sync_service.dart';
 
 class SosMessage {
   final String id;
@@ -471,12 +472,68 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
+  List _buildExternalFriendsPayload() {
+    final items = [];
+    for (final rawId in _allowedRadarFriendIds) {
+      final cleanId = rawId.toString().trim().toUpperCase();
+      if (cleanId.isNotEmpty) {
+        items.add({
+          'id': cleanId,
+          'name': cleanId,
+          'radarVisible': true,
+          'friendAllowedMe': true,
+        });
+      }
+    }
+    return items.isEmpty ? null as List : items;
+  }
+
+  Future<void> _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
+    try {
+      final syncSvc = FriendSyncService();
+      syncSvc.updateAccountIdentity(
+        accountId: 'NS-6844',
+        accountName: _effectiveName,
+      );
+      final customList = _buildExternalFriendsPayload();
+      await syncSvc.syncFriendsToRadar(externalFriends: customList);
+
+      final synced = syncSvc.radarFriendIds;
+      if (!mergeIntoAllowed) return;
+
+      final merged = [];
+      for (final item in _allowedRadarFriendIds) {
+        final s = item.toString().trim().toUpperCase();
+        if (s.isNotEmpty && !merged.contains(s)) {
+          merged.add(s);
+        }
+      }
+      for (final item in synced) {
+        final s = item.toString().trim().toUpperCase();
+        if (s.isNotEmpty && !merged.contains(s)) {
+          merged.add(s);
+        }
+      }
+      _allowedRadarFriendIds = merged;
+    } catch (_) {}
+  }
+
   bool _isSenderAllowedInCurrentMode(String senderId) {
     if (_radarVisibilityMode == 'none') return false;
     if (_radarVisibilityMode == 'selected') {
-      if (_allowedRadarFriendIds.isEmpty) return false;
       final cleanId = senderId.trim().toUpperCase();
+      final syncSvc = FriendSyncService();
+      final isMutual = syncSvc.canShowMutualPeer(cleanId);
+      final syncedIds = syncSvc.radarFriendIds;
+      final inSynced = syncedIds.any(
+        (id) => id.toString().trim().toUpperCase() == cleanId,
+      );
+      if (isMutual) {
+        return _allowedRadarFriendIds.contains(cleanId) || inSynced;
+      }
+      if (_allowedRadarFriendIds.isEmpty && !inSynced) return false;
       return _allowedRadarFriendIds.contains(cleanId) ||
+          inSynced ||
           trustedSenderIds.contains(senderId);
     }
     return true;
@@ -735,6 +792,8 @@ class _RadarScreenState extends State<RadarScreen>
           .where((e) => e.isNotEmpty)
           .toList();
     }
+
+    await _syncFriendServiceIds(mergeIntoAllowed: true);
 
     _deviceId = prefs.getString('deviceId') ??
         CryptoHelper.generateRandomKey().substring(0, 8);
@@ -2754,6 +2813,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   Future<void> _openSettings() async {
+    await _syncFriendServiceIds(mergeIntoAllowed: false);
     final nameCtrl = TextEditingController(text: _effectiveName);
     final allowedCtrl = TextEditingController(
       text: _allowedRadarFriendIds.join(', '),
@@ -2929,6 +2989,7 @@ class _RadarScreenState extends State<RadarScreen>
                     mode: visMode,
                     allowedIds: parsedAllowed,
                   );
+                  await _syncFriendServiceIds(mergeIntoAllowed: true);
                   if (!mounted) return;
                   setState(() {
                     _userName = clean;
