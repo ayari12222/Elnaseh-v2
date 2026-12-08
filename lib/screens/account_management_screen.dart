@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'friend_sync_service.dart';
+
 class AccountManagementScreen extends StatefulWidget {
   const AccountManagementScreen({super.key});
 
@@ -153,13 +155,53 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       if (item is Map) {
         final blocked = (item['blocked'] as bool?) ?? false;
         final canSee = (item['canSeeMeOnRadar'] as bool?) ?? false;
-        final id = (item['id'] ?? '').toString().trim();
+        final id = (item['id'] ?? '').toString().trim().toUpperCase();
         if (!blocked && canSee && id.isNotEmpty) {
           result.add(id);
         }
       }
     }
     return result;
+  }
+
+  Future<void> _syncWithFriendService() async {
+    try {
+      final syncSvc = FriendSyncService();
+      final effectiveId =
+          _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
+      final effectiveName =
+          _displayName.trim().isNotEmpty ? _displayName.trim() : 'احمد 11';
+
+      syncSvc.updateAccountIdentity(
+        accountId: effectiveId,
+        accountName: effectiveName,
+      );
+
+      final items = [];
+      for (final item in _friends) {
+        if (item is Map) {
+          final id = (item['id'] ?? '').toString().trim().toUpperCase();
+          if (id.isEmpty) continue;
+          final name = (item['name'] ?? id).toString().trim();
+          final blocked = (item['blocked'] as bool?) ?? false;
+          final canSee = !blocked && ((item['canSeeMeOnRadar'] as bool?) ?? false);
+          final visibleNow = _radarVisibilityMode == 'none'
+              ? false
+              : (_radarVisibilityMode == 'all' ? !blocked : canSee);
+
+          items.add({
+            'id': id,
+            'name': name.isEmpty ? id : name,
+            'radarVisible': visibleNow,
+            'friendAllowedMe': !blocked,
+          });
+        }
+      }
+
+      await syncSvc.syncFriendsToRadar(
+        externalFriends: items.isEmpty ? null : items,
+      );
+    } catch (_) {}
   }
 
   Future<void> _loadAccountAndFriends() async {
@@ -218,6 +260,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         }
       }
     } catch (_) {}
+
+    await _syncWithFriendService();
 
     if (mounted) {
       setState(() => _loading = false);
@@ -292,6 +336,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     final ff = await _friendsFile();
     await ff.writeAsString(jsonEncode(_friends), flush: true);
     await _saveIdentityLocal();
+    await _syncWithFriendService();
     await _syncCloudIdentity({
       'radarVisibilityMode': _radarVisibilityMode,
       'allowedRadarFriendIds': _allowedRadarFriendIds,
@@ -301,6 +346,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Future<void> _setRadarVisibilityMode(String mode) async {
     setState(() => _radarVisibilityMode = mode);
     await _saveIdentityLocal();
+    await _syncWithFriendService();
     await _syncCloudIdentity({
       'radarVisibilityMode': _radarVisibilityMode,
       'allowedRadarFriendIds': _allowedRadarFriendIds,
@@ -463,6 +509,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                         });
 
                         await _saveIdentityLocal();
+                        await _syncWithFriendService();
                         await _syncCloudIdentity({
                           'displayName': cleanName,
                           'normalizedName': norm,
