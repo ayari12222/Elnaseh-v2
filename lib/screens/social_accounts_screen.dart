@@ -20,10 +20,10 @@ class SocialAccountsScreen extends StatefulWidget {
   });
 
   @override
-  State<SocialAccountsScreen> createState() => _SocialAccountsScreenState();
+  State createState() => _SocialAccountsScreenState();
 }
 
-class _SocialAccountsScreenState extends State<SocialAccountsScreen>
+class _SocialAccountsScreenState extends State
     with SingleTickerProviderStateMixin {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _cardDark = Color(0xFF1E1E1E);
@@ -31,7 +31,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
 
-  static const List> _demoFriendsSeed = [
+  static const _demoFriendsSeed = [
     {
       'id': 'NS-2001',
       'name': 'سارة منصور',
@@ -66,7 +66,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     },
   ];
 
-  static const List> _demoRequestsSeed = [
+  static const _demoRequestsSeed = [
     {
       'id': 'NS-3001',
       'name': 'ليلى بن عمر',
@@ -88,22 +88,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   String _searchQuery = '';
   bool _loading = true;
 
-  List> _friends = [];
-  List> _friendRequests = [];
-  List<String> _blocked = [];
+  var _friends = [];
+  var _friendRequests = [];
+  var _blocked = [];
   String _visibilityMode = 'all';
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
-    if (widget.initialAccountId != null &&
-        widget.initialAccountId!.trim().isNotEmpty) {
-      _accountId = widget.initialAccountId!.trim().toUpperCase();
+    final initId = widget.initialAccountId;
+    final initName = widget.initialAccountName;
+    if (initId != null && initId.trim().isNotEmpty) {
+      _accountId = initId.trim().toUpperCase();
     }
-    if (widget.initialAccountName != null &&
-        widget.initialAccountName!.trim().isNotEmpty) {
-      _accountName = widget.initialAccountName!.trim();
+    if (initName != null && initName.trim().isNotEmpty) {
+      _accountName = initName.trim();
     }
     unawaited(_loadData());
   }
@@ -116,7 +116,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
-  Future<File> _friendsJsonFile() async {
+  Future _friendsJsonFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_friends.json');
   }
@@ -125,21 +125,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  bool _isFriendRadarOpenForMe(Map<String, dynamic> friend) {
+  bool _isFriendRadarOpenForMe(Map friend) {
     if (_visibilityMode == 'none') return false;
-    final blockedByFriend = (friend['friendBlockedMe'] as bool?) ?? false;
+    final blockedByFriend = friend['friendBlockedMe'] == true;
     if (blockedByFriend) return false;
-    final friendAllowsMe = (friend['friendAllowedMe'] as bool?) ?? true;
+    final friendAllowsMe = friend['friendAllowedMe'] != false;
     if (!friendAllowsMe) return false;
     if (_visibilityMode == 'all') return true;
-    return (friend['radarOpen'] as bool?) ?? false;
+    return friend['radarOpen'] == true;
   }
 
-  Future<void> _refreshPeerRadarStatuses() async {
+  Future _refreshPeerRadarStatuses() async {
     try {
       final db = FirebaseFirestore.instance;
       for (final friend in _friends) {
-        if ((friend['isDemo'] as bool?) == true) continue;
+        if (friend is! Map) continue;
+        if (friend['isDemo'] == true) continue;
         final name = (friend['name'] ?? '').toString().trim();
         final id = (friend['id'] ?? '').toString().trim().toUpperCase();
         final docKey = _normKey(name.isNotEmpty ? name : id);
@@ -152,20 +153,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .timeout(const Duration(seconds: 4));
 
         if (snap.exists && snap.data() != null) {
-          final data = snap.data()!;
+          final data = snap.data() as Map;
           final peerMode =
               (data['radarVisibilityMode'] ?? 'all').toString().trim();
-          final allowedIds =
-              ((data['allowedRadarFriendIds'] as List?) ?? const [])
-                  .map((e) => e.toString().trim().toUpperCase())
-                  .toSet();
+          final rawAllowedIds = data['allowedRadarFriendIds'];
+          final allowedIds = (rawAllowedIds is Iterable ? rawAllowedIds : const [])
+              .map((e) => e.toString().trim().toUpperCase())
+              .toSet();
+          final rawAllowedNames = data['allowedRadarFriendNames'];
           final allowedNames =
-              ((data['allowedRadarFriendNames'] as List?) ?? const [])
+              (rawAllowedNames is Iterable ? rawAllowedNames : const [])
                   .map((e) => _normKey(e.toString()))
                   .toSet();
-          final blockedNames = ((data['blockedUsers'] as List?) ?? const [])
-              .map((e) => _normKey(e.toString()))
-              .toSet();
+          final rawBlockedNames = data['blockedUsers'];
+          final blockedNames =
+              (rawBlockedNames is Iterable ? rawBlockedNames : const [])
+                  .map((e) => _normKey(e.toString()))
+                  .toSet();
 
           final myNormName = _normKey(_accountName);
           final myUpperId = _accountId.trim().toUpperCase();
@@ -193,7 +197,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
-  Future<void> _loadData() async {
+  Future _loadData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final prefName = (prefs.getString('elnaseh_user_name_v1') ??
@@ -205,23 +209,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _visibilityMode =
           (prefs.getString('radarVisibilityMode') ?? 'all').trim();
       _blocked = (prefs.getStringList('elnaseh_blocked_users_v1') ?? [])
-          .map((e) => e.trim())
+          .map((e) => e.toString().trim())
           .where((e) => e.isNotEmpty)
           .toList();
 
       final openRadar =
           (prefs.getStringList('elnaseh_radar_open_friends_v1') ?? [])
-              .map((e) => _normKey(e))
+              .map((e) => _normKey(e.toString()))
               .toSet();
 
-      final Map<String, Map<String, dynamic>> merged = {};
+      final Map merged = {};
 
       final fFile = await _friendsJsonFile();
       if (await fFile.exists()) {
         final raw = await fFile.readAsString();
         if (raw.trim().isNotEmpty) {
           final decoded = jsonDecode(raw);
-          if (decoded is List) {
+          if (decoded is Iterable) {
             for (final item in decoded) {
               if (item is Map) {
                 final id = (item['id'] ?? '').toString().trim().toUpperCase();
@@ -231,14 +235,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 merged[key] = {
                   'id': id.isNotEmpty
                       ? id
-                      : 'NS-${key.hashCode.abs() % 9000 + 1000}',
+                      : 'NS-${(key.hashCode.abs() % 9000) + 1000}',
                   'name': name.isNotEmpty ? name : id,
-                  'radarOpen': (item['canSeeMeOnRadar'] as bool?) ??
-                      openRadar.contains(_normKey(name)) ||
-                      openRadar.contains(_normKey(id)),
-                  'friendAllowedMe': (item['friendAllowedMe'] as bool?) ?? true,
-                  'friendBlockedMe': (item['friendBlockedMe'] as bool?) ?? false,
-                  'isDemo': (item['isDemo'] as bool?) ?? false,
+                  'radarOpen': item['canSeeMeOnRadar'] is bool
+                      ? item['canSeeMeOnRadar']
+                      : (openRadar.contains(_normKey(name)) ||
+                          openRadar.contains(_normKey(id))),
+                  'friendAllowedMe': item['friendAllowedMe'] != false,
+                  'friendBlockedMe': item['friendBlockedMe'] == true,
+                  'isDemo': item['isDemo'] == true,
                 };
               }
             }
@@ -248,7 +253,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       final prefFriends = prefs.getStringList('elnaseh_friends_list_v1') ?? [];
       for (final rawFriend in prefFriends) {
-        final name = rawFriend.trim();
+        final name = rawFriend.toString().trim();
         if (name.isEmpty) continue;
         final key = name.toUpperCase();
         if (!merged.containsKey(key)) {
@@ -282,15 +287,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final seededFlag = prefs.getBool('elnaseh_demo_4_seeded_v1') ?? false;
       if (!seededFlag) {
         for (final demo in _demoFriendsSeed) {
-          final idKey = (demo['id'] as String).toUpperCase();
-          final nameKey = _normKey(demo['name'] as String);
-          final alreadyExists = merged.values.any((existing) =>
-              (existing['id'] ?? '').toString().toUpperCase() == idKey ||
-              _normKey((existing['name'] ?? '').toString()) == nameKey);
+          final idKey = (demo['id'] ?? '').toString().toUpperCase();
+          final nameKey = _normKey((demo['name'] ?? '').toString());
+          final alreadyExists = merged.values.any((existing) {
+            if (existing is! Map) return false;
+            return (existing['id'] ?? '').toString().toUpperCase() == idKey ||
+                _normKey((existing['name'] ?? '').toString()) == nameKey;
+          });
           final isBlocked =
-              _blocked.any((b) => _normKey(b) == nameKey);
+              _blocked.any((b) => _normKey(b.toString()) == nameKey);
           if (!alreadyExists && !isBlocked) {
-            merged[idKey] = Map<String, dynamic>.from(demo);
+            merged[idKey] = Map.from(demo);
           }
         }
         await prefs.setBool('elnaseh_demo_4_seeded_v1', true);
@@ -299,22 +306,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final rawRequests = prefs.getString('elnaseh_friend_requests_v1');
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
         final decodedReq = jsonDecode(rawRequests);
-        if (decodedReq is List) {
+        if (decodedReq is Iterable) {
           _friendRequests = decodedReq
-              .whereType()
-              .map((m) => Map<String, dynamic>.from(m))
+              .where((m) => m is Map)
+              .map((m) => Map.from(m as Map))
               .toList();
         }
       } else {
-        _friendRequests = _demoRequestsSeed
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        _friendRequests =
+            _demoRequestsSeed.map((e) => Map.from(e as Map)).toList();
       }
 
       _friends = merged.values.toList()
-        ..sort((a, b) => (a['name'] as String)
+        ..sort((a, b) => (a['name'] ?? '')
+            .toString()
             .toLowerCase()
-            .compareTo((b['name'] as String).toLowerCase()));
+            .compareTo((b['name'] ?? '').toString().toLowerCase()));
 
       await _refreshPeerRadarStatuses();
       await _persistAndSync(syncCloud: false);
@@ -323,33 +330,38 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _persistAndSync({bool syncCloud = true}) async {
+  Future _persistAndSync({bool syncCloud = true}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final names = _friends
-          .map((e) => (e['name'] ?? '').toString().trim())
+          .map((e) => (e is Map ? (e['name'] ?? '') : '').toString().trim())
           .where((e) => e.isNotEmpty)
           .toList();
       final openNames = _friends
-          .where((e) => (e['radarOpen'] as bool?) ?? false)
+          .where((e) => e is Map && e['radarOpen'] == true)
           .map((e) => (e['name'] ?? '').toString().trim())
           .where((e) => e.isNotEmpty)
           .toList();
       final allowedIds = _friends
-          .where((e) => (e['radarOpen'] as bool?) ?? false)
+          .where((e) => e is Map && e['radarOpen'] == true)
           .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
           .where((e) => e.isNotEmpty)
           .toList();
 
-      await prefs.setStringList('elnaseh_friends_list_v1', names);
-      await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
-      await prefs.setStringList('allowedRadarFriendIds', allowedIds);
-      await prefs.setStringList('elnaseh_blocked_users_v1', _blocked);
+      await prefs.setStringList(
+          'elnaseh_friends_list_v1', names.map((e) => e.toString()).toList());
+      await prefs.setStringList('elnaseh_radar_open_friends_v1',
+          openNames.map((e) => e.toString()).toList());
+      await prefs.setStringList(
+          'allowedRadarFriendIds', allowedIds.map((e) => e.toString()).toList());
+      await prefs.setStringList(
+          'elnaseh_blocked_users_v1', _blocked.map((e) => e.toString()).toList());
       await prefs.setString(
           'elnaseh_friend_requests_v1', jsonEncode(_friendRequests));
 
       final fFile = await _friendsJsonFile();
       final jsonList = _friends
+          .where((e) => e is Map)
           .map((e) => {
                 'id': e['id'],
                 'name': e['name'],
@@ -367,14 +379,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         accountId: _accountId,
         accountName: _accountName,
       );
-      final payload = _friends.map((e) {
+      final payload = _friends.where((e) => e is Map).map((e) {
         final id = (e['id'] ?? '').toString().toUpperCase();
-        final visibleNow = _isFriendRadarOpenForMe(e);
+        final visibleNow = _isFriendRadarOpenForMe(e as Map);
         return {
           'id': id,
           'name': e['name'],
           'radarVisible': visibleNow,
-          'friendAllowedMe': (e['friendAllowedMe'] as bool?) ?? true,
+          'friendAllowedMe': e['friendAllowedMe'] != false,
         };
       }).toList();
       await syncSvc.syncFriendsToRadar(
@@ -394,8 +406,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'radarVisibilityMode': _visibilityMode,
             'allowedRadarFriendIds': allowedIds,
             'allowedRadarFriendNames':
-                openNames.map((e) => _normKey(e)).toList(),
-            'blockedUsers': _blocked.map((e) => _normKey(e)).toList(),
+                openNames.map((e) => _normKey(e.toString())).toList(),
+            'blockedUsers':
+                _blocked.map((e) => _normKey(e.toString())).toList(),
             'updatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
         }
@@ -403,14 +416,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
-  Future<void> _sendFriendRequest() async {
+  Future _sendFriendRequest() async {
     final raw = _quickAddCtrl.text.trim();
     if (raw.isEmpty) return;
     final upper = raw.toUpperCase();
     final alreadyFriend = _friends.any(
       (f) =>
-          _normKey((f['name'] ?? '').toString()) == _normKey(raw) ||
-          (f['id'] ?? '').toString().toUpperCase() == upper,
+          f is Map &&
+          (_normKey((f['name'] ?? '').toString()) == _normKey(raw) ||
+              (f['id'] ?? '').toString().toUpperCase() == upper),
     );
     if (alreadyFriend) {
       if (mounted) {
@@ -423,8 +437,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     final existsReq = _friendRequests.any(
       (r) =>
-          _normKey((r['name'] ?? '').toString()) == _normKey(raw) ||
-          (r['id'] ?? '').toString().toUpperCase() == upper,
+          r is Map &&
+          (_normKey((r['name'] ?? '').toString()) == _normKey(raw) ||
+              (r['id'] ?? '').toString().toUpperCase() == upper),
     );
 
     if (!existsReq) {
@@ -436,7 +451,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           'name': raw,
           'outgoing': true,
         });
-        _blocked.removeWhere((b) => _normKey(b) == _normKey(raw));
+        _blocked.removeWhere((b) => _normKey(b.toString()) == _normKey(raw));
       });
       _quickAddCtrl.clear();
       await _persistAndSync(syncCloud: false);
@@ -448,18 +463,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<void> _acceptFriendRequest(Map<String, dynamic> req) async {
+  Future _acceptFriendRequest(Map req) async {
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
     if (name.isEmpty) return;
 
     setState(() {
       _friendRequests.remove(req);
-      _blocked.removeWhere((b) => _normKey(b) == _normKey(name));
+      _blocked.removeWhere((b) => _normKey(b.toString()) == _normKey(name));
       final exists = _friends.any(
         (f) =>
-            _normKey((f['name'] ?? '').toString()) == _normKey(name) ||
-            (f['id'] ?? '').toString().toUpperCase() == id,
+            f is Map &&
+            (_normKey((f['name'] ?? '').toString()) == _normKey(name) ||
+                (f['id'] ?? '').toString().toUpperCase() == id),
       );
       if (!exists) {
         _friends.add({
@@ -472,46 +488,47 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           'friendBlockedMe': false,
           'isDemo': false,
         });
-        _friends.sort((a, b) => (a['name'] as String)
+        _friends.sort((a, b) => (a['name'] ?? '')
+            .toString()
             .toLowerCase()
-            .compareTo((b['name'] as String).toLowerCase()));
+            .compareTo((b['name'] ?? '').toString().toLowerCase()));
       }
     });
     await _persistAndSync();
   }
 
-  Future<void> _rejectFriendRequest(Map<String, dynamic> req) async {
+  Future _rejectFriendRequest(Map req) async {
     setState(() {
       _friendRequests.remove(req);
     });
     await _persistAndSync(syncCloud: false);
   }
 
-  Future<void> _toggleRadar(Map<String, dynamic> friend) async {
+  Future _toggleRadar(Map friend) async {
     setState(() {
       if (_visibilityMode != 'selected') {
         _visibilityMode = 'selected';
       }
-      friend['radarOpen'] = !((friend['radarOpen'] as bool?) ?? false);
+      friend['radarOpen'] = !(friend['radarOpen'] == true);
     });
     await _persistAndSync();
   }
 
-  Future<void> _blockFriend(Map<String, dynamic> friend) async {
+  Future _blockFriend(Map friend) async {
     final name = (friend['name'] ?? '').toString();
     setState(() {
       _friends.remove(friend);
       if (name.isNotEmpty &&
-          !_blocked.any((b) => _normKey(b) == _normKey(name))) {
+          !_blocked.any((b) => _normKey(b.toString()) == _normKey(name))) {
         _blocked.add(name);
       }
     });
     await _persistAndSync();
   }
 
-  Future<void> _unblockUser(String name) async {
+  Future _unblockUser(String name) async {
     setState(() {
-      _blocked.removeWhere((b) => _normKey(b) == _normKey(name));
+      _blocked.removeWhere((b) => _normKey(b.toString()) == _normKey(name));
       _friends.add({
         'id': 'NS-${(name.hashCode.abs() % 9000) + 1000}',
         'name': name,
@@ -545,6 +562,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Widget _buildFriendsList({required bool onlyRadarOpen}) {
     final q = _searchQuery.trim().toLowerCase();
     final items = _friends.where((f) {
+      if (f is! Map) return false;
       final radarVisible = _isFriendRadarOpenForMe(f);
       if (onlyRadarOpen && !radarVisible) {
         return false;
@@ -571,12 +589,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final item = items[idx];
+        final item = items[idx] as Map;
         final name = (item['name'] ?? '').toString();
         final id = (item['id'] ?? '').toString();
         final radarOpen = _isFriendRadarOpenForMe(item);
-        final myPermissionOpen = (item['radarOpen'] as bool?) ?? false;
-        final peerAllowsMe = (item['friendAllowedMe'] as bool?) ?? true;
+        final myPermissionOpen = item['radarOpen'] == true;
+        final peerAllowsMe = item['friendAllowedMe'] != false;
 
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -657,6 +675,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Widget _buildRequestsList() {
     final q = _searchQuery.trim().toLowerCase();
     final items = _friendRequests.where((r) {
+      if (r is! Map) return false;
       if (q.isEmpty) return true;
       final n = (r['name'] ?? '').toString().toLowerCase();
       final id = (r['id'] ?? '').toString().toLowerCase();
@@ -677,10 +696,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final req = items[idx];
+        final req = items[idx] as Map;
         final name = (req['name'] ?? '').toString();
         final id = (req['id'] ?? '').toString();
-        final outgoing = (req['outgoing'] as bool?) ?? false;
+        final outgoing = req['outgoing'] == true;
 
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -760,8 +779,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Widget _buildBlockedList() {
     final q = _searchQuery.trim().toLowerCase();
-    final items =
-        _blocked.where((b) => q.isEmpty || b.toLowerCase().contains(q)).toList();
+    final items = _blocked
+        .where((b) => q.isEmpty || b.toString().toLowerCase().contains(q))
+        .toList();
 
     if (items.isEmpty) {
       return const Center(
@@ -777,7 +797,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final name = items[idx];
+        final name = items[idx].toString();
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
@@ -819,7 +839,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   @override
   Widget build(BuildContext context) {
     final openCount =
-        _friends.where((f) => _isFriendRadarOpenForMe(f)).length;
+        _friends.where((f) => f is Map && _isFriendRadarOpenForMe(f)).length;
 
     return Directionality(
       textDirection: TextDirection.rtl,
