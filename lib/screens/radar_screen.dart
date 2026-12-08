@@ -149,6 +149,11 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _ackSendCooldownMs = 4000;
   static const int _presencePingCooldownMs = 45000;
   static const int _freshLocationMaxAgeMs = 30000;
+  static const int _connectTimeoutMs = 15000;
+  static const int _maxSenderNameChars = 32;
+  static const int _maxContentChars = 500;
+  static const int _maxPendingSos = 20;
+  static const int _maxTrustEntries = 200;
   static const int _maxVoiceBytes = 450 * 1024;
   static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
@@ -158,6 +163,7 @@ class _RadarScreenState extends State<RadarScreen>
   final List> targets = >[];
   final List<String> linkedEndpoints = <String>[];
   final List<String> connectingEndpoints = <String>[];
+  final Map<String, int> _connectingSinceMs = <String, int>{};
   final Set<String> knownPeerIds = <String>{};
   final Set<String> trustedSenderIds = <String>{};
   final processedIds = LinkedHashSet<String>();
@@ -184,6 +190,7 @@ class _RadarScreenState extends State<RadarScreen>
   StreamSubscription<Position>? _posSub;
   Completer<void>? _posSubCompleter;
   bool _posSubStarting = false;
+  String? _activeTempVoicePath;
 
   String _userName = 'مستخدم';
   String _deviceId = '';
@@ -220,6 +227,19 @@ class _RadarScreenState extends State<RadarScreen>
 
   bool get _hasActiveKey =>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
+
+  String _truncateChars(String input, int maxChars, {String fallback = ''}) {
+    final clean = input.trim();
+    if (clean.isEmpty) return fallback;
+    if (clean.length <= maxChars) return clean;
+    return '${clean.substring(0, maxChars)}…';
+  }
+
+  String _sanitizeSenderName(String raw) =>
+      _truncateChars(raw, _maxSenderNameChars, fallback: 'مستخدم');
+
+  String _sanitizeContent(String raw) =>
+      _truncateChars(raw, _maxContentChars, fallback: '');
 
   String _generatePairingKey() {
     final bytes = <int>[for (int i = 0; i < 32; i++) _rng.nextInt(256)];
@@ -297,12 +317,58 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isSenderAllowedInCurrentMode(String senderId) {
     if (_radarVisibilityMode == 'none') return false;
     if (_radarVisibilityMode == 'selected') {
+      if (_allowedRadarFriendIds.isEmpty) return false;
       final cleanId = senderId.trim().toUpperCase();
-      if (_allowedRadarFriendIds.isEmpty) return true;
       return _allowedRadarFriendIds.contains(cleanId) ||
           trustedSenderIds.contains(senderId);
     }
     return true;
+  }
+
+  void _markConnecting(String id) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _connectingSinceMs[id] = now;
+    if (!connectingEndpoints.contains(id)) {
+      connectingEndpoints.add(id);
+    }
+  }
+
+  void _clearConnecting(String id) {
+    connectingEndpoints.remove(id);
+    _connectingSinceMs.remove(id);
+  }
+
+  void _pruneStaleConnectingEndpoints() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final timedOut = <String>[];
+    _connectingSinceMs.forEach((id, startedAt) {
+      if ((now - startedAt) >= _connectTimeoutMs) {
+        timedOut.add(id);
+      }
+    });
+    for (final id in timedOut) {
+      _clearConnecting(id);
+      if (!linkedEndpoints.contains(id)) {
+        unawaited(Nearby().disconnectFromEndpoint(id).catchError((_) {}));
+      }
+    }
+  }
+
+  void _enqueuePendingSos(SosMessage msg) {
+    while (pendingSos.length >= _maxPendingSos) {
+      pendingSos.removeFirst();
+    }
+    pendingSos.add(msg);
+  }
+
+  Future<void> _deleteTempVoiceFile(String? path) async {
+    if (path == null || path.isEmpty) return;
+    try {
+      final f = File(path);
+      if (await f.exists()) {
+        await f.delete();
+      }
+    } catch (_) {}
   }
 
   void _recordRepliedPeer(String peerId) {
@@ -397,6 +463,9 @@ class _RadarScreenState extends State<RadarScreen>
       duration: const Duration(milliseconds: 1800),
     )..repeat(reverse: true);
     _voicePlayer.onPlayerComplete.listen((_) {
+      final path = _activeTempVoicePath;
+      _activeTempVoicePath = null;
+      unawaited(_deleteTempVoiceFile(path));
       if (mounted) setState(() => _playingVoice = false);
     });
     unawaited(_initAll());
@@ -1063,6 +1132,7 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
     linkedEndpoints.clear();
     connectingEndpoints.clear();
+    _connectingSinceMs.clear();
     locallyRelayedByEndpoint.clear();
     _isAdvertising = false;
     _isScanning = false;
@@ -1091,7 +1161,7 @@ class _RadarScreenState extends State<RadarScreen>
           if (svcId != serviceId) return;
           final existed = targets.any((t) => t['id'] == id);
           final peerName = name.contains('_') ? name.split('_').last : name;
-          final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
+          final cleanName = _sanitizeSenderName(peerName);
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
             _logDebug('Found peer: $cleanName ($id)');
@@ -1106,7 +1176,7 @@ class _RadarScreenState extends State<RadarScreen>
             _logDebug('Lost peer: $id');
             targets.removeWhere((t) => t['id'] == id);
             linkedEndpoints.remove(id);
-            connectingEndpoints.remove(id);
+            _clearConnecting(id);
             locallyRelayedByEndpoint.remove(id);
             _recomputeAngles();
             if (mounted) setState(() {});
@@ -1133,6 +1203,7 @@ class _RadarScreenState extends State<RadarScreen>
     _healthTimer = Timer.periodic(Duration(seconds: sec), (_) async {
       if (!mounted) return;
       _healthTickCount++;
+      _pruneStaleConnectingEndpoints();
       await _refreshBattery();
       _pruneOldMessages();
       _pruneStaleOnlinePeers();
@@ -1154,7 +1225,7 @@ class _RadarScreenState extends State<RadarScreen>
           shouldCycleMesh) {
         await _restartNearby(force: shouldCycleMesh);
       }
-      for (final t in List.of(targets)) {
+      for (final t in List>.from(targets)) {
         final id = t['id'] as String;
         if (!id.startsWith('online_') && !linkedEndpoints.contains(id)) {
           _requestLink(id);
@@ -1188,11 +1259,12 @@ class _RadarScreenState extends State<RadarScreen>
     bool isOnlinePeer = false,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final safeName = _sanitizeSenderName(name);
     final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx == -1) {
       targets.add({
         'id': id,
-        'name': name,
+        'name': safeName,
         'connected': connected,
         'dist': distMeters,
         'bearing': bearingDeg,
@@ -1204,7 +1276,7 @@ class _RadarScreenState extends State<RadarScreen>
       });
     } else {
       final t = targets[idx];
-      t['name'] = name;
+      t['name'] = safeName;
       t['connected'] = connected;
       t['isOnline'] = isOnlinePeer;
       t['lastSeenMs'] = now;
@@ -1223,10 +1295,17 @@ class _RadarScreenState extends State<RadarScreen>
     String status,
     LatLng? pt,
   ) {
-    final prev = trustMap[name]?['score'] as int? ?? 45;
-    final prevPt = trustMap[name]?['point'] as LatLng?;
-    trustMap[name] = {
-      'name': name,
+    final safeName = _sanitizeSenderName(name);
+    if (trustMap.containsKey(safeName)) {
+      trustMap.remove(safeName);
+    }
+    while (trustMap.length >= _maxTrustEntries) {
+      trustMap.remove(trustMap.keys.first);
+    }
+    final prev = trustMap[safeName]?['score'] as int? ?? 45;
+    final prevPt = trustMap[safeName]?['point'] as LatLng?;
+    trustMap[safeName] = {
+      'name': safeName,
       'source': source,
       'score': max<int>(prev, score).clamp(0, 100),
       'status': status,
@@ -1235,14 +1314,17 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _onConnectInit(String id, ConnectionInfo info) async {
-    if (linkedEndpoints.contains(id)) return;
-    if (!connectingEndpoints.contains(id)) connectingEndpoints.add(id);
+    if (linkedEndpoints.contains(id)) {
+      _clearConnecting(id);
+      return;
+    }
+    _markConnecting(id);
     knownPeerIds.add(id);
     final existed = targets.any((t) => t['id'] == id);
     final peerName = info.endpointName.contains('_')
         ? info.endpointName.split('_').last
         : info.endpointName;
-    final cleanName = peerName.isEmpty ? 'مستخدم' : peerName;
+    final cleanName = _sanitizeSenderName(peerName);
     _upsertPeer(id: id, name: cleanName, connected: false);
     if (!existed) {
       _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null);
@@ -1260,14 +1342,16 @@ class _RadarScreenState extends State<RadarScreen>
         onPayloadTransferUpdate: (_, __) {},
       );
     } catch (_) {
-      connectingEndpoints.remove(id);
+      _clearConnecting(id);
     }
   }
 
   void _onConnectResult(String id, Status status) {
-    connectingEndpoints.remove(id);
+    _clearConnecting(id);
     final idx = targets.indexWhere((t) => t['id'] == id);
-    final name = idx != -1 ? (targets[idx]['name'] as String) : 'مستخدم';
+    final name = idx != -1
+        ? _sanitizeSenderName(targets[idx]['name'] as String)
+        : 'مستخدم';
     if (status == Status.CONNECTED) {
       knownPeerIds.add(id);
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
@@ -1283,7 +1367,7 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   void _onDisconnect(String id) {
-    connectingEndpoints.remove(id);
+    _clearConnecting(id);
     linkedEndpoints.remove(id);
     locallyRelayedByEndpoint.remove(id);
     final idx = targets.indexWhere((t) => t['id'] == id);
@@ -1298,7 +1382,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (linkedEndpoints.contains(id) || connectingEndpoints.contains(id)) {
       return;
     }
-    connectingEndpoints.add(id);
+    _markConnecting(id);
     Nearby()
         .requestConnection(
       _advName,
@@ -1308,7 +1392,7 @@ class _RadarScreenState extends State<RadarScreen>
       onDisconnected: _onDisconnect,
     )
         .catchError((_) {
-      connectingEndpoints.remove(id);
+      _clearConnecting(id);
     });
   }
 
@@ -1332,7 +1416,7 @@ class _RadarScreenState extends State<RadarScreen>
     final ping = MeshPacket(
       messageId: 'ping_${_deviceId}_$now',
       senderId: _deviceId,
-      senderName: _effectiveName,
+      senderName: _sanitizeSenderName(_effectiveName),
       targetId: 'ALL',
       ttl: 1,
       type: 'PING',
@@ -1433,7 +1517,7 @@ class _RadarScreenState extends State<RadarScreen>
     try {
       final d = jsonDecode(plain);
       if (d is Map) {
-        final txt = (d['text'] ?? '').toString();
+        final txt = _sanitizeContent((d['text'] ?? '').toString());
         Uint8List? v;
         final rawV = d['voice'];
         if (rawV is String && rawV.isNotEmpty) {
@@ -1447,7 +1531,7 @@ class _RadarScreenState extends State<RadarScreen>
         return (text: txt, voice: v);
       }
     } catch (_) {}
-    return (text: plain, voice: null);
+    return (text: _sanitizeContent(plain), voice: null);
   }
 
   void _markProcessed(String id) {
@@ -1552,6 +1636,7 @@ class _RadarScreenState extends State<RadarScreen>
     String? fromEpId,
     bool allowGeoUpdate = true,
   }) {
+    final safeSenderName = _sanitizeSenderName(pkt.senderName);
     final pt = allowGeoUpdate && _isValidLatLng(pkt.lat, pkt.lng)
         ? LatLng(pkt.lat!, pkt.lng!)
         : null;
@@ -1575,7 +1660,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (fromEpId != null && knownPeerIds.contains(fromEpId)) {
       _upsertPeer(
         id: fromEpId,
-        name: pkt.senderName,
+        name: safeSenderName,
         connected: true,
         distMeters: distM,
         bearingDeg: bearingDeg,
@@ -1584,13 +1669,13 @@ class _RadarScreenState extends State<RadarScreen>
     } else if (fromEpId == null) {
       final existedOnline = onlinePeers.containsKey(pkt.senderId);
       onlinePeers[pkt.senderId] = {
-        'name': pkt.senderName,
+        'name': safeSenderName,
         'point': pt,
         'seenMs': DateTime.now().millisecondsSinceEpoch,
       };
       _upsertPeer(
         id: 'online_${pkt.senderId}',
-        name: pkt.senderName,
+        name: safeSenderName,
         connected: true,
         distMeters: distM,
         bearingDeg: bearingDeg,
@@ -1599,7 +1684,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (!existedOnline) {
         HapticFeedback.selectionClick();
-        _showToast('تم العثور على جهاز مقترن عن بعد: ${pkt.senderName}');
+        _showToast('تم العثور على جهاز مقترن عن بعد: $safeSenderName');
       }
     }
   }
@@ -1609,12 +1694,13 @@ class _RadarScreenState extends State<RadarScreen>
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
     if (!_isPacketFreshEnough(pkt)) return;
 
+    final safeSenderName = _sanitizeSenderName(pkt.senderName);
+
     if (pkt.type == 'PING') {
       final pingPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (pingPlain != 'PING') return;
       final allowed = _isSenderAllowedInCurrentMode(pkt.senderId);
       if (!allowed) return;
-      trustedSenderIds.add(pkt.senderId);
       _updatePeerGeoFromPacket(
         pkt,
         fromEpId: fromEpId,
@@ -1624,7 +1710,7 @@ class _RadarScreenState extends State<RadarScreen>
           ? LatLng(pkt.lat!, pkt.lng!)
           : null;
       _addTrust(
-        pkt.senderName,
+        safeSenderName,
         fromEpId != null ? 'قريب' : 'عالمي',
         86,
         'متصل ونشط',
@@ -1643,10 +1729,10 @@ class _RadarScreenState extends State<RadarScreen>
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
       if (pkt.targetId == _deviceId) {
         trustedSenderIds.add(pkt.senderId);
-        _recordAckedMessage(pkt.messageId, senderName: pkt.senderName);
+        _recordAckedMessage(pkt.messageId, senderName: safeSenderName);
         storeForwardQueue.remove(pkt.messageId);
         _addTrust(
-          pkt.senderName,
+          safeSenderName,
           fromEpId != null ? 'قريب' : 'عالمي',
           98,
           'أكد الاستلام',
@@ -1673,7 +1759,7 @@ class _RadarScreenState extends State<RadarScreen>
       final relay = MeshPacket(
         messageId: pkt.messageId,
         senderId: pkt.senderId,
-        senderName: pkt.senderName,
+        senderName: safeSenderName,
         targetId: pkt.targetId,
         ttl: pkt.ttl - 1,
         type: pkt.type,
@@ -1692,7 +1778,7 @@ class _RadarScreenState extends State<RadarScreen>
     final ack = MeshPacket(
       messageId: pkt.messageId,
       senderId: _deviceId,
-      senderName: _effectiveName,
+      senderName: _sanitizeSenderName(_effectiveName),
       targetId: pkt.senderId,
       ttl: 1,
       type: 'ACK',
@@ -1718,7 +1804,7 @@ class _RadarScreenState extends State<RadarScreen>
         : null;
 
     _addTrust(
-      pkt.senderName,
+      safeSenderName,
       fromEpId != null ? 'قريب' : 'عالمي',
       90,
       'أرسل استغاثة',
@@ -1727,13 +1813,14 @@ class _RadarScreenState extends State<RadarScreen>
 
     if (unpacked.voice != null) _cacheVoice(pkt.messageId, unpacked.voice!);
 
-    final body = unpacked.text.isNotEmpty
-        ? unpacked.text
+    final cleanText = _sanitizeContent(unpacked.text);
+    final body = cleanText.isNotEmpty
+        ? cleanText
         : (unpacked.voice != null ? 'رسالة صوتية طارئة' : '');
 
     final msg = SosMessage(
       id: pkt.messageId,
-      sender: pkt.senderName,
+      sender: safeSenderName,
       ttl: pkt.ttl,
       content: body,
       timestampMs: pkt.timestampMs,
@@ -1757,9 +1844,9 @@ class _RadarScreenState extends State<RadarScreen>
       }),
     );
 
-    if (pt != null) unawaited(_startTrackingTarget(pkt.senderName, pt));
+    if (pt != null) unawaited(_startTrackingTarget(safeSenderName, pt));
 
-    pendingSos.add(msg);
+    _enqueuePendingSos(msg);
     _showNextAlert();
   }
 
@@ -1779,7 +1866,7 @@ class _RadarScreenState extends State<RadarScreen>
               (t) => t['id'] == targetId,
               orElse: () => target,
             );
-            final name = (current['name'] ?? 'مستخدم').toString();
+            final name = _sanitizeSenderName((current['name'] ?? 'مستخدم').toString());
             final isOnlinePeer = (current['isOnline'] as bool?) ?? false;
             final connected = (current['connected'] as bool?) ?? false;
             final dist = current['dist'] as double?;
@@ -1903,6 +1990,8 @@ class _RadarScreenState extends State<RadarScreen>
     _sendTorchTimer?.cancel();
     try {
       await _voicePlayer.stop().catchError((_) {});
+      await _deleteTempVoiceFile(_activeTempVoicePath);
+      _activeTempVoicePath = null;
       if (mounted) setState(() => _playingVoice = false);
       HapticFeedback.mediumImpact();
       await _setTorchSafe(true);
@@ -1927,6 +2016,8 @@ class _RadarScreenState extends State<RadarScreen>
       try {
         HapticFeedback.heavyImpact();
         await _voicePlayer.stop().catchError((_) {});
+        await _deleteTempVoiceFile(_activeTempVoicePath);
+        _activeTempVoicePath = null;
         if (mounted) setState(() => _playingVoice = false);
         await _alarmPlayer.stop().catchError((_) {});
         await _alarmPlayer.setVolume(1.0);
@@ -1956,12 +2047,16 @@ class _RadarScreenState extends State<RadarScreen>
     await _setTorchSafe(false);
     await _alarmPlayer.stop().catchError((_) {});
     await _voicePlayer.stop().catchError((_) {});
+    await _deleteTempVoiceFile(_activeTempVoicePath);
+    _activeTempVoicePath = null;
     if (mounted) setState(() => _playingVoice = false);
   }
 
   Future<void> _toggleVoice(String msgId) async {
     if (_playingVoice) {
       await _voicePlayer.stop().catchError((_) {});
+      await _deleteTempVoiceFile(_activeTempVoicePath);
+      _activeTempVoicePath = null;
       if (mounted) setState(() => _playingVoice = false);
       return;
     }
@@ -1972,12 +2067,17 @@ class _RadarScreenState extends State<RadarScreen>
     }
     try {
       await _alarmPlayer.stop().catchError((_) {});
+      await _deleteTempVoiceFile(_activeTempVoicePath);
       final dir = await getTemporaryDirectory();
-      final f = File('${dir.path}/sos_$msgId.m4a');
+      final path = '${dir.path}/sos_$msgId.m4a';
+      _activeTempVoicePath = path;
+      final f = File(path);
       await f.writeAsBytes(bytes, flush: true);
       if (mounted) setState(() => _playingVoice = true);
-      await _voicePlayer.play(DeviceFileSource(f.path));
+      await _voicePlayer.play(DeviceFileSource(path));
     } catch (_) {
+      await _deleteTempVoiceFile(_activeTempVoicePath);
+      _activeTempVoicePath = null;
       if (mounted) setState(() => _playingVoice = false);
     }
   }
@@ -2141,6 +2241,7 @@ class _RadarScreenState extends State<RadarScreen>
                         setLocal(() => voiceBytes = raw);
                       }
                     }
+                    await _deleteTempVoiceFile(targetPath);
                   }
                 }
               }
@@ -2244,6 +2345,7 @@ class _RadarScreenState extends State<RadarScreen>
                 TextButton(
                   onPressed: () async {
                     if (isRecording) await recorder.stop().catchError((_) {});
+                    await _deleteTempVoiceFile(tempPath);
                     if (ctx.mounted) Navigator.pop(ctx);
                   },
                   child: const Text('إلغاء',
@@ -2268,6 +2370,7 @@ class _RadarScreenState extends State<RadarScreen>
                             }
                           }
                         }
+                        await _deleteTempVoiceFile(targetPath);
                       }
                     }
                     if (ctx.mounted) {
@@ -2290,13 +2393,15 @@ class _RadarScreenState extends State<RadarScreen>
       try {
         if (isRecording) await recorder.stop().catchError((_) {});
       } catch (_) {}
+      await _deleteTempVoiceFile(tempPath);
       await recorder.dispose().catchError((_) {});
     }
 
     if (result == null) return;
-    if (result.text.isEmpty && result.voice == null) return;
+    final cleanText = _sanitizeContent(result.text);
+    if (cleanText.isEmpty && result.voice == null) return;
 
-    final packed = _packPayload(result.text, voice: result.voice);
+    final packed = _packPayload(cleanText, voice: result.voice);
     if (packed == null) {
       _showToast('تعذر تشفير الرسالة: لا يوجد مفتاح مفعل');
       return;
@@ -2315,12 +2420,12 @@ class _RadarScreenState extends State<RadarScreen>
       if (result.voice != null) _cacheVoice(id, result.voice!);
 
       final displayBody =
-          result.text.isNotEmpty ? result.text : 'رسالة صوتية طارئة';
+          cleanText.isNotEmpty ? cleanText : 'رسالة صوتية طارئة';
 
       final pkt = MeshPacket(
         messageId: id,
         senderId: _deviceId,
-        senderName: _effectiveName,
+        senderName: _sanitizeSenderName(_effectiveName),
         targetId: 'ALL',
         ttl: _maxTtl,
         type: 'SOS',
