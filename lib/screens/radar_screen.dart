@@ -86,7 +86,7 @@ class MeshPacket {
   }
 
   String _canonicalBody() {
-    final parts = <String>[
+    final parts = [
       messageId,
       senderId,
       senderName,
@@ -240,12 +240,12 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxStoreForwardEntries = 180;
   static const int _maxAckedEntries = 1200;
 
-  final List> targets = >[];
-  final List<String> linkedEndpoints = <String>[];
-  final List<String> connectingEndpoints = <String>[];
-  final Map<String, int> _connectingSinceMs = <String, int>{};
-  final Set<String> knownPeerIds = <String>{};
-  final Set<String> trustedSenderIds = <String>{};
+  final targets = >[];
+  final linkedEndpoints = <String>[];
+  final connectingEndpoints = <String>[];
+  final _connectingSinceMs = <String, int>{};
+  final knownPeerIds = <String>{};
+  final trustedSenderIds = <String>{};
   final processedIds = LinkedHashSet<String>();
   final processedAckKeys = LinkedHashSet<String>();
   final uploadedOnlineIds = LinkedHashSet<String>();
@@ -257,10 +257,10 @@ class _RadarScreenState extends State<RadarScreen>
   final storeForwardQueue = <String, MeshPacket>{};
   final onlinePeers = <String, Map<String, dynamic>>{};
   final trustMap = <String, Map<String, dynamic>>{};
-  final List<SosMessage> messageLog = <SosMessage>[];
+  final messageLog = <SosMessage>[];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
-  final Queue<String> _broadcastQueue = Queue<String>();
+  final _broadcastQueue = Queue<String>();
 
   RealtimeChannel? _channel;
   Timer? _healthTimer;
@@ -279,7 +279,7 @@ class _RadarScreenState extends State<RadarScreen>
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
   String _radarVisibilityMode = 'all';
-  List<String> _allowedRadarFriendIds = <String>[];
+  var _allowedRadarFriendIds = <String>[];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -371,7 +371,7 @@ class _RadarScreenState extends State<RadarScreen>
     required BuildContext context,
     required Widget title,
     required Widget content,
-    required List<Widget> actions,
+    required actions,
     bool barrierDismissible = true,
   }) {
     return Directionality(
@@ -399,7 +399,7 @@ class _RadarScreenState extends State<RadarScreen>
       _truncateChars(raw, _maxContentChars, fallback: '');
 
   String _generatePairingKey() {
-    final bytes = <int>[for (int i = 0; i < 32; i++) _rng.nextInt(256)];
+    final bytes = [for (int i = 0; i < 32; i++) _rng.nextInt(256)];
     return base64Encode(bytes);
   }
 
@@ -656,8 +656,8 @@ class _RadarScreenState extends State<RadarScreen>
               _radarVisibilityMode = savedMode;
             }
             final rawAllowed = decoded['allowedRadarFriendIds'];
-            if (rawAllowed is List) {
-              _allowedRadarFriendIds = rawAllowed
+            if (rawAllowed != null) {
+              _allowedRadarFriendIds = (rawAllowed as Iterable)
                   .map((e) => e.toString().trim().toUpperCase())
                   .where((e) => e.isNotEmpty)
                   .toList();
@@ -670,10 +670,10 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _saveVisibilityProfile({
     required String mode,
-    required List<String> allowedIds,
+    required allowedIds,
   }) async {
     _radarVisibilityMode = mode;
-    _allowedRadarFriendIds = allowedIds
+    _allowedRadarFriendIds = (allowedIds as Iterable)
         .map((e) => e.toString().trim().toUpperCase())
         .where((e) => e.isNotEmpty)
         .toList();
@@ -1086,8 +1086,8 @@ class _RadarScreenState extends State<RadarScreen>
       if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
 
       final eps = targetEndpoint != null
-          ? <String>[targetEndpoint]
-          : List<String>.from(linkedEndpoints);
+          ? [targetEndpoint]
+          : linkedEndpoints.toList();
 
       int sent = 0;
       for (final pkt in storeForwardQueue.values.toList()) {
@@ -1386,7 +1386,7 @@ class _RadarScreenState extends State<RadarScreen>
           shouldCycleMesh) {
         await _restartNearby(force: shouldCycleMesh);
       }
-      for (final t in List>.from(targets)) {
+      for (final t in targets.toList()) {
         final id = t['id'] as String;
         if (!id.startsWith('online_') && !linkedEndpoints.contains(id)) {
           _requestLink(id);
@@ -1723,7 +1723,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (!_hasActiveKey) return;
     final signedPkt = _signPacket(pkt);
     final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
-    for (final epStr in List<String>.from(linkedEndpoints)) {
+    for (final epStr in linkedEndpoints.toList()) {
       if (epStr != skipEpId) {
         unawaited(
           _sendBytesWithRetry(epStr, raw, relayMessageId: signedPkt.messageId),
@@ -1772,7 +1772,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     if (!sent) {
-      for (final epStr in List<String>.from(linkedEndpoints)) {
+      for (final epStr in linkedEndpoints.toList()) {
         unawaited(_sendBytesWithRetry(epStr, raw));
       }
     }
@@ -2371,7 +2371,7 @@ class _RadarScreenState extends State<RadarScreen>
     bool isRecording = false;
     String? tempPath;
 
-    const presets = <String>[
+    const presets = [
       'حالة طارئة - أحتاج مساعدة فورية في موقعي',
       'حالة طبية عاجلة - بحاجة لإسعاف',
       'تعطل المركبة / تائه في الطريق',
