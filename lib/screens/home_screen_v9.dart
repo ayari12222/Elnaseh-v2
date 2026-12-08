@@ -11,6 +11,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'friend_sync_service.dart';
 import 'radar_screen.dart';
 import '../post_studio_screen.dart';
 import '../services/guest_identity_service.dart';
@@ -119,6 +120,60 @@ class _HomeScreenV9State extends State {
     TorchLight.disableTorch().catchError((_) {});
     Vibration.cancel().catchError((_) {});
     super.dispose();
+  }
+
+  Future<void> _syncHomeWithFriendService({
+    required String accountId,
+    required String accountName,
+    required String visibilityMode,
+    required List friends,
+    required List openRadarFriends,
+    required List blockedUsers,
+  }) async {
+    try {
+      final syncSvc = FriendSyncService();
+      final cleanId =
+          accountId.trim().isNotEmpty ? accountId.trim().toUpperCase() : 'NS-6844';
+      final cleanName =
+          accountName.trim().isNotEmpty ? accountName.trim() : 'احمد 12';
+
+      syncSvc.updateAccountIdentity(
+        accountId: cleanId,
+        accountName: cleanName,
+      );
+
+      final blockedLower = blockedUsers
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+      final openLower = openRadarFriends
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+
+      final items = [];
+      for (final rawFriend in friends) {
+        final fName = rawFriend.toString().trim();
+        if (fName.isEmpty) continue;
+        final lower = fName.toLowerCase();
+        final isBlocked = blockedLower.contains(lower);
+        final isAllowedByEye = !isBlocked && openLower.contains(lower);
+        final visibleNow = visibilityMode == 'none'
+            ? false
+            : (visibilityMode == 'all' ? !isBlocked : isAllowedByEye);
+
+        items.add({
+          'id': fName.toUpperCase(),
+          'name': fName,
+          'radarVisible': visibleNow,
+          'friendAllowedMe': !isBlocked,
+        });
+      }
+
+      await syncSvc.syncFriendsToRadar(
+        externalFriends: items.isEmpty ? null : items,
+      );
+    } catch (_) {}
   }
 
   String _normalizeForSort(String input) {
@@ -310,6 +365,27 @@ class _HomeScreenV9State extends State {
           .where((e) => e.isNotEmpty)
           .toList();
       _sortFriendsAlphabetically(cleanedFriends);
+      final cleanedOpenRadar = savedOpenRadar
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final cleanedBlocked = blocked
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final resolvedVisMode =
+          (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none')
+              ? savedVis
+              : 'all';
+
+      await _syncHomeWithFriendService(
+        accountId: resolvedId,
+        accountName: resolvedName,
+        visibilityMode: resolvedVisMode,
+        friends: cleanedFriends,
+        openRadarFriends: cleanedOpenRadar,
+        blockedUsers: cleanedBlocked,
+      );
 
       if (mounted) {
         setState(() {
@@ -317,20 +393,12 @@ class _HomeScreenV9State extends State {
           _userId = resolvedId;
           _secretPin = resolvedPin;
           if (resolvedAvatar != null) _avatarBytes = resolvedAvatar;
-          if (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none') {
-            _radarVisibilityMode = savedVis;
-          }
+          _radarVisibilityMode = resolvedVisMode;
           _friendsList = cleanedFriends;
-          _radarOpenFriends = savedOpenRadar
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
+          _radarOpenFriends = cleanedOpenRadar;
           _allowMessages = allowMsg;
           _messagesFriendsOnly = friendsOnly;
-          _blockedUsers = blocked
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
+          _blockedUsers = cleanedBlocked;
         });
       }
     } catch (_) {}
@@ -487,6 +555,15 @@ class _HomeScreenV9State extends State {
                         await prefs.setBool(_allowMessagesKey, tempAllowMsg);
                         await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
                         await prefs.setStringList(_blockedUsersKey, cleanBlocked.map((e) => e.toString()).toList());
+
+                        await _syncHomeWithFriendService(
+                          accountId: _userId,
+                          accountName: cleanName,
+                          visibilityMode: tempVis,
+                          friends: cleanFriends,
+                          openRadarFriends: cleanOpenRadar,
+                          blockedUsers: cleanBlocked,
+                        );
 
                         if (mounted) {
                           setState(() {
