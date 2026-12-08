@@ -13,6 +13,7 @@ import 'package:image_picker/image_picker.dart';
 
 import 'friend_sync_service.dart';
 import 'radar_screen.dart';
+import 'social_accounts_screen.dart';
 import '../post_studio_screen.dart';
 import '../services/guest_identity_service.dart';
 
@@ -746,6 +747,45 @@ class _HomeScreenV9State extends State {
                                 style: const TextStyle(color: _accentCyan, fontSize: 13, fontWeight: FontWeight.bold),
                               ),
                             ],
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: _accentCyan),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              icon: const Icon(Icons.people_alt, color: _accentCyan, size: 18),
+                              label: const Text(
+                                'فتح قائمة الأصدقاء والرادار',
+                                style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              onPressed: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => SocialAccountsScreen(
+                                      initialAccountId: _userId,
+                                      initialAccountName: nameCtrl.text.trim().isNotEmpty
+                                          ? nameCtrl.text.trim()
+                                          : _userName,
+                                    ),
+                                  ),
+                                );
+                                await _loadAccountSettings();
+                                if (context.mounted) {
+                                  setScreenState(() {
+                                    tempVis = _radarVisibilityMode;
+                                    tempFriends = List.from(_friendsList);
+                                    _sortFriendsAlphabetically(tempFriends);
+                                    tempOpenRadar = List.from(_radarOpenFriends);
+                                    tempBlocked = List.from(_blockedUsers);
+                                  });
+                                }
+                              },
+                            ),
                           ),
                           const SizedBox(height: 10),
                           Row(
