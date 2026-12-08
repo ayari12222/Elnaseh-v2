@@ -123,7 +123,7 @@ class _HomeScreenV9State extends State {
     super.dispose();
   }
 
-  Future<void> _syncHomeWithFriendService({
+  Future _syncHomeWithFriendService({
     required String accountId,
     required String accountName,
     required String visibilityMode,
