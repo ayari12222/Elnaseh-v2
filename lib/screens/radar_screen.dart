@@ -61,6 +61,7 @@ class MeshPacket {
   final String encryptedPayload;
   final double? lat;
   final double? lng;
+  final String? hmac;
 
   const MeshPacket({
     required this.messageId,
@@ -73,6 +74,7 @@ class MeshPacket {
     required this.encryptedPayload,
     this.lat,
     this.lng,
+    this.hmac,
   });
 
   static String _clip(String raw, int maxLen, {String fallback = ''}) {
@@ -81,6 +83,57 @@ class MeshPacket {
     if (clean.isEmpty) return fallback;
     if (clean.length <= maxLen) return clean;
     return clean.substring(0, maxLen);
+  }
+
+  String _canonicalBody() {
+    final parts = <String>[
+      messageId,
+      senderId,
+      senderName,
+      targetId,
+      ttl.toString(),
+      type,
+      timestampMs.toString(),
+      encryptedPayload,
+      lat?.toString() ?? '',
+      lng?.toString() ?? '',
+    ];
+    return parts.join('|');
+  }
+
+  String computeHmac(String key) {
+    final digest = Hmac(sha256, utf8.encode(key));
+    return digest.convert(utf8.encode(_canonicalBody())).toString();
+  }
+
+  MeshPacket signed(String? key) {
+    if (key == null || key.isEmpty) return this;
+    return MeshPacket(
+      messageId: messageId,
+      senderId: senderId,
+      senderName: senderName,
+      targetId: targetId,
+      ttl: ttl,
+      type: type,
+      timestampMs: timestampMs,
+      encryptedPayload: encryptedPayload,
+      lat: lat,
+      lng: lng,
+      hmac: computeHmac(key),
+    );
+  }
+
+  bool verifyHmac(String? key) {
+    if (key == null || key.isEmpty) return false;
+    final sig = (hmac ?? '').trim();
+    if (sig.isEmpty) return false;
+    final expected = computeHmac(key);
+    if (sig.length != expected.length) return false;
+    int diff = 0;
+    for (int i = 0; i < sig.length; i++) {
+      diff |= sig.codeUnitAt(i) ^ expected.codeUnitAt(i);
+    }
+    return diff == 0;
   }
 
   Map<String, dynamic> toJson() => {
@@ -94,6 +147,7 @@ class MeshPacket {
         'encryptedPayload': encryptedPayload,
         'lat': lat,
         'lng': lng,
+        if (hmac != null) 'hmac': hmac,
       };
 
   String encodePacket() => jsonEncode(toJson());
@@ -109,6 +163,8 @@ class MeshPacket {
       final ts = (map['timestampMs'] as num?)?.toInt() ?? 0;
       if (msgId.isEmpty || sId.isEmpty || enc.isEmpty || ts <= 0) return null;
       if (enc.length > 200000) return null;
+      final sigRaw = map['hmac'];
+      final sig = sigRaw == null ? null : _clip(sigRaw.toString(), 128);
       return MeshPacket(
         messageId: msgId,
         senderId: sId,
@@ -132,6 +188,7 @@ class MeshPacket {
         encryptedPayload: enc,
         lat: (map['lat'] as num?)?.toDouble(),
         lng: (map['lng'] as num?)?.toDouble(),
+        hmac: (sig != null && sig.isNotEmpty) ? sig : null,
       );
     } catch (_) {
       return null;
@@ -171,6 +228,8 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _presencePingCooldownMs = 45000;
   static const int _freshLocationMaxAgeMs = 30000;
   static const int _connectTimeoutMs = 15000;
+  static const int _broadcastThrottleMs = 100;
+  static const int _maxBroadcastQueue = 240;
   static const int _maxSenderNameChars = 32;
   static const int _maxContentChars = 500;
   static const int _maxPendingSos = 20;
@@ -201,9 +260,11 @@ class _RadarScreenState extends State<RadarScreen>
   final List<SosMessage> messageLog = <SosMessage>[];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
+  final Queue<String> _broadcastQueue = Queue<String>();
 
   RealtimeChannel? _channel;
   Timer? _healthTimer;
+  Timer? _broadcastPumpTimer;
   Timer? _sendSoundTimer;
   Timer? _sendTorchTimer;
   Timer? _receiveRepeatTimer;
@@ -248,6 +309,81 @@ class _RadarScreenState extends State<RadarScreen>
 
   bool get _hasActiveKey =>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
+
+  MeshPacket _signPacket(MeshPacket pkt) {
+    if (!_hasActiveKey) return pkt;
+    return pkt.signed(_sharedKey);
+  }
+
+  void _enqueueBroadcastPacket(MeshPacket pkt) {
+    if (!_hasActiveKey || !_onlineEnabled || _channel == null || !_isOnline) {
+      return;
+    }
+    final encoded = _signPacket(pkt).encodePacket();
+    while (_broadcastQueue.length >= _maxBroadcastQueue) {
+      _broadcastQueue.removeFirst();
+    }
+    _broadcastQueue.add(encoded);
+    _ensureBroadcastPump();
+  }
+
+  void _ensureBroadcastPump() {
+    if (_broadcastPumpTimer != null && _broadcastPumpTimer!.isActive) return;
+    _broadcastPumpTimer = Timer.periodic(
+      const Duration(milliseconds: _broadcastThrottleMs),
+      (_) {
+        if (!mounted ||
+            _broadcastQueue.isEmpty ||
+            !_onlineEnabled ||
+            _channel == null ||
+            !_isOnline) {
+          _broadcastPumpTimer?.cancel();
+          _broadcastPumpTimer = null;
+          return;
+        }
+        final payloadStr = _broadcastQueue.removeFirst();
+        _channel!
+            .sendBroadcastMessage(
+          event: 'radar_packet',
+          payload: {'packet': payloadStr},
+        )
+            .catchError((_) {});
+        if (_broadcastQueue.isEmpty) {
+          _broadcastPumpTimer?.cancel();
+          _broadcastPumpTimer = null;
+        }
+      },
+    );
+  }
+
+  void _syncSweepAnimationWithSaver() {
+    if (_batterySaver) {
+      if (_sweepController.isAnimating) {
+        _sweepController.stop();
+      }
+      _sweepController.value = 0.0;
+    } else if (!_sweepController.isAnimating) {
+      _sweepController.repeat();
+    }
+  }
+
+  Widget _buildDarkDialogShell({
+    required BuildContext context,
+    required Widget title,
+    required Widget content,
+    required List<Widget> actions,
+    bool barrierDismissible = true,
+  }) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        backgroundColor: _cardDark,
+        title: title,
+        content: content,
+        actions: actions,
+      ),
+    );
+  }
 
   String _truncateChars(String input, int maxChars, {String fallback = ''}) {
     final clean = input.trim();
@@ -375,7 +511,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // الإصلاح 10: رفض إضافة الرسالة عند امتلاء pendingSos بدلاً من حذف الأقدم
   void _enqueuePendingSos(SosMessage msg) {
     if (pendingSos.length >= _maxPendingSos) {
       _logDebug('pendingSos full ($_maxPendingSos), dropped ${msg.id}');
@@ -611,6 +746,7 @@ class _RadarScreenState extends State<RadarScreen>
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 12);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
     _batterySaver = prefs.getBool('batterySaver') ?? false;
+    _syncSweepAnimationWithSaver();
 
     await _refreshBattery();
     _pruneOldMessages();
@@ -678,8 +814,8 @@ class _RadarScreenState extends State<RadarScreen>
             final activeFingerprint =
                 _hasActiveKey ? CryptoHelper.fingerprintOf(_sharedKey!) : '';
 
-            return AlertDialog(
-              backgroundColor: _cardDark,
+            return _buildDarkDialogShell(
+              context: ctx,
               title: const Text('مفتاح التشفير والمدى العالمي',
                   style: TextStyle(color: Colors.white, fontSize: 16)),
               content: SingleChildScrollView(
@@ -915,7 +1051,7 @@ class _RadarScreenState extends State<RadarScreen>
     while (storeForwardQueue.length >= _maxStoreForwardEntries) {
       storeForwardQueue.remove(storeForwardQueue.keys.first);
     }
-    storeForwardQueue[pkt.messageId] = pkt;
+    storeForwardQueue[pkt.messageId] = _signPacket(pkt);
   }
 
   Future<void> _sendBytesWithRetry(
@@ -960,14 +1096,15 @@ class _RadarScreenState extends State<RadarScreen>
           storeForwardQueue.remove(pkt.messageId);
           continue;
         }
+        final signedPkt = _signPacket(pkt);
         for (final ep in eps) {
-          _sendToSpecificEndpoint(ep, pkt);
+          _sendToSpecificEndpoint(ep, signedPkt);
         }
         if (_onlineEnabled &&
             _channel != null &&
             _isOnline &&
-            !uploadedOnlineIds.contains(pkt.messageId)) {
-          _sendToOnlineOnce(pkt);
+            !uploadedOnlineIds.contains(signedPkt.messageId)) {
+          _sendToOnlineOnce(signedPkt);
         }
         sent++;
       }
@@ -979,9 +1116,10 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToSpecificEndpoint(String endpointId, MeshPacket pkt) {
     if (!_hasActiveKey) return;
     if (_hasRelayedMessage(endpointId, pkt.messageId)) return;
-    final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
+    final signedPkt = _signPacket(pkt);
+    final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
     unawaited(
-      _sendBytesWithRetry(endpointId, raw, relayMessageId: pkt.messageId),
+      _sendBytesWithRetry(endpointId, raw, relayMessageId: signedPkt.messageId),
     );
   }
 
@@ -1336,7 +1474,6 @@ class _RadarScreenState extends State<RadarScreen>
     };
   }
 
-  // الإصلاح 7: إرجاع مبكر عند وضع none أو عدم السماح بالبث/الحضور
   void _onConnectInit(String id, ConnectionInfo info) async {
     if (_radarVisibilityMode == 'none' || !_canBroadcastPresenceToTarget()) {
       _clearConnecting(id);
@@ -1431,7 +1568,6 @@ class _RadarScreenState extends State<RadarScreen>
     return 'elnaseh_radar_global_$base';
   }
 
-  // الإصلاح 8: عدم إرسال lat/lng في PING أثناء وضع توفير البطارية
   void _sendPresencePing({String? targetEndpoint, bool force = false}) {
     if (!_hasActiveKey || !_canBroadcastPresenceToTarget()) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1443,17 +1579,19 @@ class _RadarScreenState extends State<RadarScreen>
     if (targetEndpoint == null) {
       _lastPresencePingMs = now;
     }
-    final ping = MeshPacket(
-      messageId: 'ping_${_deviceId}_$now',
-      senderId: _deviceId,
-      senderName: _sanitizeSenderName(_effectiveName),
-      targetId: 'ALL',
-      ttl: 1,
-      type: 'PING',
-      timestampMs: now,
-      encryptedPayload: CryptoHelper.encrypt('PING', _sharedKey!),
-      lat: _batterySaver ? null : _myPosition?.latitude,
-      lng: _batterySaver ? null : _myPosition?.longitude,
+    final ping = _signPacket(
+      MeshPacket(
+        messageId: 'ping_${_deviceId}_$now',
+        senderId: _deviceId,
+        senderName: _sanitizeSenderName(_effectiveName),
+        targetId: 'ALL',
+        ttl: 1,
+        type: 'PING',
+        timestampMs: now,
+        encryptedPayload: CryptoHelper.encrypt('PING', _sharedKey!),
+        lat: _batterySaver ? null : _myPosition?.latitude,
+        lng: _batterySaver ? null : _myPosition?.longitude,
+      ),
     );
     if (targetEndpoint != null) {
       final raw = Uint8List.fromList(utf8.encode(ping.encodePacket()));
@@ -1461,12 +1599,7 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     if (_onlineEnabled && _channel != null && _isOnline) {
-      _channel!
-          .sendBroadcastMessage(
-            event: 'radar_packet',
-            payload: {'packet': ping.encodePacket()},
-          )
-          .catchError((_) {});
+      _enqueueBroadcastPacket(ping);
     }
   }
 
@@ -1588,11 +1721,12 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
     if (!_hasActiveKey) return;
-    final raw = Uint8List.fromList(utf8.encode(pkt.encodePacket()));
+    final signedPkt = _signPacket(pkt);
+    final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
     for (final epStr in List<String>.from(linkedEndpoints)) {
       if (epStr != skipEpId) {
         unawaited(
-          _sendBytesWithRetry(epStr, raw, relayMessageId: pkt.messageId),
+          _sendBytesWithRetry(epStr, raw, relayMessageId: signedPkt.messageId),
         );
       }
     }
@@ -1604,12 +1738,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (uploadedOnlineIds.contains(pkt.messageId)) return;
     _markUploadedOnline(pkt.messageId);
-    _channel!
-        .sendBroadcastMessage(
-      event: 'radar_packet',
-      payload: {'packet': pkt.encodePacket()},
-    )
-        .catchError((_) {});
+    _enqueueBroadcastPacket(pkt);
   }
 
   void _sendAckToSender(
@@ -1628,7 +1757,8 @@ class _RadarScreenState extends State<RadarScreen>
       lastAckSentMsByMsg.remove(lastAckSentMsByMsg.keys.first);
     }
 
-    final raw = Uint8List.fromList(utf8.encode(ack.encodePacket()));
+    final signedAck = _signPacket(ack);
+    final raw = Uint8List.fromList(utf8.encode(signedAck.encodePacket()));
     bool sent = false;
 
     if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
@@ -1637,12 +1767,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     if (_onlineEnabled && _channel != null && _isOnline) {
-      _channel!
-          .sendBroadcastMessage(
-        event: 'radar_packet',
-        payload: {'packet': ack.encodePacket()},
-      )
-          .catchError((_) {});
+      _enqueueBroadcastPacket(signedAck);
       sent = true;
     }
 
@@ -1719,11 +1844,14 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // الإصلاح 6 و 11: فحص الصلاحية قبل التمرير، وتوثيق قرار ACK للمرسلين غير المصرح لهم
   void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
     if (!_hasActiveKey) return;
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
     if (!_isPacketFreshEnough(pkt)) return;
+    if (!pkt.verifyHmac(_sharedKey)) {
+      _logDebug('Rejected packet with invalid HMAC: ${pkt.messageId}');
+      return;
+    }
 
     final safeSenderName = _sanitizeSenderName(pkt.senderName);
 
@@ -1758,7 +1886,6 @@ class _RadarScreenState extends State<RadarScreen>
       final ackPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (ackPlain != 'ACK') return;
       if (!_markAckProcessed(pkt.messageId, pkt.senderId)) return;
-      // قرار 11: قبول ACK فقط لرسائلنا الصادرة (targetId == _deviceId) والمصرح بها، وتوثيق استبعاد غير المصرح
       if (!_isSenderAllowedInCurrentMode(pkt.senderId)) {
         _logDebug('Ignored unauthorized ACK from ${pkt.senderId}');
         return;
@@ -1783,9 +1910,9 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
 
-    // الإصلاح 6: التحقق من صلاحية المرسل قبل فك الحمولة أو تمرير الحزمة (relay)
     if (!_isSenderAllowedInCurrentMode(pkt.senderId)) {
-      _logDebug('Rejected relay/packet from unauthorized sender: ${pkt.senderId}');
+      _logDebug(
+          'Rejected relay/packet from unauthorized sender: ${pkt.senderId}');
       return;
     }
 
@@ -1798,17 +1925,19 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     if (pkt.ttl > 1) {
-      final relay = MeshPacket(
-        messageId: pkt.messageId,
-        senderId: pkt.senderId,
-        senderName: safeSenderName,
-        targetId: pkt.targetId,
-        ttl: pkt.ttl - 1,
-        type: pkt.type,
-        timestampMs: pkt.timestampMs,
-        encryptedPayload: pkt.encryptedPayload,
-        lat: pkt.lat,
-        lng: pkt.lng,
+      final relay = _signPacket(
+        MeshPacket(
+          messageId: pkt.messageId,
+          senderId: pkt.senderId,
+          senderName: safeSenderName,
+          targetId: pkt.targetId,
+          ttl: pkt.ttl - 1,
+          type: pkt.type,
+          timestampMs: pkt.timestampMs,
+          encryptedPayload: pkt.encryptedPayload,
+          lat: pkt.lat,
+          lng: pkt.lng,
+        ),
       );
       _enqueueStoreForward(relay);
       _sendToLocalPeers(relay, skipEpId: fromEpId);
@@ -1817,17 +1946,19 @@ class _RadarScreenState extends State<RadarScreen>
       }
     }
 
-    final ack = MeshPacket(
-      messageId: pkt.messageId,
-      senderId: _deviceId,
-      senderName: _sanitizeSenderName(_effectiveName),
-      targetId: pkt.senderId,
-      ttl: 1,
-      type: 'ACK',
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
-      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
-      lat: _myPosition?.latitude,
-      lng: _myPosition?.longitude,
+    final ack = _signPacket(
+      MeshPacket(
+        messageId: pkt.messageId,
+        senderId: _deviceId,
+        senderName: _sanitizeSenderName(_effectiveName),
+        targetId: pkt.senderId,
+        ttl: 1,
+        type: 'ACK',
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
+        lat: _myPosition?.latitude,
+        lng: _myPosition?.longitude,
+      ),
     );
     _sendAckToSender(
       ack,
@@ -2165,8 +2296,9 @@ class _RadarScreenState extends State<RadarScreen>
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: _cardDark,
+        builder: (ctx, setLocal) => _buildDarkDialogShell(
+          context: ctx,
+          barrierDismissible: false,
           title: Text('استغاثة من ${msg.sender}',
               style: const TextStyle(color: Colors.white)),
           content: Column(
@@ -2225,7 +2357,6 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  // الإصلاح 9: تأجيل إنشاء AudioRecorder حتى بدء التسجيل الفعلي داخل الحوار
   Future<void> _sendSos() async {
     if (_isSending) return;
     if (!_hasActiveKey) {
@@ -2291,8 +2422,9 @@ class _RadarScreenState extends State<RadarScreen>
               }
             }
 
-            return AlertDialog(
-              backgroundColor: _cardDark,
+            return _buildDarkDialogShell(
+              context: ctx,
+              barrierDismissible: false,
               title: const Text('إرسال استغاثة SOS مشفرة',
                   style: TextStyle(color: Colors.white)),
               content: SingleChildScrollView(
@@ -2473,17 +2605,19 @@ class _RadarScreenState extends State<RadarScreen>
       final displayBody =
           cleanText.isNotEmpty ? cleanText : 'رسالة صوتية طارئة';
 
-      final pkt = MeshPacket(
-        messageId: id,
-        senderId: _deviceId,
-        senderName: _sanitizeSenderName(_effectiveName),
-        targetId: 'ALL',
-        ttl: _maxTtl,
-        type: 'SOS',
-        timestampMs: now,
-        encryptedPayload: packed,
-        lat: _myPosition?.latitude,
-        lng: _myPosition?.longitude,
+      final pkt = _signPacket(
+        MeshPacket(
+          messageId: id,
+          senderId: _deviceId,
+          senderName: _sanitizeSenderName(_effectiveName),
+          targetId: 'ALL',
+          ttl: _maxTtl,
+          type: 'SOS',
+          timestampMs: now,
+          encryptedPayload: packed,
+          lat: _myPosition?.latitude,
+          lng: _myPosition?.longitude,
+        ),
       );
 
       messageLog.insert(
@@ -2525,101 +2659,96 @@ class _RadarScreenState extends State<RadarScreen>
     if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          backgroundColor: _cardDark,
-          title: Text('الأرشيف ${messageLog.length}',
-              style: const TextStyle(color: Colors.white, fontSize: 16)),
-          content: SizedBox(
-            width: double.maxFinite,
-            height: 320,
-            child: messageLog.isEmpty
-                ? const Center(
-                    child: Text('لا توجد رسائل خلال 24 ساعة',
-                        style: TextStyle(color: Colors.white54)),
-                  )
-                : ListView.builder(
-                    itemCount: messageLog.length,
-                    itemBuilder: (_, i) {
-                      final m = messageLog[i];
-                      final hasV = voiceCache[m.id] != null;
-                      final isAcked = ackedMessageIds.contains(m.id);
-                      return ListTile(
-                        title: Row(
-                          children: [
-                            Expanded(
+      builder: (ctx) => _buildDarkDialogShell(
+        context: ctx,
+        title: Text('الأرشيف ${messageLog.length}',
+            style: const TextStyle(color: Colors.white, fontSize: 16)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 320,
+          child: messageLog.isEmpty
+              ? const Center(
+                  child: Text('لا توجد رسائل خلال 24 ساعة',
+                      style: TextStyle(color: Colors.white54)),
+                )
+              : ListView.builder(
+                  itemCount: messageLog.length,
+                  itemBuilder: (_, i) {
+                    final m = messageLog[i];
+                    final hasV = voiceCache[m.id] != null;
+                    final isAcked = ackedMessageIds.contains(m.id);
+                    return ListTile(
+                      title: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${m.sender} - ${_fmtTime(m.timestampMs)}',
+                              style: const TextStyle(
+                                  color: Colors.cyanAccent, fontSize: 12),
+                            ),
+                          ),
+                          if (m.isMine)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: isAcked
+                                    ? Colors.green.withValues(alpha: 0.25)
+                                    : Colors.amber.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
                               child: Text(
-                                '${m.sender} - ${_fmtTime(m.timestampMs)}',
-                                style: const TextStyle(
-                                    color: Colors.cyanAccent, fontSize: 12),
+                                _ackStatusLabel(m),
+                                style: TextStyle(
+                                  color: isAcked
+                                      ? Colors.lightGreenAccent
+                                      : Colors.amberAccent,
+                                  fontSize: 10,
+                                ),
                               ),
                             ),
-                            if (m.isMine)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: isAcked
-                                      ? Colors.green.withValues(alpha: 0.25)
-                                      : Colors.amber.withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  _ackStatusLabel(m),
-                                  style: TextStyle(
-                                    color: isAcked
-                                        ? Colors.lightGreenAccent
-                                        : Colors.amberAccent,
-                                    fontSize: 10,
+                        ],
+                      ),
+                      subtitle: Text(m.content,
+                          style: const TextStyle(color: Colors.white)),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (hasV)
+                            IconButton(
+                              icon: Icon(
+                                _playingVoice ? Icons.stop : Icons.play_arrow,
+                                color: Colors.cyanAccent,
+                              ),
+                              onPressed: () => unawaited(_toggleVoice(m.id)),
+                            ),
+                          if (m.lat != null && m.lng != null)
+                            IconButton(
+                              icon: const Icon(Icons.map,
+                                  color: Colors.amberAccent),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                unawaited(
+                                  _openCurrentLocationMap(
+                                    target: LatLng(m.lat!, m.lng!),
+                                    label: m.sender,
                                   ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        subtitle: Text(m.content,
-                            style: const TextStyle(color: Colors.white)),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (hasV)
-                              IconButton(
-                                icon: Icon(
-                                  _playingVoice
-                                      ? Icons.stop
-                                      : Icons.play_arrow,
-                                  color: Colors.cyanAccent,
-                                ),
-                                onPressed: () => unawaited(_toggleVoice(m.id)),
-                              ),
-                            if (m.lat != null && m.lng != null)
-                              IconButton(
-                                icon: const Icon(Icons.map,
-                                    color: Colors.amberAccent),
-                                onPressed: () {
-                                  Navigator.pop(ctx);
-                                  unawaited(
-                                    _openCurrentLocationMap(
-                                      target: LatLng(m.lat!, m.lng!),
-                                      label: m.sender,
-                                    ),
-                                  );
-                                },
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إغلاق',
-                  style: TextStyle(color: Colors.cyanAccent)),
-            ),
-          ],
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child:
+                const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent)),
+          ),
+        ],
       ),
     );
   }
@@ -2638,8 +2767,8 @@ class _RadarScreenState extends State<RadarScreen>
       await showDialog(
         context: context,
         builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setLocal) => AlertDialog(
-            backgroundColor: _cardDark,
+          builder: (ctx, setLocal) => _buildDarkDialogShell(
+            context: ctx,
             title:
                 const Text('الإعدادات', style: TextStyle(color: Colors.white)),
             content: SingleChildScrollView(
@@ -2766,7 +2895,7 @@ class _RadarScreenState extends State<RadarScreen>
                     child: const Padding(
                       padding: EdgeInsets.all(10),
                       child: Text(
-                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميا عبر البوابة مشفرة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
+                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميا عبر البوابة مشفرة وموقعة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
                         style: TextStyle(color: Colors.amberAccent, fontSize: 11),
                       ),
                     ),
@@ -2809,11 +2938,15 @@ class _RadarScreenState extends State<RadarScreen>
                     _onlineFailStreak = 0;
                     _nextOnlineRetryAtMs = 0;
                   });
+                  _syncSweepAnimationWithSaver();
                   _startHealthTimer();
                   unawaited(_restartNearby(force: true));
                   if (online && _hasActiveKey) {
                     unawaited(_startOnlineChannel(force: true));
                   } else {
+                    _broadcastQueue.clear();
+                    _broadcastPumpTimer?.cancel();
+                    _broadcastPumpTimer = null;
                     await _channel?.unsubscribe().catchError((_) {});
                     _channel = null;
                     _isOnline = false;
@@ -2913,6 +3046,8 @@ class _RadarScreenState extends State<RadarScreen>
   void dispose() {
     _dialogOpen = false;
     _healthTimer?.cancel();
+    _broadcastPumpTimer?.cancel();
+    _broadcastQueue.clear();
     _posSub?.cancel();
     _posSub = null;
     if (_posSubCompleter != null && !_posSubCompleter!.isCompleted) {
