@@ -25,7 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../crypto_helper.dart';
 import '../database_helper.dart';
-import '../services/friend_sync_service.dart';
+import 'friend_sync_service.dart';
 
 class SosMessage {
   final String id;
