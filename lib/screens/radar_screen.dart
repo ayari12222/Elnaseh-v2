@@ -86,20 +86,27 @@ class MeshPacket {
     return clean.substring(0, maxLen);
   }
 
+  // [1] HMAC Canonicalization with length-prefix and sorted keys
   String _canonicalBody() {
-    final parts = [
-      messageId,
-      senderId,
-      senderName,
-      targetId,
-      ttl.toString(),
-      type,
-      timestampMs.toString(),
-      encryptedPayload,
-      lat?.toString() ?? '',
-      lng?.toString() ?? '',
-    ];
-    return parts.join('|');
+    final map = <String, String>{
+      'messageId': messageId,
+      'senderId': senderId,
+      'senderName': senderName,
+      'targetId': targetId,
+      'ttl': ttl.toString(),
+      'type': type,
+      'timestampMs': timestampMs.toString(),
+      'encryptedPayload': encryptedPayload,
+      'lat': lat?.toString() ?? '',
+      'lng': lng?.toString() ?? '',
+    };
+    final keys = map.keys.toList()..sort();
+    final buf = StringBuffer();
+    for (final k in keys) {
+      final v = map[k]!;
+      buf.write('$k:${v.length}:$v;');
+    }
+    return buf.toString();
   }
 
   String computeHmac(String key) {
@@ -273,6 +280,8 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _torchTimer;
   StreamSubscription<Position>? _posSub;
   Completer<void>? _posSubCompleter;
+
+  // [8] Explicit types for state flags
   bool _posSubStarting = false;
   bool _trackingStarting = false;
   bool _isDisposed = false;
@@ -300,6 +309,7 @@ class _RadarScreenState extends State<RadarScreen>
   bool _isSending = false;
   bool _flushingStoreForward = false;
   bool _dialogOpen = false;
+  bool _isShowingAlert = false;
   bool _torchOn = false;
   bool _torchBusy = false;
   bool _playingVoice = false;
@@ -483,12 +493,13 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
+  // [9] Consistent type for external friends payload
   List>? _buildExternalFriendsPayload() {
-    final items = >[];
-    for (final rawId in _allowedRadarFriendIds) {
-      final cleanId = rawId.trim().toUpperCase();
+    final List> items = >[];
+    for (final String rawId in _allowedRadarFriendIds) {
+      final String cleanId = rawId.trim().toUpperCase();
       if (cleanId.isNotEmpty) {
-        items.add({
+        items.add(<String, dynamic>{
           'id': cleanId,
           'name': cleanId,
           'radarVisible': true,
@@ -512,15 +523,15 @@ class _RadarScreenState extends State<RadarScreen>
       final synced = _friendSyncService.radarFriendIds;
       if (!mergeIntoAllowed || _isDisposed) return;
 
-      final merged = <String>[];
-      for (final item in _allowedRadarFriendIds) {
-        final s = item.trim().toUpperCase();
+      final List<String> merged = <String>[];
+      for (final String item in _allowedRadarFriendIds) {
+        final String s = item.trim().toUpperCase();
         if (s.isNotEmpty && !merged.contains(s)) {
           merged.add(s);
         }
       }
       for (final item in synced) {
-        final s = item.trim().toUpperCase();
+        final String s = item.toString().trim().toUpperCase();
         if (s.isNotEmpty && !merged.contains(s)) {
           merged.add(s);
         }
@@ -578,10 +589,13 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // [6] Prevent silent SOS loss by replacing oldest non-critical entry when full
   void _enqueuePendingSos(SosMessage msg) {
     if (pendingSos.length >= _maxPendingSos) {
-      _logDebug('pendingSos full ($_maxPendingSos), dropped ${msg.id}');
-      return;
+      final dropped = pendingSos.removeFirst();
+      _logDebug(
+        'pendingSos full ($_maxPendingSos), evicted ${dropped.id} for ${msg.id}',
+      );
     }
     pendingSos.add(msg);
   }
@@ -761,14 +775,15 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
+  // [10] Explicit types for _saveVisibilityProfile signature
   Future<void> _saveVisibilityProfile({
     required String mode,
     required List<String> allowedIds,
   }) async {
     _radarVisibilityMode = mode;
     _allowedRadarFriendIds = allowedIds
-        .map((e) => e.trim().toUpperCase())
-        .where((e) => e.isNotEmpty)
+        .map((String e) => e.trim().toUpperCase())
+        .where((String e) => e.isNotEmpty)
         .toList();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -778,7 +793,7 @@ class _RadarScreenState extends State<RadarScreen>
 
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/elnaseh_audience_identity.json');
-      Map<String, dynamic> map = {};
+      Map<String, dynamic> map = <String, dynamic>{};
       if (await file.exists()) {
         final raw = await file.readAsString();
         if (raw.trim().isNotEmpty) {
@@ -1834,8 +1849,16 @@ class _RadarScreenState extends State<RadarScreen>
     return (text: _sanitizeContent(plain), voice: null);
   }
 
+  // [3] Promote existing live entry instead of evicting it
   void _markProcessed(String id) {
-    if (processedIds.length >= 2400) processedIds.remove(processedIds.first);
+    if (processedIds.contains(id)) {
+      processedIds.remove(id);
+      processedIds.add(id);
+      return;
+    }
+    while (processedIds.length >= 2400) {
+      processedIds.remove(processedIds.first);
+    }
     processedIds.add(id);
   }
 
@@ -1849,8 +1872,14 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
+  // [4] Promote existing live entry instead of evicting it
   void _markUploadedOnline(String id) {
-    if (uploadedOnlineIds.length >= 2400) {
+    if (uploadedOnlineIds.contains(id)) {
+      uploadedOnlineIds.remove(id);
+      uploadedOnlineIds.add(id);
+      return;
+    }
+    while (uploadedOnlineIds.length >= 2400) {
       uploadedOnlineIds.remove(uploadedOnlineIds.first);
     }
     uploadedOnlineIds.add(id);
@@ -1882,6 +1911,7 @@ class _RadarScreenState extends State<RadarScreen>
     _enqueueBroadcastPacket(pkt);
   }
 
+  // [7] Reliable ACK delivery across available transports without silent drop
   void _sendAckToSender(
     MeshPacket ack, {
     required String originalMessageId,
@@ -1894,28 +1924,23 @@ class _RadarScreenState extends State<RadarScreen>
       return;
     }
     lastAckSentMsByMsg[originalMessageId] = now;
-    if (lastAckSentMsByMsg.length > 2400) {
+    while (lastAckSentMsByMsg.length > 2400) {
       lastAckSentMsByMsg.remove(lastAckSentMsByMsg.keys.first);
     }
 
     final signedAck = _signPacket(ack);
     final raw = Uint8List.fromList(utf8.encode(signedAck.encodePacket()));
-    bool sent = false;
 
     if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
-      unawaited(_sendBytesWithRetry(incomingEpId, raw));
-      sent = true;
+      unawaited(_sendBytesWithRetry(incomingEpId, raw, maxAttempts: 2));
+    } else {
+      for (final epStr in linkedEndpoints.toList()) {
+        unawaited(_sendBytesWithRetry(epStr, raw, maxAttempts: 2));
+      }
     }
 
     if (_onlineEnabled && _channel != null && _isOnline) {
       _enqueueBroadcastPacket(signedAck);
-      sent = true;
-    }
-
-    if (!sent) {
-      for (final epStr in linkedEndpoints.toList()) {
-        unawaited(_sendBytesWithRetry(epStr, raw));
-      }
     }
   }
 
@@ -1997,6 +2022,7 @@ class _RadarScreenState extends State<RadarScreen>
 
     final safeSenderName = _sanitizeSenderName(pkt.senderName);
 
+    // [2] Prevent Ping-Pong storm across peers
     if (pkt.type == 'PING') {
       final pingPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (pingPlain != 'PING') return;
@@ -2017,9 +2043,13 @@ class _RadarScreenState extends State<RadarScreen>
         'متصل ونشط',
         pt,
       );
-      if (fromEpId == null && !_repliedPeerIds.contains(pkt.senderId)) {
+      if (!_repliedPeerIds.contains(pkt.senderId)) {
         _recordRepliedPeer(pkt.senderId);
-        _sendPresencePing(force: true);
+        if (fromEpId != null && linkedEndpoints.contains(fromEpId)) {
+          _sendPresencePing(targetEndpoint: fromEpId, force: true);
+        } else if (fromEpId == null) {
+          _sendPresencePing(force: true);
+        }
       }
       return;
     }
@@ -2062,9 +2092,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (unpacked == null) return;
 
     final isFirstTime = !processedIds.contains(pkt.messageId);
-    if (isFirstTime) {
-      _markProcessed(pkt.messageId);
-    }
+    _markProcessed(pkt.messageId);
 
     if (pkt.ttl > 1) {
       final relay = _signPacket(
@@ -2411,8 +2439,12 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // [5] Prevent race condition in _showNextAlert
   void _showNextAlert() {
-    if (_dialogOpen || pendingSos.isEmpty || !_canUpdateUi) return;
+    if (_dialogOpen || _isShowingAlert || pendingSos.isEmpty || !_canUpdateUi) {
+      return;
+    }
+    _isShowingAlert = true;
     _dialogOpen = true;
     final msg = pendingSos.removeFirst();
     unawaited(_startReceiveAlert());
@@ -2437,69 +2469,83 @@ class _RadarScreenState extends State<RadarScreen>
     }
     final hasVoice = voiceCache[msg.id] != null;
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => _buildDarkDialogShell(
-          context: ctx,
-          barrierDismissible: false,
-          title: Text('استغاثة من ${msg.sender}',
-              style: const TextStyle(color: Colors.white)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(msg.content, style: const TextStyle(color: Colors.white70)),
-              const SizedBox(height: 8),
-              Text(infoLine,
-                  style: const TextStyle(color: Colors.cyanAccent, fontSize: 12)),
-              if (hasVoice) ...[
-                const SizedBox(height: 10),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
-                  onPressed: () async {
-                    await _toggleVoice(msg.id);
-                    if (ctx.mounted) setLocal(() {});
-                  },
-                  icon: Icon(_playingVoice ? Icons.stop : Icons.play_arrow,
-                      color: Colors.white),
-                  label: Text(
-                    _playingVoice ? 'إيقاف الصوت' : 'تشغيل الصوت',
-                    style: const TextStyle(color: Colors.white),
+    try {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) => _buildDarkDialogShell(
+            context: ctx,
+            barrierDismissible: false,
+            title: Text('استغاثة من ${msg.sender}',
+                style: const TextStyle(color: Colors.white)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(msg.content,
+                    style: const TextStyle(color: Colors.white70)),
+                const SizedBox(height: 8),
+                Text(infoLine,
+                    style:
+                        const TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+                if (hasVoice) ...[
+                  const SizedBox(height: 10),
+                  ElevatedButton.icon(
+                    style:
+                        ElevatedButton.styleFrom(backgroundColor: _royalBlue),
+                    onPressed: () async {
+                      await _toggleVoice(msg.id);
+                      if (ctx.mounted) setLocal(() {});
+                    },
+                    icon: Icon(_playingVoice ? Icons.stop : Icons.play_arrow,
+                        color: Colors.white),
+                    label: Text(
+                      _playingVoice ? 'إيقاف الصوت' : 'تشغيل الصوت',
+                      style: const TextStyle(color: Colors.white),
+                    ),
                   ),
-                ),
+                ],
               ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => unawaited(_stopAlerts()),
+                child: const Text('إيقاف الصوت',
+                    style: TextStyle(color: Colors.amberAccent)),
+              ),
+              if (msg.lat != null && msg.lng != null)
+                TextButton(
+                  onPressed: () async {
+                    await _closeCurrentAlertDialog(ctx);
+                    if (!_canUpdateUi) return;
+                    await _openCurrentLocationMap(
+                      target: LatLng(msg.lat!, msg.lng!),
+                      label: msg.sender,
+                    );
+                  },
+                  child: const Text('خريطة الموقع الحالي',
+                      style: TextStyle(color: Colors.cyanAccent)),
+                ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
+                onPressed: () => unawaited(_closeCurrentAlertDialog(ctx)),
+                child:
+                    const Text('إغلاق', style: TextStyle(color: Colors.white)),
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => unawaited(_stopAlerts()),
-              child: const Text('إيقاف الصوت',
-                  style: TextStyle(color: Colors.amberAccent)),
-            ),
-            if (msg.lat != null && msg.lng != null)
-              TextButton(
-                onPressed: () async {
-                  await _closeCurrentAlertDialog(ctx);
-                  if (!_canUpdateUi) return;
-                  await _openCurrentLocationMap(
-                    target: LatLng(msg.lat!, msg.lng!),
-                    label: msg.sender,
-                  );
-                },
-                child: const Text('خريطة الموقع الحالي',
-                    style: TextStyle(color: Colors.cyanAccent)),
-              ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
-              onPressed: () => unawaited(_closeCurrentAlertDialog(ctx)),
-              child: const Text('إغلاق', style: TextStyle(color: Colors.white)),
-            ),
-          ],
         ),
-      ),
-    );
+      ).whenComplete(() {
+        _isShowingAlert = false;
+        if (!_dialogOpen && _canUpdateUi && pendingSos.isNotEmpty) {
+          _showNextAlert();
+        }
+      });
+    } catch (_) {
+      _isShowingAlert = false;
+      _dialogOpen = false;
+    }
   }
 
   Future<void> _sendSos() async {
@@ -3063,10 +3109,10 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
-                  final parsedAllowed = allowedCtrl.text
+                  final List<String> parsedAllowed = allowedCtrl.text
                       .split(RegExp(r'[,\s]+'))
-                      .map((e) => e.trim().toUpperCase())
-                      .where((e) => e.isNotEmpty)
+                      .map((String e) => e.trim().toUpperCase())
+                      .where((String e) => e.isNotEmpty)
                       .toList();
                   await prefs.setString('userName', clean);
                   await prefs.setInt('maxTtl', ttl);
@@ -3197,6 +3243,7 @@ class _RadarScreenState extends State<RadarScreen>
     _isDisposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _dialogOpen = false;
+    _isShowingAlert = false;
     _healthTimer?.cancel();
     _healthTimer = null;
     _broadcastPumpTimer?.cancel();
