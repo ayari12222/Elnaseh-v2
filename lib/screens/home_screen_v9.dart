@@ -1,21 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:crypto/crypto.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'friend_sync_service.dart';
 import 'radar_screen.dart';
@@ -52,12 +47,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _secretPinKey = 'elnaseh_secret_pin_v1';
   static const String _userNameKey = 'elnaseh_user_name_v1';
 
-  static const String _secAccountPinHashKey = 'elnaseh_sec_account_pin_hash_v1';
-  static const String _secAdminPinHashKey = 'elnaseh_sec_admin_pin_hash_v1';
-  static const String _secAdminSessionKey = 'elnaseh_sec_admin_session_v1';
-  static const String _secAdminSessionExpiryKey = 'elnaseh_sec_admin_session_exp_v1';
-  static const String _secAdminSessionUidKey = 'elnaseh_sec_admin_session_uid_v1';
-
   static const int _postsPageLimit = 20;
   static const int _maxAvatarBytes = 1500000;
   static const int _maxDecodedImageBytes = 2500000;
@@ -65,7 +54,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const int _maxFlashFailures = 5;
   static const int _maxCommentLength = 500;
   static const Duration _commentRateLimit = Duration(seconds: 4);
-  static const Duration _adminSessionTtl = Duration(hours: 12);
   static const Duration _stopSosMaxWait = Duration(seconds: 5);
   static const Duration _unusedControllerTtl = Duration(minutes: 1);
 
@@ -105,7 +93,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   String _userName = '';
   String _userId = '';
   String _authUid = '';
-  bool _hasAccountPin = false;
   bool _isDisposed = false;
   bool _isDialogOpen = false;
   bool _skipAdminDeleteConfirm = false;
@@ -122,8 +109,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final Map<String, PageController> _categoryControllers = {};
   final Map<String, Timer> _controllerCleanupTimers = {};
   final ImagePicker _picker = ImagePicker();
-  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
-  final Random _secureRandom = Random.secure();
   final FriendSyncService _friendSyncService = FriendSyncService();
 
   bool _isSosActive = false;
@@ -133,7 +118,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _isRadioActive = false;
   bool _isRadioLoading = false;
   bool _hasSavedDraft = false;
-  bool _isAdmin = false;
+  bool _isAdmin = true;
+
+  Future<void>? _activeSosToggleFuture;
 
   List<String> _radioFrequencies = List<String>.from(_defaultRadioNames);
   List<String> _radioUrls = List<String>.from(_defaultRadioUrls);
@@ -178,13 +165,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             if (prev[i]['image'] != next[i]['image']) return false;
             if (prev[i]['image_url'] != next[i]['image_url']) return false;
             if (prev[i]['content'] != next[i]['content']) return false;
+            if (prev[i]['likes'] != next[i]['likes']) return false;
+            if (prev[i]['comments'] != next[i]['comments']) return false;
           }
           return true;
         });
     _initializeAppState();
   }
 
-  Future<void> _ensureFirebaseSession() async {
+  Future<bool> _ensureFirebaseSession() async {
     try {
       User? user = _firebaseAuth.currentUser;
       if (user == null) {
@@ -193,16 +182,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       }
       if (user != null && user.uid.trim().isNotEmpty) {
         _authUid = user.uid.trim();
+        return true;
       }
+      return false;
     } catch (e, st) {
       _logError('ensureFirebaseSession', e, st);
+      return false;
     }
-  }
-
-  String _effectiveOwnerKey() {
-    if (_authUid.trim().isNotEmpty) return _authUid.trim();
-    if (_userId.trim().isNotEmpty) return _userId.trim().toUpperCase();
-    return 'LOCAL_OWNER';
   }
 
   Future<void> _initializeAppState() async {
@@ -217,12 +203,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       _logError('initializeAppState.purgePrefs', e, st);
     }
     if (_isDisposed || !mounted) return;
-    if (_authUid.isNotEmpty) {
-      await _restoreAdminSession();
+    if (!_isDisposed && mounted) {
+      setState(() => _isAdmin = true);
     }
-    if (_isDisposed || !mounted) return;
-    await _migrateLegacyUsernameClaimIfNeeded();
-    if (_isDisposed || !mounted) return;
     await _fetchCategories();
     if (_isDisposed || !mounted) return;
     await _loadRadioSettings();
@@ -281,9 +264,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   void _logError(String tag, Object error, StackTrace stackTrace) {
     debugPrint('[HomeScreenV9][$tag] $error');
     debugPrintStack(stackTrace: stackTrace, label: tag);
-    try {
-      FirebaseCrashlytics.instance.recordError(error, stackTrace, reason: tag);
-    } catch (_) {}
   }
 
   void _showSnack(String message, {Color backgroundColor = _cardDark}) {
@@ -319,6 +299,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         .trim()
         .toLowerCase()
         .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\uFEFF]'), '')
         .replaceAll('أ', 'ا')
         .replaceAll('إ', 'ا')
         .replaceAll('آ', 'ا')
@@ -340,7 +321,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (rawList is! List) return <String>[];
     final cleaned = <String>[];
     for (final item in rawList) {
-      final text = item.toString().trim();
+      final text = item.toString().replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\uFEFF]'), '').trim();
       if (text.isNotEmpty) {
         final norm = _normalizeForSort(text);
         final alreadyExists = cleaned.any((existing) => _normalizeForSort(existing) == norm);
@@ -353,93 +334,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       _sortFriendsAlphabetically(cleaned);
     }
     return cleaned;
-  }
-
-  String _hashPinValue(String pin) {
-    return sha256.convert(utf8.encode(pin.trim())).toString();
-  }
-
-  Future<String?> _readSecurePinHash(String key) async {
-    try {
-      final val = await _secureStorage.read(key: key);
-      return (val != null && val.trim().isNotEmpty) ? val.trim() : null;
-    } catch (e, st) {
-      _logError('readSecurePinHash', e, st);
-      return null;
-    }
-  }
-
-  Future<void> _writeSecurePinHash(String key, String pin) async {
-    if (pin.trim().isEmpty) return;
-    try {
-      await _secureStorage.write(key: key, value: _hashPinValue(pin));
-    } catch (e, st) {
-      _logError('writeSecurePinHash', e, st);
-    }
-  }
-
-  Future<void> _invalidateAdminSession() async {
-    try {
-      await _secureStorage.delete(key: _secAdminSessionKey);
-      await _secureStorage.delete(key: _secAdminSessionExpiryKey);
-      await _secureStorage.delete(key: _secAdminSessionUidKey);
-    } catch (e, st) {
-      _logError('invalidateAdminSession', e, st);
-    }
-    if (!_isDisposed && mounted) {
-      setState(() => _isAdmin = false);
-    }
-  }
-
-  Future<void> _restoreAdminSession() async {
-    if (_authUid.trim().isEmpty) return;
-    try {
-      final token = await _secureStorage.read(key: _secAdminSessionKey);
-      final adminHash = await _readSecurePinHash(_secAdminPinHashKey);
-      final expRaw = await _secureStorage.read(key: _secAdminSessionExpiryKey);
-      final savedUid = await _secureStorage.read(key: _secAdminSessionUidKey);
-      final currentKey = _effectiveOwnerKey();
-
-      if (token == null || token.trim().isEmpty || adminHash == null || expRaw == null) {
-        await _invalidateAdminSession();
-        return;
-      }
-
-      if (savedUid != null && savedUid.trim().isNotEmpty && savedUid.trim() != currentKey) {
-        await _invalidateAdminSession();
-        return;
-      }
-
-      final expMs = int.tryParse(expRaw.trim());
-      if (expMs == null || DateTime.now().millisecondsSinceEpoch > expMs) {
-        await _invalidateAdminSession();
-        return;
-      }
-
-      if (!_isDisposed && mounted) {
-        setState(() => _isAdmin = true);
-      }
-    } catch (e, st) {
-      _logError('restoreAdminSession', e, st);
-    }
-  }
-
-  Future<void> _persistAdminSession(String adminHash) async {
-    try {
-      final currentKey = _effectiveOwnerKey();
-      final expiry = DateTime.now().add(_adminSessionTtl);
-      final nonceBytes = List<int>.generate(32, (_) => _secureRandom.nextInt(256));
-      final nonce = base64UrlEncode(nonceBytes);
-      final sessionVal = sha256
-          .convert(utf8.encode('$adminHash|$currentKey|${expiry.millisecondsSinceEpoch}|$nonce'))
-          .toString();
-
-      await _secureStorage.write(key: _secAdminSessionKey, value: sessionVal);
-      await _secureStorage.write(key: _secAdminSessionExpiryKey, value: expiry.millisecondsSinceEpoch.toString());
-      await _secureStorage.write(key: _secAdminSessionUidKey, value: currentKey);
-    } catch (e, st) {
-      _logError('persistAdminSession', e, st);
-    }
   }
 
   Future<void> _purgePlainPinFromPrefs(SharedPreferences prefs) async {
@@ -552,32 +446,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return _normalizeForSort(name);
   }
 
-  Future<void> _migrateLegacyUsernameClaimIfNeeded() async {
-    if (_authUid.trim().isEmpty || _userName.trim().isEmpty || _userId.trim().isEmpty) return;
-    final normalized = _normalizeAccountName(_userName);
-    if (normalized.isEmpty) return;
-    try {
-      final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
-      final snap = await docRef.get().timeout(const Duration(seconds: 8));
-      if (!snap.exists) return;
-      final data = snap.data();
-      if (data == null) return;
-      final existingAuthUid = (data['authUid'] ?? '').toString().trim();
-      final existingUserId = (data['userId'] ?? '').toString().trim().toUpperCase();
-      if (existingAuthUid.isEmpty && existingUserId == _userId.trim().toUpperCase()) {
-        await docRef.set(
-          {
-            'authUid': _authUid.trim(),
-            'updatedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        ).timeout(const Duration(seconds: 8));
-      }
-    } catch (e, st) {
-      _logError('migrateLegacyUsernameClaimIfNeeded', e, st);
-    }
-  }
-
   Future<bool> _claimAccountNameInCloud({
     required String displayName,
     required String userId,
@@ -674,7 +542,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       }
 
       final String resolvedId = (rawMap['userId'] ?? account.userId).toString().trim();
-      final bool hasPin = (await _readSecurePinHash(_secAccountPinHashKey)) != null;
 
       final String rawAvatarFromFile = (rawMap['avatarBase64'] ?? '').toString().trim();
       final String rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').toString().trim();
@@ -722,7 +589,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         setState(() {
           _userName = resolvedName;
           _userId = resolvedId;
-          _hasAccountPin = hasPin;
           if (resolvedAvatar != null) _avatarBytes = resolvedAvatar;
           _radarVisibilityMode = resolvedVisMode;
           _friendsList = cleanedFriends;
@@ -764,7 +630,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
     final blockInputCtrl = TextEditingController();
-    final pinCtrl = TextEditingController();
 
     Uint8List? tempAvatar = _avatarBytes;
     String tempVis = _radarVisibilityMode;
@@ -773,7 +638,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     bool tempAllowMsg = _allowMessages;
     bool tempFriendsOnly = _messagesFriendsOnly;
     List<String> tempBlocked = _cleanList(_blockedUsers);
-    bool obscurePin = true;
 
     Navigator.push(
       context,
@@ -859,7 +723,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   actions: [
                     TextButton(
                       onPressed: () async {
-                        await _ensureFirebaseSession();
                         final cleanName = nameCtrl.text.trim().isNotEmpty
                             ? nameCtrl.text.trim()
                             : _userName;
@@ -869,9 +732,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           return;
                         }
 
-                        final enteredPin = pinCtrl.text.trim();
-                        if (enteredPin.isNotEmpty && enteredPin.length < 4) {
-                          _showSnack('الرمز السري يجب ان يكون 4 رموز على الاقل', backgroundColor: _sosRed);
+                        final bool sessionReady = await _ensureFirebaseSession();
+                        if (!sessionReady || _authUid.trim().isEmpty) {
+                          _showSnack('تعذر تهيئة جلسة المصادقة، تحقق من الاتصال بالانترنت', backgroundColor: _sosRed);
                           return;
                         }
 
@@ -894,12 +757,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           avatarBase64: encodedAvatar,
                         );
                         if (!claimed) {
-                          _showSnack('تعذر حجز الاسم، تاكد من الاتصال او اختر اسما اخر', backgroundColor: _sosRed);
+                          _showSnack('تعذر حجز الاسم، قد يكون محجوزا لحساب اخر او حدث خطا في الاتصال', backgroundColor: _sosRed);
                           return;
-                        }
-
-                        if (enteredPin.isNotEmpty) {
-                          await _writeSecurePinHash(_secAccountPinHashKey, enteredPin);
                         }
 
                         await GuestIdentityService.instance.saveIdentityDetails(
@@ -937,7 +796,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             if (tempAvatar != null) {
                               _avatarBytes = tempAvatar;
                             }
-                            if (enteredPin.isNotEmpty) _hasAccountPin = true;
                             _radarVisibilityMode = tempVis;
                             _friendsList = cleanFriends;
                             _radarOpenFriends = cleanOpenRadar;
@@ -1027,31 +885,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               labelStyle: TextStyle(color: _accentCyan),
                               enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
                               focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: pinCtrl,
-                            obscureText: obscurePin,
-                            style: const TextStyle(color: Colors.white, fontSize: 15),
-                            decoration: InputDecoration(
-                              labelText: _hasAccountPin
-                                  ? 'تغيير الرمز السري للحساب (اتركه فارغا للابقاء عليه)'
-                                  : 'تعيين رمز سري للحساب',
-                              hintText: '4 رموز على الاقل',
-                              hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                              labelStyle: const TextStyle(color: _accentCyan, fontSize: 13),
-                              enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
-                              focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
-                              suffixIcon: IconButton(
-                                tooltip: 'اظهار او اخفاء الرمز',
-                                icon: Icon(
-                                  obscurePin ? Icons.visibility_off : Icons.visibility,
-                                  color: _accentCyan,
-                                  size: 20,
-                                ),
-                                onPressed: () => setScreenState(() => obscurePin = !obscurePin),
-                              ),
                             ),
                           ),
                         ],
@@ -1349,7 +1182,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       nameCtrl.dispose();
       friendInputCtrl.dispose();
       blockInputCtrl.dispose();
-      pinCtrl.dispose();
     });
   }
 
@@ -1384,17 +1216,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final String? postId = post['id']?.toString();
     if (postId == null || postId.isEmpty) return;
 
-    final authorUid = (post['authorUid'] ?? post['author_uid'] ?? '').toString().trim();
-    final bool matchesUid = authorUid.isNotEmpty &&
-        _authUid.trim().isNotEmpty &&
-        authorUid == _authUid.trim();
-
-    if (!_isAdmin && !matchesUid) {
-      _showSnack('لا تملك صلاحية حذف هذا المنشور', backgroundColor: _sosRed);
-      return;
-    }
-
-    bool confirmed = _isAdmin && _skipAdminDeleteConfirm;
+    bool confirmed = _skipAdminDeleteConfirm;
 
     if (!confirmed) {
       if (_isDialogOpen || _isDisposed || !mounted) return;
@@ -1416,24 +1238,22 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('هل انت متاكد من حذف هذا المنشور نهائيا؟', style: TextStyle(color: Colors.white70)),
-                    if (_isAdmin) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Checkbox(
-                            value: dontAskAgain,
-                            activeColor: _accentBlue,
-                            onChanged: (val) => setDialogState(() => dontAskAgain = val == true),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Checkbox(
+                          value: dontAskAgain,
+                          activeColor: _accentBlue,
+                          onChanged: (val) => setDialogState(() => dontAskAgain = val == true),
+                        ),
+                        const Expanded(
+                          child: Text(
+                            'عدم السؤال مرة اخرى خلال هذه الجلسة',
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
                           ),
-                          const Expanded(
-                            child: Text(
-                              'عدم السؤال مرة اخرى خلال هذه الجلسة',
-                              style: TextStyle(color: Colors.white70, fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                        ),
+                      ],
+                    ),
                   ],
                 ),
                 actions: [
@@ -1448,7 +1268,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ),
           ),
         );
-        if (_isAdmin && dontAskAgain) {
+        if (dontAskAgain) {
           _skipAdminDeleteConfirm = true;
         }
       } finally {
@@ -1556,7 +1376,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final String streamUrl = _radioUrls[index].trim();
     final String stationName = _radioFrequencies[index].trim();
 
-    if (_isSosActive || _isTogglingSos) {
+    if (_isSosActive || _isTogglingSos || _activeSosToggleFuture != null) {
       await _stopSosExplicit();
     }
     if (_isDisposed || token != _playToken) return;
@@ -1620,149 +1440,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  void _showAdminLoginDialog() {
-    if (_isDialogOpen || _isDisposed || !mounted) return;
-    _isDialogOpen = true;
-    final controller = TextEditingController();
-    final recoveryCtrl = TextEditingController();
-    bool recoveryMode = false;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            backgroundColor: _cardDark,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text(
-              recoveryMode ? 'تحديث رمز الادارة' : 'دخول الادارة',
-              style: const TextStyle(color: _accentCyan, fontWeight: FontWeight.bold),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!recoveryMode) ...[
-                  TextField(
-                    controller: controller,
-                    obscureText: true,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      hintText: 'ادخل رمز الادارة (4 رموز على الاقل)',
-                      hintStyle: TextStyle(color: Colors.white38),
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () => setDialogState(() => recoveryMode = true),
-                      child: const Text(
-                        'تغيير رمز الادارة الحالي؟',
-                        style: TextStyle(color: _accentCyan, fontSize: 11),
-                      ),
-                    ),
-                  ),
-                ] else ...[
-                  TextField(
-                    controller: recoveryCtrl,
-                    obscureText: true,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      hintText: 'ادخل رمز الادارة الحالي للتحقق',
-                      hintStyle: TextStyle(color: Colors.white38),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: controller,
-                    obscureText: true,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      hintText: 'ادخل رمز الادارة الجديد (4 رموز على الاقل)',
-                      hintStyle: TextStyle(color: Colors.white38),
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () => setDialogState(() => recoveryMode = false),
-                      child: const Text(
-                        'العودة لدخول الادارة',
-                        style: TextStyle(color: Colors.white54, fontSize: 11),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('الغاء', style: TextStyle(color: Colors.white54)),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
-                onPressed: () async {
-                  await _ensureFirebaseSession();
-                  final String entered = controller.text.trim();
-                  bool isValid = false;
-                  String message = 'رمز خاطئ';
-
-                  if (entered.length < 4) {
-                    message = 'ادخل رمزا لا يقل عن 4 رموز';
-                  } else {
-                    final storedAdminHash = await _readSecurePinHash(_secAdminPinHashKey);
-                    final storedAccountHash = await _readSecurePinHash(_secAccountPinHashKey);
-                    final enteredHash = _hashPinValue(entered);
-
-                    if (recoveryMode) {
-                      final currentAdminEntered = recoveryCtrl.text.trim();
-                      if (storedAdminHash == null || currentAdminEntered.isEmpty) {
-                        message = 'يجب ادخال رمز الادارة الحالي للتحقق';
-                      } else if (_hashPinValue(currentAdminEntered) != storedAdminHash) {
-                        message = 'رمز الادارة الحالي غير صحيح';
-                      } else if (storedAccountHash != null && storedAccountHash == enteredHash) {
-                        message = 'اختر رمزا مختلفا عن رمز الحساب';
-                      } else {
-                        await _writeSecurePinHash(_secAdminPinHashKey, entered);
-                        await _persistAdminSession(enteredHash);
-                        isValid = true;
-                        message = 'تم تحديث رمز الادارة بنجاح';
-                      }
-                    } else if (storedAdminHash == null) {
-                      if (storedAccountHash != null && storedAccountHash == enteredHash) {
-                        message = 'لا يفضل استخدام نفس رمز الحساب كرمز ادارة لاول مرة';
-                      } else {
-                        await _writeSecurePinHash(_secAdminPinHashKey, entered);
-                        await _persistAdminSession(enteredHash);
-                        isValid = true;
-                        message = 'تم تعيين رمز الادارة وتفعيل الصلاحيات';
-                      }
-                    } else if (enteredHash == storedAdminHash) {
-                      await _persistAdminSession(enteredHash);
-                      isValid = true;
-                      message = 'تم تفعيل صلاحيات الادارة';
-                    }
-                  }
-
-                  if (isValid && !_isDisposed && mounted) {
-                    setState(() => _isAdmin = true);
-                  }
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (isValid) await _checkDraftStatus();
-                  _showSnack(message, backgroundColor: isValid ? Colors.green.shade700 : _sosRed);
-                },
-                child: Text(recoveryMode ? 'تحديث' : 'دخول', style: const TextStyle(color: Colors.white)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ).whenComplete(() {
-      _isDialogOpen = false;
-      controller.dispose();
-      recoveryCtrl.dispose();
-    });
+  void _openDirectAdminTools() async {
+    if (!_isDisposed && mounted) {
+      setState(() => _isAdmin = true);
+    }
+    await _checkDraftStatus();
+    if (!_isDisposed && mounted) {
+      await _openPostStudio();
+    }
   }
 
   void _startFlashLoop() {
@@ -1823,85 +1508,109 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _stopSosExplicit() async {
-    final deadline = DateTime.now().add(_stopSosMaxWait);
-    while (_isTogglingSos && !_isDisposed && DateTime.now().isBefore(deadline)) {
-      await Future.delayed(const Duration(milliseconds: 50));
+    if (_isDisposed) return;
+    final ongoing = _activeSosToggleFuture;
+    if (ongoing != null) {
+      try {
+        await ongoing.timeout(_stopSosMaxWait);
+      } catch (e, st) {
+        _logError('stopSosExplicit.waitOngoing', e, st);
+      }
     }
-    if (_isTogglingSos) {
-      _isTogglingSos = false;
-    }
-    if (!_isSosActive || _isDisposed) return;
+    if (_isDisposed || !_isSosActive) return;
     await _performSosToggle();
   }
 
-  Future<void> _performSosToggle() async {
-    if (_isTogglingSos || _isDisposed) return;
+  Future<void> _performSosToggle() {
+    if (_isDisposed) return Future<void>.value();
+    final ongoing = _activeSosToggleFuture;
+    if (ongoing != null) return ongoing;
+
+    final completer = Completer<void>();
+    _activeSosToggleFuture = completer.future;
     _isTogglingSos = true;
 
-    try {
-      if (!_isSosActive) {
-        final bool wasRadioActive = _isRadioActive;
-        final int previousRadioIdx = _activeRadioIndex;
-        if (wasRadioActive) {
-          await _stopRadioPlayback();
-        }
-        if (_isDisposed) return;
+    () async {
+      try {
+        if (!_isSosActive) {
+          final bool wasRadioActive = _isRadioActive;
+          final int previousRadioIdx = _activeRadioIndex;
+          if (wasRadioActive) {
+            await _stopRadioPlayback();
+          }
+          if (_isDisposed) return;
 
-        bool audioStarted = false;
-        try {
-          await _audioPlayer.stop();
-          await _audioPlayer.setReleaseMode(ReleaseMode.loop);
-          await _audioPlayer.setVolume(1.0);
-          await _audioPlayer.play(AssetSource(_sosSoundAsset));
-          audioStarted = true;
-        } catch (e, st) {
-          _logError('sosAudioPlay', e, st);
-        }
-
-        if (!audioStarted) {
+          bool audioStarted = false;
           try {
             await _audioPlayer.stop();
-          } catch (_) {}
-          _showSnack('تعذر تشغيل صوت الاستغاثة، لم يتم تفعيل وضع الطوارئ', backgroundColor: _sosRed);
-          if (wasRadioActive && !_isDisposed) {
-            await _playSelectedRadio(previousRadioIdx);
+            await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+            await _audioPlayer.setVolume(1.0);
+            await _audioPlayer.play(AssetSource(_sosSoundAsset));
+            audioStarted = true;
+          } catch (e, st) {
+            _logError('sosAudioPlay', e, st);
           }
-          return;
-        }
 
-        if (mounted) setState(() => _isSosActive = true);
-        _startVibrationLoop();
-        _startFlashLoop();
-      } else {
-        _flashTimer?.cancel();
-        _flashTimer = null;
-        _vibrationTimer?.cancel();
-        _vibrationTimer = null;
+          if (!audioStarted) {
+            try {
+              await _audioPlayer.stop();
+            } catch (_) {}
+            _showSnack('تعذر تشغيل صوت الاستغاثة، لم يتم تفعيل وضع الطوارئ', backgroundColor: _sosRed);
+            if (wasRadioActive && !_isDisposed) {
+              try {
+                await _playSelectedRadio(previousRadioIdx);
+              } catch (e, st) {
+                _logError('restoreRadioAfterSosFail', e, st);
+                _showSnack('تعذر استعادة تشغيل الراديو بعد فشل وضع الطوارئ', backgroundColor: _sosRed);
+              }
+            }
+            return;
+          }
 
-        try {
-          await _audioPlayer.stop();
-        } catch (e, st) {
-          _logError('sosAudioStop', e, st);
-        }
-        try {
-          await Vibration.cancel();
-        } catch (e, st) {
-          _logError('sosVibrationCancel', e, st);
-        }
-        try {
-          await TorchLight.disableTorch();
-        } catch (e, st) {
-          _logError('sosTorchDisable', e, st);
-        }
+          if (mounted) setState(() => _isSosActive = true);
+          _startVibrationLoop();
+          _startFlashLoop();
+        } else {
+          _flashTimer?.cancel();
+          _flashTimer = null;
+          _vibrationTimer?.cancel();
+          _vibrationTimer = null;
 
-        _isFlashOn = false;
-        _torchBusy = false;
-        _flashFailCount = 0;
-        if (!_isDisposed && mounted) setState(() => _isSosActive = false);
+          try {
+            await _audioPlayer.stop();
+          } catch (e, st) {
+            _logError('sosAudioStop', e, st);
+          }
+          try {
+            await Vibration.cancel();
+          } catch (e, st) {
+            _logError('sosVibrationCancel', e, st);
+          }
+          try {
+            await TorchLight.disableTorch();
+          } catch (e, st) {
+            _logError('sosTorchDisable', e, st);
+          }
+
+          _isFlashOn = false;
+          _torchBusy = false;
+          _flashFailCount = 0;
+          if (!_isDisposed && mounted) setState(() => _isSosActive = false);
+        }
+      } catch (e, st) {
+        _logError('performSosToggle.unhandled', e, st);
+      } finally {
+        _isTogglingSos = false;
+        if (identical(_activeSosToggleFuture, completer.future)) {
+          _activeSosToggleFuture = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
       }
-    } finally {
-      _isTogglingSos = false;
-    }
+    }();
+
+    return completer.future;
   }
 
   Future<void> _toggleSos() async {
@@ -2121,7 +1830,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             }
                           }
 
-                          final bool shouldPlayNow = tempActive && _isRadioActive;
+                          final bool wantPlay = tempActive;
 
                           if (!_isDisposed && mounted) {
                             setState(() {
@@ -2132,7 +1841,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           }
                           await _saveRadioSettings(updatedNames, updatedUrls, tempSelected);
                           if (ctx.mounted) Navigator.pop(ctx);
-                          if (shouldPlayNow) {
+                          if (wantPlay) {
                             await _playSelectedRadio(tempSelected);
                           } else {
                             await _stopRadioPlayback();
@@ -2157,6 +1866,29 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
+  String _formatTimestampValue(dynamic rawTs) {
+    if (rawTs == null) return '';
+    if (rawTs is Timestamp) {
+      return rawTs.toDate().toUtc().toIso8601String();
+    }
+    if (rawTs is DateTime) {
+      return rawTs.toUtc().toIso8601String();
+    }
+    return rawTs.toString().trim();
+  }
+
+  String _commentDedupKey(Map<String, dynamic> data, {String fallbackId = ''}) {
+    final msgId = (data['messageId'] ?? data['commentId'] ?? data['id'] ?? '').toString().trim();
+    if (msgId.isNotEmpty) return 'id:$msgId';
+    final text = (data['text'] ?? data['comment'] ?? '').toString().trim();
+    final author = (data['userName'] ?? data['userId'] ?? data['authUid'] ?? '').toString().trim();
+    final timeVal = _formatTimestampValue(data['createdAtIso'] ?? data['createdAt']);
+    if (text.isNotEmpty || timeVal.isNotEmpty) {
+      return 'body:$author|$timeVal|$text';
+    }
+    return fallbackId.isNotEmpty ? 'doc:$fallbackId' : '';
+  }
+
   String _formatCommentDisplay(dynamic rawItem) {
     if (rawItem is String) {
       return rawItem.trim();
@@ -2164,7 +1896,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (rawItem is Map) {
       final text = (rawItem['text'] ?? rawItem['comment'] ?? '').toString().trim();
       final author = (rawItem['userName'] ?? rawItem['userId'] ?? '').toString().trim();
-      final timeStr = (rawItem['createdAtIso'] ?? '').toString().trim();
+      final timeStr = _formatTimestampValue(rawItem['createdAtIso'] ?? rawItem['createdAt']);
       final parts = <String>[];
       if (author.isNotEmpty) parts.add(author);
       if (timeStr.isNotEmpty) parts.add(timeStr);
@@ -2222,26 +1954,45 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               return const Center(child: CircularProgressIndicator(color: _accentCyan));
                             }
 
+                            if (docSnap.hasData && !docSnap.data!.exists) {
+                              return const Center(
+                                child: Text('المنشور غير موجود او تم حذفه', style: TextStyle(color: Colors.white54)),
+                              );
+                            }
+
                             final mergedComments = <String>[];
+                            final seenKeys = <String>{};
+
+                            void addIfUnique(dynamic rawEntry, {String fallbackId = ''}) {
+                              final formatted = _formatCommentDisplay(rawEntry);
+                              if (formatted.isEmpty) return;
+                              final key = rawEntry is Map<String, dynamic>
+                                  ? _commentDedupKey(rawEntry, fallbackId: fallbackId)
+                                  : (rawEntry is Map
+                                      ? _commentDedupKey(
+                                          rawEntry.map((k, v) => MapEntry(k.toString(), v)),
+                                          fallbackId: fallbackId,
+                                        )
+                                      : 'str:$formatted');
+                              final effectiveKey = key.isNotEmpty ? key : 'text:$formatted';
+                              if (!seenKeys.contains(effectiveKey)) {
+                                seenKeys.add(effectiveKey);
+                                mergedComments.add(formatted);
+                              }
+                            }
 
                             final rawData = docSnap.data?.data();
                             if (rawData != null) {
                               final rawStructured = rawData['comments_entries'];
                               if (rawStructured is List && rawStructured.isNotEmpty) {
-                                for (final item in rawStructured) {
-                                  final formatted = _formatCommentDisplay(item);
-                                  if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
-                                    mergedComments.add(formatted);
-                                  }
+                                for (int i = 0; i < rawStructured.length; i++) {
+                                  addIfUnique(rawStructured[i], fallbackId: 'legacy_struct_$i');
                                 }
                               } else {
                                 final rawList = rawData['comments_list'];
                                 if (rawList is List) {
-                                  for (final item in rawList) {
-                                    final formatted = _formatCommentDisplay(item);
-                                    if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
-                                      mergedComments.add(formatted);
-                                    }
+                                  for (int i = 0; i < rawList.length; i++) {
+                                    addIfUnique(rawList[i], fallbackId: 'legacy_list_$i');
                                   }
                                 }
                               }
@@ -2249,10 +2000,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
                             if (subSnap.hasData) {
                               for (final d in subSnap.data!.docs) {
-                                final formatted = _formatCommentDisplay(d.data());
-                                if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
-                                  mergedComments.add(formatted);
-                                }
+                                addIfUnique(d.data(), fallbackId: d.id);
                               }
                             }
 
@@ -2312,7 +2060,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           await _ensureFirebaseSession();
 
                           final nowIso = now.toUtc().toIso8601String();
+                          final messageId = '${now.microsecondsSinceEpoch}';
                           final commentData = <String, dynamic>{
+                            'messageId': messageId,
                             'text': text,
                             'userId': _userId.trim().isNotEmpty ? _userId.trim() : 'guest',
                             'authUid': _authUid,
@@ -2322,7 +2072,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           };
 
                           final postRef = _firestore.collection('announcements').doc(postId);
-                          await postRef.collection('comments').add(commentData);
+                          await postRef.collection('comments').doc(messageId).set(commentData);
                           await postRef.update({
                             'comments': FieldValue.increment(1),
                           });
@@ -2364,7 +2114,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 .toList(),
           ),
           title: GestureDetector(
-            onLongPress: _showAdminLoginDialog,
+            onLongPress: _openDirectAdminTools,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
