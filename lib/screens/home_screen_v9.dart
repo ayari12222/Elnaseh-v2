@@ -11,6 +11,7 @@ import 'package:vibration/vibration.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:crypto/crypto.dart';
@@ -60,10 +61,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const int _postsPageLimit = 20;
   static const int _maxAvatarBytes = 1500000;
   static const int _maxDecodedImageBytes = 2500000;
+  static const int _maxImageCacheBytes = 52428800;
   static const int _maxFlashFailures = 5;
   static const int _maxCommentLength = 500;
   static const Duration _commentRateLimit = Duration(seconds: 4);
   static const Duration _adminSessionTtl = Duration(hours: 12);
+  static const Duration _stopSosMaxWait = Duration(seconds: 5);
+  static const Duration _unusedControllerTtl = Duration(minutes: 1);
 
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
@@ -104,6 +108,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _hasAccountPin = false;
   bool _isDisposed = false;
   bool _isDialogOpen = false;
+  bool _skipAdminDeleteConfirm = false;
   Uint8List? _avatarBytes;
   DateTime? _lastCommentSentAt;
 
@@ -115,6 +120,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   List<String> _blockedUsers = [];
 
   final Map<String, PageController> _categoryControllers = {};
+  final Map<String, Timer> _controllerCleanupTimers = {};
   final ImagePicker _picker = ImagePicker();
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
   final Random _secureRandom = Random.secure();
@@ -141,16 +147,40 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _firebaseAuth = FirebaseAuth.instance;
 
-  late final Stream<QuerySnapshot>> _postsStream;
+  late final Stream<List>> _postsStream;
 
   @override
   void initState() {
     super.initState();
+    PaintingBinding.instance.imageCache.maximumSizeBytes = _maxImageCacheBytes;
     _postsStream = _firestore
         .collection('announcements')
         .orderBy('created_at', descending: true)
         .limit(_postsPageLimit)
-        .snapshots();
+        .snapshots()
+        .map((snap) {
+          final list = >[];
+          for (final doc in snap.docs) {
+            final map = <String, dynamic>{};
+            doc.data().forEach((k, v) {
+              map[k.toString()] = v;
+            });
+            map['id'] = doc.id;
+            list.add(map);
+          }
+          return list;
+        })
+        .distinct((prev, next) {
+          if (prev.length != next.length) return false;
+          for (int i = 0; i < prev.length; i++) {
+            if (prev[i]['id'] != next[i]['id']) return false;
+            if (prev[i]['tag'] != next[i]['tag']) return false;
+            if (prev[i]['image'] != next[i]['image']) return false;
+            if (prev[i]['image_url'] != next[i]['image_url']) return false;
+            if (prev[i]['content'] != next[i]['content']) return false;
+          }
+          return true;
+        });
     _initializeAppState();
   }
 
@@ -177,6 +207,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   Future<void> _initializeAppState() async {
     await _ensureFirebaseSession();
+    if (_isDisposed || !mounted) return;
+    await _loadAccountSettings();
+    if (_isDisposed || !mounted) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await _purgePlainPinFromPrefs(prefs);
@@ -184,9 +217,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       _logError('initializeAppState.purgePrefs', e, st);
     }
     if (_isDisposed || !mounted) return;
-    await _loadAccountSettings();
+    if (_authUid.isNotEmpty) {
+      await _restoreAdminSession();
+    }
     if (_isDisposed || !mounted) return;
-    await _restoreAdminSession();
+    await _migrateLegacyUsernameClaimIfNeeded();
     if (_isDisposed || !mounted) return;
     await _fetchCategories();
     if (_isDisposed || !mounted) return;
@@ -201,6 +236,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     _playToken++;
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
+    for (final timer in _controllerCleanupTimers.values) {
+      timer.cancel();
+    }
+    _controllerCleanupTimers.clear();
     for (final ctrl in _categoryControllers.values) {
       ctrl.dispose();
     }
@@ -219,12 +258,32 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   PageController _controllerForCategory(String category) {
-    return _categoryControllers.putIfAbsent(category, () => PageController());
+    final existing = _categoryControllers[category];
+    if (existing != null) {
+      _scheduleControllerCleanup(category);
+      return existing;
+    }
+    final created = PageController();
+    _categoryControllers[category] = created;
+    _scheduleControllerCleanup(category);
+    return created;
+  }
+
+  void _scheduleControllerCleanup(String category) {
+    _controllerCleanupTimers[category]?.cancel();
+    _controllerCleanupTimers[category] = Timer(_unusedControllerTtl, () {
+      if (_isDisposed || category == _selectedCategory) return;
+      _controllerCleanupTimers.remove(category)?.cancel();
+      _categoryControllers.remove(category)?.dispose();
+    });
   }
 
   void _logError(String tag, Object error, StackTrace stackTrace) {
     debugPrint('[HomeScreenV9][$tag] $error');
     debugPrintStack(stackTrace: stackTrace, label: tag);
+    try {
+      FirebaseCrashlytics.instance.recordError(error, stackTrace, reason: tag);
+    } catch (_) {}
   }
 
   void _showSnack(String message, {Color backgroundColor = _cardDark}) {
@@ -232,7 +291,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_isDisposed || !mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.showSnackBar(
+      if (messenger == null) return;
+      messenger.removeCurrentSnackBar();
+      messenger.showSnackBar(
         SnackBar(content: Text(message), backgroundColor: backgroundColor),
       );
     });
@@ -331,6 +392,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _restoreAdminSession() async {
+    if (_authUid.trim().isEmpty) return;
     try {
       final token = await _secureStorage.read(key: _secAdminSessionKey);
       final adminHash = await _readSecurePinHash(_secAdminPinHashKey);
@@ -391,11 +453,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       await prefs.remove('account_pin');
       await prefs.remove('accountPin');
       await prefs.remove('pin');
-      await GuestIdentityService.instance.saveIdentityDetails(
-        displayName: _userName.isNotEmpty ? _userName : 'احمد',
-        avatarBase64: _avatarBytes != null ? base64Encode(_avatarBytes!) : '',
-        secretPin: '',
-      );
     } catch (e, st) {
       _logError('purgePlainPinFromPrefs', e, st);
     }
@@ -495,16 +552,40 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return _normalizeForSort(name);
   }
 
+  Future<void> _migrateLegacyUsernameClaimIfNeeded() async {
+    if (_authUid.trim().isEmpty || _userName.trim().isEmpty || _userId.trim().isEmpty) return;
+    final normalized = _normalizeAccountName(_userName);
+    if (normalized.isEmpty) return;
+    try {
+      final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
+      final snap = await docRef.get().timeout(const Duration(seconds: 8));
+      if (!snap.exists) return;
+      final data = snap.data();
+      if (data == null) return;
+      final existingAuthUid = (data['authUid'] ?? '').toString().trim();
+      final existingUserId = (data['userId'] ?? '').toString().trim().toUpperCase();
+      if (existingAuthUid.isEmpty && existingUserId == _userId.trim().toUpperCase()) {
+        await docRef.set(
+          {
+            'authUid': _authUid.trim(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        ).timeout(const Duration(seconds: 8));
+      }
+    } catch (e, st) {
+      _logError('migrateLegacyUsernameClaimIfNeeded', e, st);
+    }
+  }
+
   Future<bool> _claimAccountNameInCloud({
     required String displayName,
     required String userId,
     required String avatarBase64,
   }) async {
+    if (_authUid.trim().isEmpty) return false;
     final normalized = _normalizeAccountName(displayName);
-    final activeId = _authUid.trim().isNotEmpty
-        ? _authUid.trim()
-        : userId.trim().toUpperCase();
-    if (normalized.isEmpty || activeId.isEmpty) return false;
+    if (normalized.isEmpty || userId.trim().isEmpty) return false;
     try {
       return await _firestore.runTransaction((tx) async {
         final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
@@ -513,7 +594,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           final data = snap.data();
           final ownerAuthUid = (data != null ? (data['authUid'] ?? '') : '').toString().trim();
           final ownerUserId = (data != null ? (data['userId'] ?? '') : '').toString().trim().toUpperCase();
-          if (ownerAuthUid.isNotEmpty && _authUid.isNotEmpty && ownerAuthUid != _authUid) {
+          if (ownerAuthUid.isNotEmpty && ownerAuthUid != _authUid.trim()) {
             return false;
           }
           if (ownerAuthUid.isEmpty && ownerUserId.isNotEmpty && ownerUserId != userId.trim().toUpperCase()) {
@@ -524,7 +605,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           docRef,
           {
             'userId': userId.trim().toUpperCase(),
-            'authUid': _authUid,
+            'authUid': _authUid.trim(),
             'displayName': displayName.trim(),
             'normalizedName': normalized,
             'avatarBase64': avatarBase64,
@@ -540,6 +621,25 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  bool _hasValidImageMagicBytes(Uint8List bytes) {
+    if (bytes.length < 4) return false;
+    if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return true;
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return true;
+    if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) return true;
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true;
+    }
+    return false;
+  }
+
   Uint8List? _decodeBase64Image(dynamic rawImage) {
     if (rawImage == null) return null;
     final String str = rawImage.toString().trim();
@@ -549,6 +649,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       if (cleanBase64.length < 40) return null;
       final bytes = base64Decode(cleanBase64);
       if (bytes.isEmpty || bytes.length > _maxDecodedImageBytes) return null;
+      if (!_hasValidImageMagicBytes(bytes)) return null;
       return bytes;
     } catch (e, st) {
       _logError('decodeBase64Image', e, st);
@@ -758,6 +859,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   actions: [
                     TextButton(
                       onPressed: () async {
+                        await _ensureFirebaseSession();
                         final cleanName = nameCtrl.text.trim().isNotEmpty
                             ? nameCtrl.text.trim()
                             : _userName;
@@ -792,7 +894,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           avatarBase64: encodedAvatar,
                         );
                         if (!claimed) {
-                          _showSnack('تعذر حجز الاسم، تاكد من معرف الحساب او اختر اسما اخر', backgroundColor: _sosRed);
+                          _showSnack('تعذر حجز الاسم، تاكد من الاتصال او اختر اسما اخر', backgroundColor: _sosRed);
                           return;
                         }
 
@@ -1283,51 +1385,79 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (postId == null || postId.isEmpty) return;
 
     final authorUid = (post['authorUid'] ?? post['author_uid'] ?? '').toString().trim();
-    final authorId = (post['authorId'] ?? post['author_id'] ?? '').toString().trim();
-
     final bool matchesUid = authorUid.isNotEmpty &&
         _authUid.trim().isNotEmpty &&
         authorUid == _authUid.trim();
 
-    final bool matchesLegacyId = authorUid.isEmpty &&
-        authorId.isNotEmpty &&
-        _userId.trim().isNotEmpty &&
-        authorId.toUpperCase() == _userId.trim().toUpperCase();
-
-    if (!_isAdmin && !matchesUid && !matchesLegacyId) {
+    if (!_isAdmin && !matchesUid) {
       _showSnack('لا تملك صلاحية حذف هذا المنشور', backgroundColor: _sosRed);
       return;
     }
 
-    if (_isDialogOpen || _isDisposed || !mounted) return;
-    _isDialogOpen = true;
-    bool? confirmed;
-    try {
-      confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            backgroundColor: _cardDark,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: const Text('حذف المنشور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            content: const Text('هل انت متاكد من حذف هذا المنشور نهائيا؟', style: TextStyle(color: Colors.white70)),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('الغاء', style: TextStyle(color: Colors.grey))),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _sosRed, foregroundColor: Colors.white),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('حذف'),
+    bool confirmed = _isAdmin && _skipAdminDeleteConfirm;
+
+    if (!confirmed) {
+      if (_isDialogOpen || _isDisposed || !mounted) return;
+      _isDialogOpen = true;
+      bool dontAskAgain = _skipAdminDeleteConfirm;
+      bool? dialogResult;
+      try {
+        dialogResult = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => StatefulBuilder(
+            builder: (context, setDialogState) => Directionality(
+              textDirection: TextDirection.rtl,
+              child: AlertDialog(
+                backgroundColor: _cardDark,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                title: const Text('حذف المنشور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('هل انت متاكد من حذف هذا المنشور نهائيا؟', style: TextStyle(color: Colors.white70)),
+                    if (_isAdmin) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Checkbox(
+                            value: dontAskAgain,
+                            activeColor: _accentBlue,
+                            onChanged: (val) => setDialogState(() => dontAskAgain = val == true),
+                          ),
+                          const Expanded(
+                            child: Text(
+                              'عدم السؤال مرة اخرى خلال هذه الجلسة',
+                              style: TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('الغاء', style: TextStyle(color: Colors.grey))),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: _sosRed, foregroundColor: Colors.white),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('حذف'),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      );
-    } finally {
-      _isDialogOpen = false;
+        );
+        if (_isAdmin && dontAskAgain) {
+          _skipAdminDeleteConfirm = true;
+        }
+      } finally {
+        _isDialogOpen = false;
+      }
+      confirmed = dialogResult == true;
     }
 
-    if (confirmed != true) return;
+    if (!confirmed) return;
 
     try {
       await _firestore.collection('announcements').doc(postId).delete();
@@ -1336,6 +1466,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       _logError('deletePost', e, st);
       _showSnack('تعذر حذف المنشور: $e', backgroundColor: _sosRed);
     }
+  }
+
+  bool _isValidStreamUrl(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAbsolutePath) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return (scheme == 'https' || scheme == 'http') && uri.host.trim().isNotEmpty;
   }
 
   Future<void> _loadRadioSettings() async {
@@ -1349,12 +1488,23 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       final resolvedFreqs = (savedList != null && savedList.isNotEmpty)
           ? _toStringList(savedList)
           : List<String>.from(_defaultRadioNames);
-      final resolvedUrls = (savedUrls != null && savedUrls.isNotEmpty)
-          ? _toStringList(savedUrls)
-          : List<String>.from(_defaultRadioUrls);
 
-      while (resolvedUrls.length < resolvedFreqs.length) {
-        resolvedUrls.add('');
+      final resolvedUrls = <String>[];
+      if (savedUrls != null && savedUrls.isNotEmpty) {
+        for (int i = 0; i < resolvedFreqs.length; i++) {
+          final candidate = i < savedUrls.length ? savedUrls[i].trim() : '';
+          if (_isValidStreamUrl(candidate)) {
+            resolvedUrls.add(candidate);
+          } else if (i < _defaultRadioUrls.length && _isValidStreamUrl(_defaultRadioUrls[i])) {
+            resolvedUrls.add(_defaultRadioUrls[i]);
+          } else {
+            resolvedUrls.add('');
+          }
+        }
+      } else {
+        for (int i = 0; i < resolvedFreqs.length; i++) {
+          resolvedUrls.add(i < _defaultRadioUrls.length ? _defaultRadioUrls[i] : '');
+        }
       }
 
       if (!_isDisposed && mounted) {
@@ -1377,7 +1527,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_radioFreqsKey, _toStringList(freqs));
-      await prefs.setStringList(_radioUrlsKey, _toStringList(urls));
+      await prefs.setStringList(_radioUrlsKey, urls.map((u) => u.trim()).toList());
       await prefs.setInt(_activeRadioIndexKey, activeIdx);
     } catch (e, st) {
       _logError('saveRadioSettings', e, st);
@@ -1419,10 +1569,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       });
     }
 
-    if (streamUrl.isEmpty) {
+    if (!_isValidStreamUrl(streamUrl)) {
       if (_isDisposed || token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
-      _showSnack('ادخل رابط بث للاذاعة: $stationName', backgroundColor: _sosRed);
+      _showSnack('رابط البث غير صالح للاذاعة: $stationName', backgroundColor: _sosRed);
       return;
     }
 
@@ -1486,7 +1636,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             backgroundColor: _cardDark,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Text(
-              recoveryMode ? 'استعادة رمز الادارة' : 'دخول الادارة',
+              recoveryMode ? 'تحديث رمز الادارة' : 'دخول الادارة',
               style: const TextStyle(color: _accentCyan, fontWeight: FontWeight.bold),
             ),
             content: Column(
@@ -1507,7 +1657,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     child: TextButton(
                       onPressed: () => setDialogState(() => recoveryMode = true),
                       child: const Text(
-                        'نسيت او تعيين رمز الادارة عبر رمز الحساب؟',
+                        'تغيير رمز الادارة الحالي؟',
                         style: TextStyle(color: _accentCyan, fontSize: 11),
                       ),
                     ),
@@ -1518,7 +1668,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     obscureText: true,
                     style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      hintText: 'ادخل رمز الحساب السري للتحقق',
+                      hintText: 'ادخل رمز الادارة الحالي للتحقق',
                       hintStyle: TextStyle(color: Colors.white38),
                     ),
                   ),
@@ -1566,16 +1716,18 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     final enteredHash = _hashPinValue(entered);
 
                     if (recoveryMode) {
-                      final accPinEntered = recoveryCtrl.text.trim();
-                      if (storedAccountHash == null || accPinEntered.isEmpty) {
-                        message = 'يجب تعيين رمز سري للحساب اولا لاستعادة رمز الادارة';
-                      } else if (_hashPinValue(accPinEntered) != storedAccountHash) {
-                        message = 'رمز الحساب السري غير صحيح';
+                      final currentAdminEntered = recoveryCtrl.text.trim();
+                      if (storedAdminHash == null || currentAdminEntered.isEmpty) {
+                        message = 'يجب ادخال رمز الادارة الحالي للتحقق';
+                      } else if (_hashPinValue(currentAdminEntered) != storedAdminHash) {
+                        message = 'رمز الادارة الحالي غير صحيح';
+                      } else if (storedAccountHash != null && storedAccountHash == enteredHash) {
+                        message = 'اختر رمزا مختلفا عن رمز الحساب';
                       } else {
                         await _writeSecurePinHash(_secAdminPinHashKey, entered);
                         await _persistAdminSession(enteredHash);
                         isValid = true;
-                        message = 'تمت استعادة وتحديث رمز الادارة بنجاح';
+                        message = 'تم تحديث رمز الادارة بنجاح';
                       }
                     } else if (storedAdminHash == null) {
                       if (storedAccountHash != null && storedAccountHash == enteredHash) {
@@ -1671,8 +1823,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _stopSosExplicit() async {
-    while (_isTogglingSos && !_isDisposed) {
+    final deadline = DateTime.now().add(_stopSosMaxWait);
+    while (_isTogglingSos && !_isDisposed && DateTime.now().isBefore(deadline)) {
       await Future.delayed(const Duration(milliseconds: 50));
+    }
+    if (_isTogglingSos) {
+      _isTogglingSos = false;
     }
     if (!_isSosActive || _isDisposed) return;
     await _performSosToggle();
@@ -1684,7 +1840,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
     try {
       if (!_isSosActive) {
-        if (_isRadioActive) await _stopRadioPlayback();
+        final bool wasRadioActive = _isRadioActive;
+        final int previousRadioIdx = _activeRadioIndex;
+        if (wasRadioActive) {
+          await _stopRadioPlayback();
+        }
         if (_isDisposed) return;
 
         bool audioStarted = false;
@@ -1703,6 +1863,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             await _audioPlayer.stop();
           } catch (_) {}
           _showSnack('تعذر تشغيل صوت الاستغاثة، لم يتم تفعيل وضع الطوارئ', backgroundColor: _sosRed);
+          if (wasRadioActive && !_isDisposed) {
+            await _playSelectedRadio(previousRadioIdx);
+          }
           return;
         }
 
@@ -1944,12 +2107,22 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             }
                             return 'قناة ${i + 1}';
                           });
-                          final updatedUrls = List<String>.generate(channelCount, (i) {
+
+                          final updatedUrls = <String>[];
+                          for (int i = 0; i < channelCount; i++) {
                             final txt = urlControllers[i].text.trim();
-                            if (txt.isNotEmpty) return txt;
-                            if (i < _radioUrls.length) return _radioUrls[i].trim();
-                            return '';
-                          });
+                            if (txt.isEmpty) {
+                              updatedUrls.add('');
+                            } else if (_isValidStreamUrl(txt)) {
+                              updatedUrls.add(txt);
+                            } else {
+                              _showSnack('الرابط في القناة ${i + 1} غير صالح (يجب ان يبدا بـ http او https)', backgroundColor: _sosRed);
+                              return;
+                            }
+                          }
+
+                          final bool shouldPlayNow = tempActive && _isRadioActive;
+
                           if (!_isDisposed && mounted) {
                             setState(() {
                               _radioFrequencies = updatedNames;
@@ -1959,7 +2132,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           }
                           await _saveRadioSettings(updatedNames, updatedUrls, tempSelected);
                           if (ctx.mounted) Navigator.pop(ctx);
-                          if (tempActive) {
+                          if (shouldPlayNow) {
                             await _playSelectedRadio(tempSelected);
                           } else {
                             await _stopRadioPlayback();
@@ -2006,8 +2179,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _showComments(Map<String, dynamic> post) {
+    final String postId = (post['id'] ?? '').toString().trim();
+    if (postId.isEmpty) {
+      _showSnack('تعذر فتح التعليقات لهذا المنشور', backgroundColor: _sosRed);
+      return;
+    }
+
     final TextEditingController commentController = TextEditingController();
-    final String postId = (post['id'] ?? '').toString();
 
     showModalBottomSheet(
       context: context,
@@ -2036,39 +2214,24 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           .limit(100)
                           .snapshots(),
                       builder: (context, subSnap) {
-                        final subComments = <String>[];
-                        if (subSnap.hasData && subSnap.data!.docs.isNotEmpty) {
-                          for (final d in subSnap.data!.docs) {
-                            final formatted = _formatCommentDisplay(d.data());
-                            if (formatted.isNotEmpty) subComments.add(formatted);
-                          }
-                          return ListView.builder(
-                            itemCount: subComments.length,
-                            itemBuilder: (context, index) {
-                              return ListTile(
-                                key: ValueKey('sub_comment_$index'),
-                                leading: const Icon(Icons.person, color: _accentCyan),
-                                title: Text(subComments[index], style: const TextStyle(color: Colors.white)),
-                              );
-                            },
-                          );
-                        }
-
                         return StreamBuilder<DocumentSnapshot>>(
                           stream: _firestore.collection('announcements').doc(postId).snapshots(),
                           builder: (context, docSnap) {
-                            if (docSnap.connectionState == ConnectionState.waiting && subSnap.connectionState == ConnectionState.waiting) {
+                            if (docSnap.connectionState == ConnectionState.waiting &&
+                                subSnap.connectionState == ConnectionState.waiting) {
                               return const Center(child: CircularProgressIndicator(color: _accentCyan));
                             }
+
+                            final mergedComments = <String>[];
+
                             final rawData = docSnap.data?.data();
-                            final legacyComments = <String>[];
                             if (rawData != null) {
                               final rawStructured = rawData['comments_entries'];
                               if (rawStructured is List && rawStructured.isNotEmpty) {
                                 for (final item in rawStructured) {
                                   final formatted = _formatCommentDisplay(item);
-                                  if (formatted.isNotEmpty && !legacyComments.contains(formatted)) {
-                                    legacyComments.add(formatted);
+                                  if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
+                                    mergedComments.add(formatted);
                                   }
                                 }
                               } else {
@@ -2076,24 +2239,33 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 if (rawList is List) {
                                   for (final item in rawList) {
                                     final formatted = _formatCommentDisplay(item);
-                                    if (formatted.isNotEmpty && !legacyComments.contains(formatted)) {
-                                      legacyComments.add(formatted);
+                                    if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
+                                      mergedComments.add(formatted);
                                     }
                                   }
                                 }
                               }
                             }
 
-                            if (legacyComments.isEmpty) {
+                            if (subSnap.hasData) {
+                              for (final d in subSnap.data!.docs) {
+                                final formatted = _formatCommentDisplay(d.data());
+                                if (formatted.isNotEmpty && !mergedComments.contains(formatted)) {
+                                  mergedComments.add(formatted);
+                                }
+                              }
+                            }
+
+                            if (mergedComments.isEmpty) {
                               return const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.white54)));
                             }
                             return ListView.builder(
-                              itemCount: legacyComments.length,
+                              itemCount: mergedComments.length,
                               itemBuilder: (context, index) {
                                 return ListTile(
                                   key: ValueKey('comment_$index'),
                                   leading: const Icon(Icons.person, color: _accentCyan),
-                                  title: Text(legacyComments[index], style: const TextStyle(color: Colors.white)),
+                                  title: Text(mergedComments[index], style: const TextStyle(color: Colors.white)),
                                 );
                               },
                             );
@@ -2126,7 +2298,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         icon: const Icon(Icons.send, color: _accentCyan),
                         onPressed: () async {
                           final text = commentController.text.trim();
-                          if (text.isEmpty || postId.isEmpty) return;
+                          if (text.isEmpty) return;
                           if (text.length > _maxCommentLength) {
                             _showSnack('الحد الاقصى للتعليق $_maxCommentLength حرف', backgroundColor: _sosRed);
                             return;
@@ -2254,31 +2426,30 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<QuerySnapshot>>(
+            StreamBuilder<List>>(
               stream: _postsStream,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator(color: _accentCyan));
                 }
-                final docsList = snapshot.data?.docs ?? const [];
-                if (docsList.isEmpty) {
+                final postsList = snapshot.data ?? const >[];
+                if (postsList.isEmpty) {
                   return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white70)));
                 }
 
-                final filteredDocs = <QueryDocumentSnapshot>>[];
-                for (final doc in docsList) {
+                final filteredPosts = >[];
+                for (final post in postsList) {
                   if (_selectedCategory == 'الكل') {
-                    filteredDocs.add(doc);
+                    filteredPosts.add(post);
                   } else {
-                    final rawData = doc.data();
-                    final tag = ((rawData['tag']) ?? 'الكل').toString();
+                    final tag = ((post['tag']) ?? 'الكل').toString();
                     if (tag == _selectedCategory) {
-                      filteredDocs.add(doc);
+                      filteredPosts.add(post);
                     }
                   }
                 }
 
-                if (filteredDocs.isEmpty) {
+                if (filteredPosts.isEmpty) {
                   return const Center(child: Text('لا توجد منشورات في هذا القسم', style: TextStyle(color: Colors.white70)));
                 }
 
@@ -2286,18 +2457,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   key: ValueKey('posts_pageview_$_selectedCategory'),
                   controller: activePageController,
                   scrollDirection: Axis.vertical,
-                  itemCount: filteredDocs.length,
+                  itemCount: filteredPosts.length,
                   itemBuilder: (context, index) {
-                    final doc = filteredDocs[index];
-                    final rawData = doc.data();
-                    final post = <String, dynamic>{};
-                    rawData.forEach((k, v) {
-                      post[k.toString()] = v;
-                    });
-                    post['id'] = doc.id;
+                    final post = filteredPosts[index];
+                    final docId = (post['id'] ?? index).toString();
                     return _buildPost(
                       post,
-                      key: ValueKey('post_${doc.id}'),
+                      key: ValueKey('post_$docId'),
                       cacheWidth: targetCacheWidth,
                     );
                   },
