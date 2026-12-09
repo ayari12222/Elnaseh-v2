@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -10,6 +11,8 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'friend_sync_service.dart';
 import 'radar_screen.dart';
@@ -17,14 +20,21 @@ import 'social_accounts_screen.dart';
 import '../post_studio_screen.dart';
 import '../services/guest_identity_service.dart';
 
+class RadioPreset {
+  final String name;
+  final String url;
+
+  const RadioPreset({required this.name, required this.url});
+}
+
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
 
   @override
-  State createState() => _HomeScreenV9State();
+  State<HomeScreenV9> createState() => _HomeScreenV9State();
 }
 
-class _HomeScreenV9State extends State {
+class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
@@ -39,6 +49,13 @@ class _HomeScreenV9State extends State {
   static const String _secretPinKey = 'elnaseh_secret_pin_v1';
   static const String _userNameKey = 'elnaseh_user_name_v1';
 
+  static const String _secAccountPinHashKey = 'elnaseh_sec_account_pin_hash_v1';
+  static const String _secAdminPinHashKey = 'elnaseh_sec_admin_pin_hash_v1';
+  static const String _secAdminSessionKey = 'elnaseh_sec_admin_session_v1';
+
+  static const int _postsPageLimit = 20;
+  static const int _maxAvatarBytes = 1500000;
+
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
   static const Color _cardDark = Color(0xFF1D2430);
@@ -46,13 +63,13 @@ class _HomeScreenV9State extends State {
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
 
-  static const _radioPresets = [
-    {'name': 'إذاعة القرآن الكريم - السعودية', 'url': 'https://stream.radiojar.com/8s5u5t6tvzuvv'},
-    {'name': 'إذاعة الرياض', 'url': 'https://stream.radiojar.com/2x5z8n9tvzuvv'},
-    {'name': 'إذاعة نداء الإسلام', 'url': 'https://stream.radiojar.com/4g6w9p7tvzuvv'},
-    {'name': 'موزاييك FM - تونس', 'url': 'https://radio.mosaiquefm.net/mosalive'},
-    {'name': 'الإذاعة الوطنية - تونس', 'url': 'https://rtstream.radionationale.tn/live'},
-    {'name': 'إذاعة الشباب - تونس', 'url': 'https://rtstream.radiojeunes.tn/live'},
+  static const List<RadioPreset> _radioPresets = [
+    RadioPreset(name: 'اذاعة القران الكريم - السعودية', url: 'https://stream.radiojar.com/8s5u5t6tvzuvv'),
+    RadioPreset(name: 'اذاعة الرياض', url: 'https://stream.radiojar.com/2x5z8n9tvzuvv'),
+    RadioPreset(name: 'اذاعة نداء الاسلام', url: 'https://stream.radiojar.com/4g6w9p7tvzuvv'),
+    RadioPreset(name: 'موزاييك FM - تونس', url: 'https://radio.mosaiquefm.net/mosalive'),
+    RadioPreset(name: 'الاذاعة الوطنية - تونس', url: 'https://rtstream.radionationale.tn/live'),
+    RadioPreset(name: 'اذاعة الشباب - تونس', url: 'https://rtstream.radiojeunes.tn/live'),
   ];
 
   int _currentIndex = 0;
@@ -60,40 +77,42 @@ class _HomeScreenV9State extends State {
   String _selectedCategory = 'الكل';
   String _userName = '';
   String _userId = '';
-  String _secretPin = '';
+  bool _hasAccountPin = false;
   Uint8List? _avatarBytes;
 
   String _radarVisibilityMode = 'all';
-  var _friendsList = [];
-  var _radarOpenFriends = [];
+  List<String> _friendsList = <String>[];
+  List<String> _radarOpenFriends = <String>[];
   bool _allowMessages = true;
   bool _messagesFriendsOnly = false;
-  var _blockedUsers = [];
+  List<String> _blockedUsers = <String>[];
 
   final PageController _pageController = PageController();
   final ImagePicker _picker = ImagePicker();
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
 
   bool _isSosActive = false;
   bool _isFlashOn = false;
+  bool _torchBusy = false;
   bool _isTogglingSos = false;
   bool _isRadioActive = false;
   bool _isRadioLoading = false;
   bool _hasSavedDraft = false;
   bool _isAdmin = false;
 
-  var _radioFrequencies = [
-    'إذاعة القرآن الكريم - السعودية',
-    'إذاعة الرياض',
+  List<String> _radioFrequencies = <String>[
+    'اذاعة القران الكريم - السعودية',
+    'اذاعة الرياض',
     'موزاييك FM - تونس',
   ];
 
-  var _radioUrls = [
+  List<String> _radioUrls = <String>[
     'https://stream.radiojar.com/8s5u5t6tvzuvv',
     'https://stream.radiojar.com/2x5z8n9tvzuvv',
     'https://radio.mosaiquefm.net/mosalive',
   ];
 
-  var _dynamicCategories = ['الكل'];
+  List<String> _dynamicCategories = <String>['الكل'];
 
   Timer? _flashTimer;
   Timer? _vibrationTimer;
@@ -105,6 +124,7 @@ class _HomeScreenV9State extends State {
   @override
   void initState() {
     super.initState();
+    _restoreAdminSession();
     _loadAccountSettings();
     _fetchCategories();
     _loadRadioSettings();
@@ -118,18 +138,106 @@ class _HomeScreenV9State extends State {
     _pageController.dispose();
     _audioPlayer.dispose();
     _radioPlayer.dispose();
-    TorchLight.disableTorch().catchError((_) {});
-    Vibration.cancel().catchError((_) {});
+    TorchLight.disableTorch().catchError((Object e, StackTrace st) {
+      _logError('dispose.disableTorch', e, st);
+    });
+    Vibration.cancel().catchError((Object e, StackTrace st) {
+      _logError('dispose.cancelVibration', e, st);
+    });
     super.dispose();
   }
 
-  Future _syncHomeWithFriendService({
+  void _logError(String tag, Object error, StackTrace stackTrace) {
+    debugPrint('[HomeScreenV9][$tag] $error');
+    debugPrintStack(stackTrace: stackTrace, label: tag);
+  }
+
+  void _showSnack(String message, {Color backgroundColor = _cardDark}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: backgroundColor),
+    );
+  }
+
+  List<String> _cleanList(Iterable<dynamic>? rawList, {bool sortAlpha = false}) {
+    if (rawList == null) return <String>[];
+    final cleaned = rawList
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (sortAlpha) {
+      _sortFriendsAlphabetically(cleaned);
+    }
+    return cleaned;
+  }
+
+  String _hashPinValue(String pin) {
+    return sha256.convert(utf8.encode(pin.trim())).toString();
+  }
+
+  Future<String?> _readSecurePinHash(String key) async {
+    try {
+      final val = await _secureStorage.read(key: key);
+      return (val != null && val.trim().isNotEmpty) ? val.trim() : null;
+    } catch (e, st) {
+      _logError('readSecurePinHash', e, st);
+      return null;
+    }
+  }
+
+  Future<void> _writeSecurePinHash(String key, String pin) async {
+    if (pin.trim().isEmpty) return;
+    try {
+      await _secureStorage.write(key: key, value: _hashPinValue(pin));
+    } catch (e, st) {
+      _logError('writeSecurePinHash', e, st);
+    }
+  }
+
+  Future<void> _restoreAdminSession() async {
+    try {
+      final token = await _secureStorage.read(key: _secAdminSessionKey);
+      final adminHash = await _readSecurePinHash(_secAdminPinHashKey);
+      if (token != null && token.trim().isNotEmpty && adminHash != null && mounted) {
+        setState(() => _isAdmin = true);
+      }
+    } catch (e, st) {
+      _logError('restoreAdminSession', e, st);
+    }
+  }
+
+  Future<void> _persistAdminSession(String adminHash) async {
+    try {
+      final sessionVal = sha256.convert(utf8.encode('$adminHash|session')).toString();
+      await _secureStorage.write(key: _secAdminSessionKey, value: sessionVal);
+    } catch (e, st) {
+      _logError('persistAdminSession', e, st);
+    }
+  }
+
+  Future<void> _purgePlainPinFromPrefs(SharedPreferences prefs) async {
+    try {
+      await prefs.remove(_secretPinKey);
+      await prefs.remove('elnaseh_secret_pin');
+      await prefs.remove('secret_pin');
+      await prefs.remove('secretPin');
+      await prefs.remove('user_pin');
+      await prefs.remove('userPin');
+      await prefs.remove('account_pin');
+      await prefs.remove('accountPin');
+      await prefs.remove('pin');
+    } catch (e, st) {
+      _logError('purgePlainPinFromPrefs', e, st);
+    }
+  }
+
+  Future<void> _syncHomeWithFriendService({
     required String accountId,
     required String accountName,
     required String visibilityMode,
-    required var friends,
-    required var openRadarFriends,
-    required var blockedUsers,
+    required List<String> friends,
+    required List<String> openRadarFriends,
+    required List<String> blockedUsers,
   }) async {
     try {
       final syncSvc = FriendSyncService();
@@ -143,18 +251,18 @@ class _HomeScreenV9State extends State {
         accountName: cleanName,
       );
 
-      final blockedLower = (blockedUsers as Iterable)
-          .map((e) => e.toString().trim().toLowerCase())
+      final blockedLower = blockedUsers
+          .map((e) => e.trim().toLowerCase())
           .where((e) => e.isNotEmpty)
           .toSet();
-      final openLower = (openRadarFriends as Iterable)
-          .map((e) => e.toString().trim().toLowerCase())
+      final openLower = openRadarFriends
+          .map((e) => e.trim().toLowerCase())
           .where((e) => e.isNotEmpty)
           .toSet();
 
-      final items = [];
-      for (final rawFriend in (friends as Iterable)) {
-        final fName = rawFriend.toString().trim();
+      final items = >[];
+      for (final rawFriend in friends) {
+        final fName = rawFriend.trim();
         if (fName.isEmpty) continue;
         final lower = fName.toLowerCase();
         final isBlocked = blockedLower.contains(lower);
@@ -174,7 +282,9 @@ class _HomeScreenV9State extends State {
       await syncSvc.syncFriendsToRadar(
         externalFriends: items.isEmpty ? null : items,
       );
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('syncHomeWithFriendService', e, st);
+    }
   }
 
   String _normalizeForSort(String input) {
@@ -190,10 +300,10 @@ class _HomeScreenV9State extends State {
         .replaceAll('ئ', 'ي');
   }
 
-  void _sortFriendsAlphabetically(var list) {
+  void _sortFriendsAlphabetically(List<String> list) {
     list.sort((a, b) {
-      final sa = _normalizeForSort(a.toString());
-      final sb = _normalizeForSort(b.toString());
+      final sa = _normalizeForSort(a);
+      final sb = _normalizeForSort(b);
       return sa.compareTo(sb);
     });
   }
@@ -202,7 +312,7 @@ class _HomeScreenV9State extends State {
     return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  Future _isAccountNameTakenByOther(String displayName, String currentUserId) async {
+  Future<bool> _isAccountNameTakenByOther(String displayName, String currentUserId) async {
     final normalized = _normalizeAccountName(displayName);
     if (normalized.isEmpty) return false;
     try {
@@ -219,32 +329,48 @@ class _HomeScreenV9State extends State {
         return false;
       }
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      _logError('isAccountNameTakenByOther', e, st);
       return false;
     }
   }
 
-  Future _claimAccountNameInCloud({
+  Future<bool> _claimAccountNameInCloud({
     required String displayName,
     required String userId,
-    required String secretPin,
     required String avatarBase64,
   }) async {
     final normalized = _normalizeAccountName(displayName);
-    if (normalized.isEmpty) return;
+    if (normalized.isEmpty) return false;
+    final activeId = userId.trim().toUpperCase();
     try {
-      await _firestore
-          .collection('elnaseh_usernames')
-          .doc(normalized)
-          .set({
-        'userId': userId,
-        'displayName': displayName.trim(),
-        'normalizedName': normalized,
-        'secretPin': secretPin,
-        'avatarBase64': avatarBase64,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true)).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+      return await _firestore.runTransaction<bool>((tx) async {
+        final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
+        final snap = await tx.get(docRef);
+        if (snap.exists) {
+          final data = snap.data();
+          final ownerUserId = (data?['userId'] ?? '').toString().trim().toUpperCase();
+          if (ownerUserId.isNotEmpty && activeId.isNotEmpty && ownerUserId != activeId) {
+            return false;
+          }
+        }
+        tx.set(
+          docRef,
+          {
+            'userId': userId.trim(),
+            'displayName': displayName.trim(),
+            'normalizedName': normalized,
+            'avatarBase64': avatarBase64,
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+        return true;
+      }).timeout(const Duration(seconds: 8));
+    } catch (e, st) {
+      _logError('claimAccountNameInCloud', e, st);
+      return false;
+    }
   }
 
   Uint8List? _decodeBase64Image(dynamic rawImage) {
@@ -255,81 +381,32 @@ class _HomeScreenV9State extends State {
       final String cleanBase64 = str.contains(',') ? str.split(',').last : str;
       if (cleanBase64.length < 40) return null;
       return base64Decode(cleanBase64);
-    } catch (_) {
+    } catch (e, st) {
+      _logError('decodeBase64Image', e, st);
       return null;
     }
   }
 
-  String _extractPinFromMap(Map data) {
-    const keys = [
-      'secretPin',
-      'secret_pin',
-      'pin',
-      'userPin',
-      'user_pin',
-      'accountPin',
-      'account_pin',
-      'password',
-    ];
-    for (final k in keys) {
-      final val = (data[k] ?? '').toString().trim();
-      if (val.isNotEmpty) return val;
-    }
-    return '';
-  }
-
-  String _extractPinFromPrefs(SharedPreferences prefs) {
-    const keys = [
-      _secretPinKey,
-      'elnaseh_secret_pin',
-      'secret_pin',
-      'secretPin',
-      'user_pin',
-      'userPin',
-      'account_pin',
-      'accountPin',
-      'pin',
-    ];
-    for (final k in keys) {
-      final val = (prefs.getString(k) ?? '').toString().trim();
-      if (val.isNotEmpty) return val;
-    }
-    for (final key in prefs.getKeys()) {
-      final lower = key.toLowerCase();
-      if (lower.contains('pin')) {
-        final raw = prefs.get(key);
-        if (raw != null && raw.toString().trim().isNotEmpty) {
-          return raw.toString().trim();
-        }
-      }
-    }
-    return '';
-  }
-
-  Future _loadAccountSettings() async {
+  Future<void> _loadAccountSettings() async {
     try {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
       final rawIdentity = await GuestIdentityService.instance.readRawIdentity();
-      final Map rawMap = rawIdentity is Map ? rawIdentity : {};
+      final Map<String, dynamic> rawMap =
+          rawIdentity is Map ? Map<String, dynamic>.from(rawIdentity) : <String, dynamic>{};
       final prefs = await SharedPreferences.getInstance();
+
+      await _purgePlainPinFromPrefs(prefs);
 
       String resolvedName = (rawMap['displayName'] ?? account.displayName).toString().trim();
       if (resolvedName.isEmpty) {
         resolvedName = (prefs.getString(_userNameKey) ?? prefs.getString('userName') ?? '').trim();
       }
       if (resolvedName.isEmpty) {
-        resolvedName = 'أحمد';
+        resolvedName = 'احمد';
       }
 
       final String resolvedId = (rawMap['userId'] ?? account.userId).toString().trim();
-
-      String resolvedPin = _extractPinFromMap(rawMap);
-      if (resolvedPin.isEmpty) {
-        resolvedPin = (GuestIdentityService.instance.cachedSecretPin ?? '').trim();
-      }
-      if (resolvedPin.isEmpty) {
-        resolvedPin = _extractPinFromPrefs(prefs);
-      }
+      final bool hasPin = (await _readSecurePinHash(_secAccountPinHashKey)) != null;
 
       final String rawAvatarFromFile = (rawMap['avatarBase64'] ?? '').toString().trim();
       final String rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').toString().trim();
@@ -343,37 +420,20 @@ class _HomeScreenV9State extends State {
       await GuestIdentityService.instance.saveIdentityDetails(
         displayName: resolvedName,
         avatarBase64: encodedAvatar,
-        secretPin: resolvedPin,
+        secretPin: '',
       );
       await prefs.setString(_userNameKey, resolvedName);
       await prefs.setString('userName', resolvedName);
-      if (resolvedPin.isNotEmpty) {
-        await prefs.setString(_secretPinKey, resolvedPin);
-      }
       if (encodedAvatar.isNotEmpty) {
         await prefs.setString(_avatarKey, encodedAvatar);
       }
 
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
-      final savedFriends = prefs.getStringList(_friendsListKey) ?? [];
-      final savedOpenRadar = prefs.getStringList(_radarOpenFriendsKey) ?? [];
+      final cleanedFriends = _cleanList(prefs.getStringList(_friendsListKey), sortAlpha: true);
+      final cleanedOpenRadar = _cleanList(prefs.getStringList(_radarOpenFriendsKey));
       final allowMsg = prefs.getBool(_allowMessagesKey) ?? true;
       final friendsOnly = prefs.getBool(_messagesFromFriendsOnlyKey) ?? false;
-      final blocked = prefs.getStringList(_blockedUsersKey) ?? [];
-
-      final cleanedFriends = savedFriends
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      _sortFriendsAlphabetically(cleanedFriends);
-      final cleanedOpenRadar = savedOpenRadar
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final cleanedBlocked = blocked
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
+      final cleanedBlocked = _cleanList(prefs.getStringList(_blockedUsersKey));
       final resolvedVisMode =
           (savedVis == 'all' || savedVis == 'selected' || savedVis == 'none')
               ? savedVis
@@ -392,7 +452,7 @@ class _HomeScreenV9State extends State {
         setState(() {
           _userName = resolvedName;
           _userId = resolvedId;
-          _secretPin = resolvedPin;
+          _hasAccountPin = hasPin;
           if (resolvedAvatar != null) _avatarBytes = resolvedAvatar;
           _radarVisibilityMode = resolvedVisMode;
           _friendsList = cleanedFriends;
@@ -402,10 +462,12 @@ class _HomeScreenV9State extends State {
           _blockedUsers = cleanedBlocked;
         });
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('loadAccountSettings', e, st);
+    }
   }
 
-  Future _pickAvatarBytes() async {
+  Future<Uint8List?> _pickAvatarBytes() async {
     try {
       final XFile? file = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -413,29 +475,34 @@ class _HomeScreenV9State extends State {
         maxWidth: 600,
       );
       if (file == null) return null;
+      final int byteLen = File(file.path).lengthSync();
+      if (byteLen > _maxAvatarBytes) {
+        _showSnack('حجم الصورة كبير جدا، اختر صورة اصغر من 1.5 ميجابايت', backgroundColor: _sosRed);
+        return null;
+      }
       return await file.readAsBytes();
-    } catch (_) {
+    } catch (e, st) {
+      _logError('pickAvatarBytes', e, st);
       return null;
     }
   }
 
-  Future _openFullScreenAccount() async {
+  Future<void> _openFullScreenAccount() async {
     await _loadAccountSettings();
     if (!mounted) return;
 
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
     final blockInputCtrl = TextEditingController();
-    final pinCtrl = TextEditingController(text: _secretPin);
+    final pinCtrl = TextEditingController();
 
     Uint8List? tempAvatar = _avatarBytes;
     String tempVis = _radarVisibilityMode;
-    var tempFriends = List.from(_friendsList);
-    _sortFriendsAlphabetically(tempFriends);
-    var tempOpenRadar = List.from(_radarOpenFriends);
+    List<String> tempFriends = _cleanList(_friendsList, sortAlpha: true);
+    List<String> tempOpenRadar = _cleanList(_radarOpenFriends);
     bool tempAllowMsg = _allowMessages;
     bool tempFriendsOnly = _messagesFriendsOnly;
-    var tempBlocked = List.from(_blockedUsers);
+    List<String> tempBlocked = _cleanList(_blockedUsers);
     bool obscurePin = true;
 
     Navigator.push(
@@ -447,7 +514,7 @@ class _HomeScreenV9State extends State {
             void addFriendValue() {
               final val = friendInputCtrl.text.trim();
               if (val.isEmpty) return;
-              final exists = tempFriends.any((f) => f.toString().toLowerCase() == val.toLowerCase());
+              final exists = tempFriends.any((f) => f.toLowerCase() == val.toLowerCase());
               if (!exists) {
                 setScreenState(() {
                   tempFriends.add(val);
@@ -461,13 +528,16 @@ class _HomeScreenV9State extends State {
             void addBlockedValue(String rawVal) {
               final val = rawVal.trim();
               if (val.isEmpty) return;
-              final exists = tempBlocked.any((item) => item.toString().toLowerCase() == val.toLowerCase());
+              final isFriend = tempFriends.any((f) => f.toLowerCase() == val.toLowerCase());
+              if (isFriend) {
+                _showSnack('هذا الاسم ضمن قائمة الاصدقاء، احذفه من الاصدقاء اولا قبل الحظر', backgroundColor: _sosRed);
+                return;
+              }
+              final exists = tempBlocked.any((item) => item.toLowerCase() == val.toLowerCase());
               if (!exists) {
                 setScreenState(() {
                   tempBlocked.add(val);
-                  tempFriends.removeWhere((f) => f.toString().toLowerCase() == val.toLowerCase());
-                  _sortFriendsAlphabetically(tempFriends);
-                  tempOpenRadar.removeWhere((f) => f.toString().toLowerCase() == val.toLowerCase());
+                  tempOpenRadar.removeWhere((f) => f.toLowerCase() == val.toLowerCase());
                 });
               }
             }
@@ -480,6 +550,7 @@ class _HomeScreenV9State extends State {
                   backgroundColor: _surfaceDark,
                   elevation: 0,
                   leading: IconButton(
+                    tooltip: 'اغلاق',
                     icon: const Icon(Icons.close, color: Colors.white),
                     onPressed: () => Navigator.pop(ctx),
                   ),
@@ -495,67 +566,64 @@ class _HomeScreenV9State extends State {
                             : _userName;
 
                         if (cleanName.trim().length < 2) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('اكتب اسماً لا يقل عن حرفين'), backgroundColor: _sosRed),
-                            );
-                          }
+                          _showSnack('اكتب اسما لا يقل عن حرفين', backgroundColor: _sosRed);
                           return;
                         }
 
                         final bool nameTaken = await _isAccountNameTakenByOther(cleanName, _userId);
                         if (nameTaken) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('هذا الاسم محجوز لحساب آخر، اختر اسماً آخر'),
-                                backgroundColor: _sosRed,
-                              ),
-                            );
-                          }
+                          _showSnack('هذا الاسم محجوز لحساب اخر، اختر اسما اخر', backgroundColor: _sosRed);
                           return;
                         }
 
                         final enteredPin = pinCtrl.text.trim();
-                        final updatedPin = enteredPin.isNotEmpty ? enteredPin : _secretPin;
-                        final cleanFriends = tempFriends.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-                        _sortFriendsAlphabetically(cleanFriends);
-                        final cleanOpenRadar = tempOpenRadar.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-                        final cleanBlocked = tempBlocked.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                        if (enteredPin.isNotEmpty && enteredPin.length < 4) {
+                          _showSnack('الرمز السري يجب ان يكون 4 رموز على الاقل', backgroundColor: _sosRed);
+                          return;
+                        }
+
+                        final cleanFriends = _cleanList(tempFriends, sortAlpha: true);
+                        final cleanOpenRadar = _cleanList(tempOpenRadar);
+                        final cleanBlocked = _cleanList(tempBlocked);
                         final upperAllowed = cleanOpenRadar.map((e) => e.toUpperCase()).toList();
                         final encodedAvatar = (tempAvatar != null && tempAvatar!.isNotEmpty)
                             ? base64Encode(tempAvatar!)
                             : '';
 
+                        final bool claimed = await _claimAccountNameInCloud(
+                          displayName: cleanName,
+                          userId: _userId,
+                          avatarBase64: encodedAvatar,
+                        );
+                        if (!claimed) {
+                          _showSnack('تعذر حجز الاسم، تم حجزه من مستخدم اخر', backgroundColor: _sosRed);
+                          return;
+                        }
+
+                        if (enteredPin.isNotEmpty) {
+                          await _writeSecurePinHash(_secAccountPinHashKey, enteredPin);
+                        }
+
                         await GuestIdentityService.instance.saveIdentityDetails(
                           displayName: cleanName,
                           avatarBase64: encodedAvatar,
-                          secretPin: updatedPin,
-                        );
-
-                        await _claimAccountNameInCloud(
-                          displayName: cleanName,
-                          userId: _userId,
-                          secretPin: updatedPin,
-                          avatarBase64: encodedAvatar,
+                          secretPin: '',
                         );
 
                         final prefs = await SharedPreferences.getInstance();
+                        await _purgePlainPinFromPrefs(prefs);
                         await prefs.setString(_userNameKey, cleanName);
                         await prefs.setString('userName', cleanName);
-                        if (updatedPin.isNotEmpty) {
-                          await prefs.setString(_secretPinKey, updatedPin);
-                        }
                         if (encodedAvatar.isNotEmpty) {
                           await prefs.setString(_avatarKey, encodedAvatar);
                         }
                         await prefs.setString('radarVisibilityMode', tempVis);
-                        await prefs.setStringList(_friendsListKey, cleanFriends.map((e) => e.toString()).toList());
-                        await prefs.setStringList(_radarOpenFriendsKey, cleanOpenRadar.map((e) => e.toString()).toList());
-                        await prefs.setStringList('allowedRadarFriendIds', upperAllowed.map((e) => e.toString()).toList());
+                        await prefs.setStringList(_friendsListKey, cleanFriends);
+                        await prefs.setStringList(_radarOpenFriendsKey, cleanOpenRadar);
+                        await prefs.setStringList('allowedRadarFriendIds', upperAllowed);
                         await prefs.setBool(_allowMessagesKey, tempAllowMsg);
                         await prefs.setBool(_messagesFromFriendsOnlyKey, tempFriendsOnly);
-                        await prefs.setStringList(_blockedUsersKey, cleanBlocked.map((e) => e.toString()).toList());
+                        await prefs.setStringList(_blockedUsersKey, cleanBlocked);
 
                         await _syncHomeWithFriendService(
                           accountId: _userId,
@@ -570,7 +638,7 @@ class _HomeScreenV9State extends State {
                           setState(() {
                             _userName = cleanName;
                             _avatarBytes = tempAvatar;
-                            _secretPin = updatedPin;
+                            if (enteredPin.isNotEmpty) _hasAccountPin = true;
                             _radarVisibilityMode = tempVis;
                             _friendsList = cleanFriends;
                             _radarOpenFriends = cleanOpenRadar;
@@ -580,11 +648,7 @@ class _HomeScreenV9State extends State {
                           });
                         }
                         if (ctx.mounted) Navigator.pop(ctx);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('تم حفظ إعدادات الحساب'), backgroundColor: _cardDark),
-                          );
-                        }
+                        _showSnack('تم حفظ اعدادات الحساب');
                       },
                       child: const Text(
                         'حفظ',
@@ -651,7 +715,7 @@ class _HomeScreenV9State extends State {
                           if (_userId.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
-                              'معرّف الحساب: $_userId',
+                              'معرف الحساب: $_userId',
                               style: const TextStyle(color: Colors.white54, fontSize: 12),
                             ),
                           ],
@@ -672,13 +736,16 @@ class _HomeScreenV9State extends State {
                             obscureText: obscurePin,
                             style: const TextStyle(color: Colors.white, fontSize: 15),
                             decoration: InputDecoration(
-                              labelText: 'الرمز السري للحساب',
-                              hintText: 'رمز الحساب الحالي',
+                              labelText: _hasAccountPin
+                                  ? 'تغيير الرمز السري للحساب (اتركه فارغا للابقاء عليه)'
+                                  : 'تعيين رمز سري للحساب',
+                              hintText: '4 رموز على الاقل',
                               hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                              labelStyle: const TextStyle(color: _accentCyan),
+                              labelStyle: const TextStyle(color: _accentCyan, fontSize: 13),
                               enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
                               focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
                               suffixIcon: IconButton(
+                                tooltip: 'اظهار او اخفاء الرمز',
                                 icon: Icon(
                                   obscurePin ? Icons.visibility_off : Icons.visibility,
                                   color: _accentCyan,
@@ -707,20 +774,27 @@ class _HomeScreenV9State extends State {
                             style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 10),
-                          DropdownButton(
+                          DropdownButton<String>(
                             value: tempVis,
                             isExpanded: true,
                             dropdownColor: _cardDark,
                             style: const TextStyle(color: Colors.white, fontSize: 13),
                             items: const [
                               DropdownMenuItem(value: 'all', child: Text('الرادار مفتوح للجميع')),
-                              DropdownMenuItem(value: 'selected', child: Text('الرادار حسب اختياري للأصدقاء')),
+                              DropdownMenuItem(value: 'selected', child: Text('الرادار حسب اختياري للاصدقاء')),
                               DropdownMenuItem(value: 'none', child: Text('الرادار مغلق للجميع')),
                             ],
                             onChanged: (val) {
-                              if (val != null) setScreenState(() => tempVis = val.toString());
+                              if (val != null) setScreenState(() => tempVis = val);
                             },
                           ),
+                          if (tempVis == 'selected' && tempFriends.isEmpty) ...[
+                            const SizedBox(height: 8),
+                            const Text(
+                              'لا اصدقاء، لن يظهر الرادار',
+                              style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -739,7 +813,7 @@ class _HomeScreenV9State extends State {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               const Text(
-                                'قائمة الأصدقاء',
+                                'قائمة الاصدقاء',
                                 style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
                               ),
                               Text(
@@ -759,7 +833,7 @@ class _HomeScreenV9State extends State {
                               ),
                               icon: const Icon(Icons.people_alt, color: _accentCyan, size: 18),
                               label: const Text(
-                                'فتح قائمة الأصدقاء والرادار',
+                                'فتح قائمة الاصدقاء والرادار',
                                 style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold, fontSize: 13),
                               ),
                               onPressed: () async {
@@ -778,10 +852,9 @@ class _HomeScreenV9State extends State {
                                 if (context.mounted) {
                                   setScreenState(() {
                                     tempVis = _radarVisibilityMode;
-                                    tempFriends = List.from(_friendsList);
-                                    _sortFriendsAlphabetically(tempFriends);
-                                    tempOpenRadar = List.from(_radarOpenFriends);
-                                    tempBlocked = List.from(_blockedUsers);
+                                    tempFriends = _cleanList(_friendsList, sortAlpha: true);
+                                    tempOpenRadar = _cleanList(_radarOpenFriends);
+                                    tempBlocked = _cleanList(_blockedUsers);
                                   });
                                 }
                               },
@@ -796,7 +869,7 @@ class _HomeScreenV9State extends State {
                                   style: const TextStyle(color: Colors.white, fontSize: 13),
                                   decoration: const InputDecoration(
                                     isDense: true,
-                                    hintText: 'إضافة صديق للقائمة...',
+                                    hintText: 'اضافة صديق للقائمة...',
                                     hintStyle: TextStyle(color: Colors.white38),
                                   ),
                                 ),
@@ -805,23 +878,23 @@ class _HomeScreenV9State extends State {
                               ElevatedButton(
                                 style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
                                 onPressed: addFriendValue,
-                                child: const Text('إضافة', style: TextStyle(color: Colors.white)),
+                                child: const Text('اضافة', style: TextStyle(color: Colors.white)),
                               ),
                             ],
                           ),
                           const SizedBox(height: 12),
                           if (tempFriends.isEmpty)
                             const Text(
-                              'لا يوجد أصدقاء في القائمة حالياً',
+                              'لا يوجد اصدقاء في القائمة حاليا',
                               style: TextStyle(color: Colors.white54, fontSize: 12),
                             )
                           else
-                            ...tempFriends.map((friend) {
-                              final friendName = friend.toString();
+                            ...tempFriends.map((friendName) {
                               final isRadarOpen = tempVis == 'all'
                                   ? true
                                   : (tempVis == 'none' ? false : tempOpenRadar.contains(friendName));
                               return Container(
+                                key: ValueKey('friend_$friendName'),
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 decoration: BoxDecoration(
@@ -855,13 +928,21 @@ class _HomeScreenV9State extends State {
                                           if (opened) {
                                             if (!tempOpenRadar.contains(friendName)) tempOpenRadar.add(friendName);
                                           } else {
-                                            tempOpenRadar.removeWhere((x) => x.toString() == friendName);
+                                            tempOpenRadar.removeWhere((x) => x == friendName);
                                           }
                                         });
                                       },
                                     ),
                                     TextButton(
-                                      onPressed: () => addBlockedValue(friendName),
+                                      onPressed: () {
+                                        setScreenState(() {
+                                          tempFriends.removeWhere((f) => f == friendName);
+                                          tempOpenRadar.removeWhere((x) => x == friendName);
+                                          if (!tempBlocked.contains(friendName)) {
+                                            tempBlocked.add(friendName);
+                                          }
+                                        });
+                                      },
                                       child: const Text(
                                         'حظر',
                                         style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
@@ -900,7 +981,7 @@ class _HomeScreenV9State extends State {
                             contentPadding: EdgeInsets.zero,
                             value: tempFriendsOnly,
                             activeColor: _accentBlue,
-                            title: const Text('رسائل الأصدقاء فقط', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            title: const Text('رسائل الاصدقاء فقط', style: TextStyle(color: Colors.white, fontSize: 13)),
                             onChanged: (val) => setScreenState(() => tempFriendsOnly = val),
                           ),
                           const SizedBox(height: 8),
@@ -912,7 +993,7 @@ class _HomeScreenV9State extends State {
                                   style: const TextStyle(color: Colors.white, fontSize: 13),
                                   decoration: const InputDecoration(
                                     isDense: true,
-                                    hintText: 'حظر اسم أو معرف...',
+                                    hintText: 'حظر اسم او معرف...',
                                     hintStyle: TextStyle(color: Colors.white38),
                                   ),
                                 ),
@@ -935,16 +1016,16 @@ class _HomeScreenV9State extends State {
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
-                              children: tempBlocked.map((b) {
-                                final label = b.toString();
+                              children: tempBlocked.map((label) {
                                 return Chip(
+                                  key: ValueKey('blocked_$label'),
                                   backgroundColor: _bgDark,
                                   side: BorderSide(color: _sosRed.withOpacity(0.6)),
                                   label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
                                   deleteIcon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
                                   onDeleted: () {
                                     setScreenState(() {
-                                      tempBlocked.removeWhere((x) => x.toString() == label);
+                                      tempBlocked.removeWhere((x) => x == label);
                                     });
                                   },
                                 );
@@ -969,7 +1050,7 @@ class _HomeScreenV9State extends State {
     });
   }
 
-  Future _checkDraftStatus() async {
+  Future<void> _checkDraftStatus() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final rawDraft = prefs.getString(_postDraftKey);
@@ -984,19 +1065,31 @@ class _HomeScreenV9State extends State {
         }
       }
       if (mounted) setState(() => _hasSavedDraft = found);
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('checkDraftStatus', e, st);
+    }
   }
 
-  Future _openPostStudio() async {
+  Future<void> _openPostStudio() async {
     await Navigator.push(context, MaterialPageRoute(builder: (context) => const PostStudioScreen()));
     await _checkDraftStatus();
   }
 
-  Future _deletePost(Map post) async {
+  Future<void> _deletePost(Map<String, dynamic> post) async {
     final String? postId = post['id']?.toString();
     if (postId == null || postId.isEmpty) return;
 
-    final bool? confirmed = await showDialog(
+    final authorId = (post['authorId'] ?? post['author_id'] ?? '').toString().trim();
+    final isAuthor = authorId.isNotEmpty &&
+        _userId.trim().isNotEmpty &&
+        authorId.toUpperCase() == _userId.trim().toUpperCase();
+
+    if (!_isAdmin && !isAuthor) {
+      _showSnack('لا تملك صلاحية حذف هذا المنشور', backgroundColor: _sosRed);
+      return;
+    }
+
+    final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
@@ -1004,9 +1097,9 @@ class _HomeScreenV9State extends State {
           backgroundColor: _cardDark,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('حذف المنشور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          content: const Text('هل أنت متأكد من حذف هذا المنشور نهائياً؟', style: TextStyle(color: Colors.white70)),
+          content: const Text('هل انت متاكد من حذف هذا المنشور نهائيا؟', style: TextStyle(color: Colors.white70)),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('الغاء', style: TextStyle(color: Colors.grey))),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _sosRed, foregroundColor: Colors.white),
               onPressed: () => Navigator.pop(ctx, true),
@@ -1021,21 +1114,14 @@ class _HomeScreenV9State extends State {
 
     try {
       await _firestore.collection('announcements').doc(postId).delete();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم حذف المنشور بنجاح'), backgroundColor: _cardDark),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر حذف المنشور: $e'), backgroundColor: _sosRed),
-        );
-      }
+      _showSnack('تم حذف المنشور بنجاح');
+    } catch (e, st) {
+      _logError('deletePost', e, st);
+      _showSnack('تعذر حذف المنشور: $e', backgroundColor: _sosRed);
     }
   }
 
-  Future _loadRadioSettings() async {
+  Future<void> _loadRadioSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedList = prefs.getStringList(_radioFreqsKey);
@@ -1048,22 +1134,28 @@ class _HomeScreenV9State extends State {
           if (savedIndex != null && savedIndex >= 0 && savedIndex < 3) _activeRadioIndex = savedIndex;
         });
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('loadRadioSettings', e, st);
+    }
   }
 
-  Future _saveRadioSettings(var freqs, var urls, int activeIdx) async {
+  Future<void> _saveRadioSettings(List<String> freqs, List<String> urls, int activeIdx) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_radioFreqsKey, (freqs as Iterable).map((e) => e.toString()).toList());
-      await prefs.setStringList(_radioUrlsKey, (urls as Iterable).map((e) => e.toString()).toList());
+      await prefs.setStringList(_radioFreqsKey, freqs);
+      await prefs.setStringList(_radioUrlsKey, urls);
       await prefs.setInt(_activeRadioIndexKey, activeIdx);
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('saveRadioSettings', e, st);
+    }
   }
 
-  Future _stopRadioPlayback() async {
+  Future<void> _stopRadioPlayback() async {
     try {
       await _radioPlayer.stop();
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('stopRadioPlayback', e, st);
+    }
     if (mounted) {
       setState(() {
         _isRadioActive = false;
@@ -1072,12 +1164,12 @@ class _HomeScreenV9State extends State {
     }
   }
 
-  Future _playSelectedRadio(int index) async {
+  Future<void> _playSelectedRadio(int index) async {
     if (index < 0 || index >= _radioUrls.length) return;
-    final String streamUrl = _radioUrls[index].toString().trim();
-    final String stationName = _radioFrequencies[index].toString().trim();
+    final String streamUrl = _radioUrls[index].trim();
+    final String stationName = _radioFrequencies[index].trim();
 
-    if (_isSosActive) await _toggleSos();
+    if (_isSosActive) await _performSosToggle();
 
     if (mounted) {
       setState(() {
@@ -1088,12 +1180,8 @@ class _HomeScreenV9State extends State {
     }
 
     if (streamUrl.isEmpty) {
-      if (mounted) {
-        setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('أدخل رابط بث للإذاعة: $stationName'), backgroundColor: _sosRed),
-        );
-      }
+      if (mounted) setState(() => _isRadioLoading = false);
+      _showSnack('ادخل رابط بث للاذاعة: $stationName', backgroundColor: _sosRed);
       return;
     }
 
@@ -1101,33 +1189,40 @@ class _HomeScreenV9State extends State {
       await _radioPlayer.stop();
       await _radioPlayer.setVolume(1.0);
       await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
-      if (mounted) {
-        setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('جاري تشغيل إذاعة: $stationName'), backgroundColor: _accentBlue),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _isRadioLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر تشغيل بث "$stationName"'), backgroundColor: _sosRed),
-        );
-      }
+      if (mounted) setState(() => _isRadioLoading = false);
+      _showSnack('جاري تشغيل اذاعة: $stationName', backgroundColor: _accentBlue);
+    } catch (e, st) {
+      _logError('playSelectedRadio', e, st);
+      if (mounted) setState(() => _isRadioLoading = false);
+      _showSnack('تعذر تشغيل بث "$stationName"', backgroundColor: _sosRed);
     }
   }
 
-  Future _fetchCategories() async {
+  Future<void> _fetchCategories() async {
     try {
-      final QuerySnapshot snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
-      final fetchedCats = ['الكل'];
-      for (var doc in snapshot.docs) {
-        final data = doc.data() as Map?;
-        if (data != null && data['name'] != null) fetchedCats.add(data['name'].toString());
+      final QuerySnapshot> snapshot =
+          await _firestore.collection('categories').orderBy('createdAt').get();
+      final fetchedCats = <String>['الكل'];
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        final rawName = data['name'];
+        if (rawName != null) {
+          final catName = rawName.toString().trim();
+          if (catName.isNotEmpty && !fetchedCats.contains(catName)) {
+            fetchedCats.add(catName);
+          }
+        }
       }
-      if (mounted) setState(() => _dynamicCategories = fetchedCats);
-    } catch (e) {
-      debugPrint("Categories Error: $e");
+      if (mounted) {
+        setState(() {
+          _dynamicCategories = fetchedCats;
+          if (!_dynamicCategories.contains(_selectedCategory)) {
+            _selectedCategory = 'الكل';
+          }
+        });
+      }
+    } catch (e, st) {
+      _logError('fetchCategories', e, st);
     }
   }
 
@@ -1140,39 +1235,51 @@ class _HomeScreenV9State extends State {
         child: AlertDialog(
           backgroundColor: _cardDark,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('دخول الإدارة', style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold)),
+          title: const Text('دخول الادارة', style: TextStyle(color: _accentCyan, fontWeight: FontWeight.bold)),
           content: TextField(
             controller: controller,
             obscureText: true,
             style: const TextStyle(color: Colors.white),
-            decoration: const InputDecoration(hintText: 'أدخل الرمز السري', hintStyle: TextStyle(color: Colors.white38)),
+            decoration: const InputDecoration(
+              hintText: 'ادخل رمز الادارة (4 رموز على الاقل)',
+              hintStyle: TextStyle(color: Colors.white38),
+            ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.white54))),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('الغاء', style: TextStyle(color: Colors.white54)),
+            ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _accentBlue),
               onPressed: () async {
                 final String entered = controller.text.trim();
-                final bool isValid = entered.isNotEmpty && (_secretPin.isEmpty || entered == _secretPin);
+                bool isValid = false;
+                String message = 'رمز خاطئ';
+
+                if (entered.length < 4) {
+                  message = 'ادخل رمزا لا يقل عن 4 رموز';
+                } else {
+                  final storedAdminHash = await _readSecurePinHash(_secAdminPinHashKey);
+                  final enteredHash = _hashPinValue(entered);
+                  if (storedAdminHash == null) {
+                    await _writeSecurePinHash(_secAdminPinHashKey, entered);
+                    await _persistAdminSession(enteredHash);
+                    isValid = true;
+                    message = 'تم تعيين رمز الادارة وتفعيل الصلاحيات';
+                  } else if (enteredHash == storedAdminHash) {
+                    await _persistAdminSession(enteredHash);
+                    isValid = true;
+                    message = 'تم تفعيل صلاحيات الادارة';
+                  }
+                }
+
                 if (isValid && mounted) {
-                  setState(() {
-                    _secretPin = entered;
-                    _isAdmin = true;
-                  });
-                  final prefs = await SharedPreferences.getInstance();
-                  await prefs.setString(_secretPinKey, entered);
-                  await GuestIdentityService.instance.saveIdentityDetails(secretPin: entered);
+                  setState(() => _isAdmin = true);
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (isValid) await _checkDraftStatus();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(isValid ? 'تم تفعيل صلاحيات الإدارة' : 'رمز خاطئ'),
-                      backgroundColor: isValid ? Colors.green.shade700 : _sosRed,
-                    ),
-                  );
-                }
+                _showSnack(message, backgroundColor: isValid ? Colors.green.shade700 : _sosRed);
               },
               child: const Text('دخول', style: TextStyle(color: Colors.white)),
             ),
@@ -1185,24 +1292,39 @@ class _HomeScreenV9State extends State {
   void _startFlashLoop() {
     _flashTimer?.cancel();
     _flashTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
-      if (!_isSosActive) return;
+      if (!_isSosActive || _torchBusy) return;
+      _torchBusy = true;
       try {
         if (_isFlashOn) {
           await TorchLight.disableTorch();
-          _isFlashOn = false;
+          if (mounted) {
+            setState(() => _isFlashOn = false);
+          } else {
+            _isFlashOn = false;
+          }
         } else {
           await TorchLight.enableTorch();
-          _isFlashOn = true;
+          if (mounted) {
+            setState(() => _isFlashOn = true);
+          } else {
+            _isFlashOn = true;
+          }
         }
-      } catch (_) {}
+      } catch (e, st) {
+        _logError('startFlashLoop', e, st);
+      } finally {
+        _torchBusy = false;
+      }
     });
   }
 
-  Future _pulseVibration() async {
+  Future<void> _pulseVibration() async {
     if (!_isSosActive) return;
     try {
       await Vibration.vibrate(duration: 850);
-    } catch (_) {}
+    } catch (e, st) {
+      _logError('pulseVibration', e, st);
+    }
   }
 
   void _startVibrationLoop() {
@@ -1214,7 +1336,7 @@ class _HomeScreenV9State extends State {
     });
   }
 
-  Future _toggleSos() async {
+  Future<void> _performSosToggle() async {
     if (_isTogglingSos) return;
     _isTogglingSos = true;
 
@@ -1228,7 +1350,9 @@ class _HomeScreenV9State extends State {
           await _audioPlayer.setReleaseMode(ReleaseMode.loop);
           await _audioPlayer.setVolume(1.0);
           await _audioPlayer.play(AssetSource(_sosSoundAsset));
-        } catch (_) {}
+        } catch (e, st) {
+          _logError('sosAudioPlay', e, st);
+        }
 
         _startVibrationLoop();
         _startFlashLoop();
@@ -1240,15 +1364,22 @@ class _HomeScreenV9State extends State {
 
         try {
           await _audioPlayer.stop();
-        } catch (_) {}
+        } catch (e, st) {
+          _logError('sosAudioStop', e, st);
+        }
         try {
           await Vibration.cancel();
-        } catch (_) {}
+        } catch (e, st) {
+          _logError('sosVibrationCancel', e, st);
+        }
         try {
           await TorchLight.disableTorch();
-        } catch (_) {}
+        } catch (e, st) {
+          _logError('sosTorchDisable', e, st);
+        }
 
         _isFlashOn = false;
+        _torchBusy = false;
         if (mounted) setState(() => _isSosActive = false);
       }
     } finally {
@@ -1256,9 +1387,41 @@ class _HomeScreenV9State extends State {
     }
   }
 
+  Future<void> _toggleSos() async {
+    if (_isSosActive) {
+      await _performSosToggle();
+      return;
+    }
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('تاكيد نداء الاستغاثة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: const Text('هل تريد تشغيل وضع الطوارئ والصوت والفلاش الان؟', style: TextStyle(color: Colors.white70)),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('الغاء', style: TextStyle(color: Colors.grey))),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _sosRed, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تشغيل'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == true) {
+      await _performSosToggle();
+    }
+  }
+
   void _openRadioModal() {
-    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i].toString()));
-    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i].toString()));
+    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i]));
+    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i]));
     int tempSelected = _activeRadioIndex;
     bool tempActive = _isRadioActive;
 
@@ -1285,7 +1448,7 @@ class _HomeScreenV9State extends State {
                           children: [
                             Icon(Icons.radio, color: _accentBlue, size: 25),
                             SizedBox(width: 8),
-                            Text('إذاعات السعودية وتونس (3 قنوات)', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                            Text('اذاعات السعودية وتونس (3 قنوات)', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
                           ],
                         ),
                         Switch(
@@ -1296,23 +1459,24 @@ class _HomeScreenV9State extends State {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    const Text('اختيار سريع لإذاعة في القناة المحددة:', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    const Text('اختيار سريع لاذاعة في القناة المحددة:', style: TextStyle(color: Colors.white70, fontSize: 12)),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: _radioPresets.map((preset) {
                         return ActionChip(
+                          key: ValueKey('preset_${preset.name}'),
                           backgroundColor: _bgDark,
                           side: const BorderSide(color: _accentBlue),
                           label: Text(
-                            preset['name']?.toString() ?? '',
+                            preset.name,
                             style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                           ),
                           onPressed: () {
                             setModalState(() {
-                              nameControllers[tempSelected].text = preset['name']?.toString() ?? '';
-                              urlControllers[tempSelected].text = preset['url']?.toString() ?? '';
+                              nameControllers[tempSelected].text = preset.name;
+                              urlControllers[tempSelected].text = preset.url;
                               tempActive = true;
                             });
                           },
@@ -1323,6 +1487,7 @@ class _HomeScreenV9State extends State {
                     ...List.generate(3, (index) {
                       final bool isChosen = tempSelected == index;
                       return Container(
+                        key: ValueKey('radio_channel_box_$index'),
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
@@ -1334,14 +1499,14 @@ class _HomeScreenV9State extends State {
                           children: [
                             Row(
                               children: [
-                                Radio(
+                                Radio<int>(
                                   value: index,
                                   groupValue: tempSelected,
                                   activeColor: _accentBlue,
                                   onChanged: (val) {
                                     if (val != null) {
                                       setModalState(() {
-                                        tempSelected = int.tryParse(val.toString()) ?? index;
+                                        tempSelected = val;
                                         tempActive = true;
                                       });
                                     }
@@ -1354,6 +1519,7 @@ class _HomeScreenV9State extends State {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: TextField(
+                                    key: ValueKey('radio_name_$index'),
                                     controller: nameControllers[index],
                                     onChanged: (_) {
                                       if (!tempActive) {
@@ -1366,7 +1532,7 @@ class _HomeScreenV9State extends State {
                                     style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
                                     decoration: const InputDecoration(
                                       isDense: true,
-                                      hintText: 'اسم الإذاعة أو الموجة...',
+                                      hintText: 'اسم الاذاعة او الموجة...',
                                       hintStyle: TextStyle(color: Colors.white38),
                                       border: InputBorder.none,
                                     ),
@@ -1377,6 +1543,7 @@ class _HomeScreenV9State extends State {
                             Padding(
                               padding: const EdgeInsets.only(right: 12, left: 6),
                               child: TextField(
+                                key: ValueKey('radio_url_$index'),
                                 controller: urlControllers[index],
                                 style: const TextStyle(color: _accentCyan, fontSize: 12),
                                 decoration: const InputDecoration(
@@ -1403,17 +1570,17 @@ class _HomeScreenV9State extends State {
                         ),
                         icon: const Icon(Icons.play_arrow),
                         label: Text(
-                          tempActive ? 'حفظ وتشغيل الإذاعة المختارة' : 'حفظ الاختيار وإيقاف البث',
+                          tempActive ? 'حفظ وتشغيل الاذاعة المختارة' : 'حفظ الاختيار وايقاف البث',
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                         ),
                         onPressed: () async {
                           final updatedNames = List.generate(3, (i) {
                             final txt = nameControllers[i].text.trim();
-                            return txt.isEmpty ? _radioFrequencies[i].toString() : txt;
+                            return txt.isEmpty ? _radioFrequencies[i] : txt;
                           });
                           final updatedUrls = List.generate(3, (i) {
                             final txt = urlControllers[i].text.trim();
-                            return txt.isEmpty ? _radioUrls[i].toString() : txt;
+                            return txt.isEmpty ? _radioUrls[i] : txt;
                           });
                           if (mounted) {
                             setState(() {
@@ -1439,12 +1606,19 @@ class _HomeScreenV9State extends State {
           },
         );
       },
-    );
+    ).whenComplete(() {
+      for (final c in nameControllers) {
+        c.dispose();
+      }
+      for (final c in urlControllers) {
+        c.dispose();
+      }
+    });
   }
 
-  void _showComments(Map post) {
+  void _showComments(Map<String, dynamic> post) {
     final TextEditingController commentController = TextEditingController();
-    final comments = List.from(post['comments_list'] ?? const []);
+    final String postId = (post['id'] ?? '').toString();
 
     showModalBottomSheet(
       context: context,
@@ -1452,81 +1626,92 @@ class _HomeScreenV9State extends State {
       backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            return Directionality(
-              textDirection: TextDirection.rtl,
-              child: Padding(
-                padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-                child: Container(
-                  height: MediaQuery.of(context).size.height * 0.6,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+            child: Container(
+              height: MediaQuery.of(context).size.height * 0.6,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Divider(color: Colors.white12),
+                  Expanded(
+                    child: StreamBuilder<DocumentSnapshot>>(
+                      stream: _firestore.collection('announcements').doc(postId).snapshots(),
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState == ConnectionState.waiting) {
+                          return const Center(child: CircularProgressIndicator(color: _accentCyan));
+                        }
+                        final rawComments = snapshot.data?.data()?['comments_list'];
+                        final comments = rawComments is List
+                            ? rawComments.map((e) => e.toString()).toList()
+                            : <String>[];
+
+                        if (comments.isEmpty) {
+                          return const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.white54)));
+                        }
+                        return ListView.builder(
+                          itemCount: comments.length,
+                          itemBuilder: (context, index) {
+                            return ListTile(
+                              key: ValueKey('comment_${index}_${comments[index]}'),
+                              leading: const Icon(Icons.person, color: _accentCyan),
+                              title: Text(comments[index], style: const TextStyle(color: Colors.white)),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
                     children: [
-                      const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                      const Divider(color: Colors.white12),
                       Expanded(
-                        child: comments.isEmpty
-                            ? const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.white54)))
-                            : ListView.builder(
-                                itemCount: comments.length,
-                                itemBuilder: (context, index) {
-                                  return ListTile(
-                                    leading: const Icon(Icons.person, color: _accentCyan),
-                                    title: Text(comments[index].toString(), style: const TextStyle(color: Colors.white)),
-                                  );
-                                },
-                              ),
+                        child: TextField(
+                          controller: commentController,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: InputDecoration(
+                            hintText: 'اضف تعليقا...',
+                            hintStyle: const TextStyle(color: Colors.white38),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            filled: true,
+                            fillColor: _bgDark,
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: commentController,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: InputDecoration(
-                                hintText: 'أضف تعليقاً...',
-                                hintStyle: const TextStyle(color: Colors.white38),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                                filled: true,
-                                fillColor: _bgDark,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            icon: const Icon(Icons.send, color: _accentCyan),
-                            onPressed: () async {
-                              final text = commentController.text.trim();
-                              if (text.isNotEmpty) {
-                                await _firestore.collection('announcements').doc(post['id']).update({
-                                  'comments_list': FieldValue.arrayUnion([text]),
-                                  'comments': FieldValue.increment(1),
-                                });
-                                setModalState(() {
-                                  comments.add(text);
-                                  commentController.clear();
-                                });
-                              }
-                            },
-                          ),
-                        ],
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'ارسال التعليق',
+                        icon: const Icon(Icons.send, color: _accentCyan),
+                        onPressed: () async {
+                          final text = commentController.text.trim();
+                          if (text.isNotEmpty && postId.isNotEmpty) {
+                            await _firestore.collection('announcements').doc(postId).update({
+                              'comments_list': FieldValue.arrayUnion([text]),
+                              'comments': FieldValue.increment(1),
+                            });
+                            commentController.clear();
+                          }
+                        },
                       ),
                     ],
                   ),
-                ),
+                ],
               ),
-            );
-          },
+            ),
+          ),
         );
       },
-    );
+    ).whenComplete(() => commentController.dispose());
   }
 
   @override
   Widget build(BuildContext context) {
     final String badgeName = _userName;
+    final mediaQuery = MediaQuery.of(context);
+    final int targetCacheWidth = (mediaQuery.size.width * mediaQuery.devicePixelRatio).round();
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -1535,11 +1720,12 @@ class _HomeScreenV9State extends State {
         appBar: AppBar(
           backgroundColor: _surfaceDark,
           elevation: 0,
-          leading: PopupMenuButton(
+          leading: PopupMenuButton<String>(
+            tooltip: 'الاقسام',
             icon: const Icon(Icons.menu, color: Colors.white),
-            onSelected: (value) => setState(() => _selectedCategory = value.toString()),
+            onSelected: (value) => setState(() => _selectedCategory = value),
             itemBuilder: (context) => _dynamicCategories
-                .map((cat) => PopupMenuItem(value: cat.toString(), child: Text(cat.toString())))
+                .map((cat) => PopupMenuItem<String>(value: cat, child: Text(cat)))
                 .toList(),
           ),
           title: GestureDetector(
@@ -1548,41 +1734,50 @@ class _HomeScreenV9State extends State {
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.min,
               children: [
-                _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}),
+                _buildCircleIcon(Icons.shield, Colors.blueAccent, () {}, label: 'الامان'),
                 const SizedBox(width: 6),
-                _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos),
+                _buildCircleIcon(Icons.warning, Colors.redAccent, _toggleSos, label: 'تنبيه الطوارئ'),
                 const SizedBox(width: 6),
                 _buildCircleIcon(Icons.radar, _accentCyan, () {
                   Navigator.push(context, MaterialPageRoute(builder: (context) => const RadarScreen()));
-                }),
+                }, label: 'الرادار'),
                 const SizedBox(width: 6),
-                _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}),
+                _buildCircleIcon(FontAwesomeIcons.bluetoothB, Colors.blue, () {}, label: 'بلوتوث'),
                 const SizedBox(width: 6),
-                _buildCircleIcon(Icons.notifications, Colors.amberAccent, () {}),
+                _buildCircleIcon(Icons.notifications, Colors.amberAccent, () {}, label: 'الاشعارات'),
               ],
             ),
           ),
           actions: [
-            IconButton(
-              tooltip: 'الحساب',
-              icon: _avatarBytes != null
-                  ? CircleAvatar(
-                      radius: 15,
-                      backgroundImage: MemoryImage(_avatarBytes!),
-                    )
-                  : const Icon(Icons.account_circle, color: _accentCyan, size: 28),
-              onPressed: _openFullScreenAccount,
+            Semantics(
+              label: 'الحساب',
+              child: IconButton(
+                tooltip: 'الحساب',
+                icon: _avatarBytes != null
+                    ? CircleAvatar(
+                        radius: 15,
+                        backgroundImage: MemoryImage(_avatarBytes!),
+                      )
+                    : const Icon(Icons.account_circle, color: _accentCyan, size: 28),
+                onPressed: _openFullScreenAccount,
+              ),
             ),
             if (_isAdmin) ...[
-              IconButton(
-                tooltip: 'المسودة',
-                icon: Icon(Icons.drafts, color: _hasSavedDraft ? Colors.amberAccent : Colors.white70, size: 24),
-                onPressed: _openPostStudio,
+              Semantics(
+                label: 'المسودة',
+                child: IconButton(
+                  tooltip: 'المسودة',
+                  icon: Icon(Icons.drafts, color: _hasSavedDraft ? Colors.amberAccent : Colors.white70, size: 24),
+                  onPressed: _openPostStudio,
+                ),
               ),
-              IconButton(
-                tooltip: 'نشر جديد',
-                icon: const Icon(Icons.add_circle, color: _accentCyan, size: 28),
-                onPressed: _openPostStudio,
+              Semantics(
+                label: 'نشر جديد',
+                child: IconButton(
+                  tooltip: 'نشر جديد',
+                  icon: const Icon(Icons.add_circle, color: _accentCyan, size: 28),
+                  onPressed: _openPostStudio,
+                ),
               ),
             ],
           ],
@@ -1597,13 +1792,17 @@ class _HomeScreenV9State extends State {
           items: const [
             BottomNavigationBarItem(icon: Icon(Icons.campaign), label: 'المنشورات'),
             BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'الدردشة'),
-            BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الأجهزة'),
+            BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الاجهزة'),
           ],
         ),
         body: Stack(
           children: [
-            StreamBuilder(
-              stream: _firestore.collection('announcements').orderBy('created_at', descending: true).snapshots(),
+            StreamBuilder<QuerySnapshot>>(
+              stream: _firestore
+                  .collection('announcements')
+                  .orderBy('created_at', descending: true)
+                  .limit(_postsPageLimit)
+                  .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator(color: _accentCyan));
@@ -1614,8 +1813,8 @@ class _HomeScreenV9State extends State {
 
                 final filteredDocs = snapshot.data!.docs.where((doc) {
                   if (_selectedCategory == 'الكل') return true;
-                  final data = doc.data() as Map?;
-                  return ((data?['tag']) ?? 'الكل').toString() == _selectedCategory;
+                  final data = doc.data();
+                  return ((data['tag']) ?? 'الكل').toString() == _selectedCategory;
                 }).toList();
 
                 if (filteredDocs.isEmpty) {
@@ -1623,14 +1822,19 @@ class _HomeScreenV9State extends State {
                 }
 
                 return PageView.builder(
+                  key: ValueKey('posts_pageview_$_selectedCategory'),
                   controller: _pageController,
                   scrollDirection: Axis.vertical,
                   itemCount: filteredDocs.length,
                   itemBuilder: (context, index) {
-                    final rawDocData = filteredDocs[index].data() as Map?;
-                    final post = Map.from(rawDocData ?? const {});
-                    post['id'] = filteredDocs[index].id;
-                    return _buildPost(post);
+                    final doc = filteredDocs[index];
+                    final post = Map<String, dynamic>.from(doc.data());
+                    post['id'] = doc.id;
+                    return _buildPost(
+                      post,
+                      key: ValueKey('post_${doc.id}'),
+                      cacheWidth: targetCacheWidth,
+                    );
                   },
                 );
               },
@@ -1708,7 +1912,7 @@ class _HomeScreenV9State extends State {
                           child: Text(
                             _isRadioLoading
                                 ? 'جاري تشغيل: ${_radioFrequencies[_activeRadioIndex]}'
-                                : 'الإذاعة: ${_radioFrequencies[_activeRadioIndex]}',
+                                : 'الاذاعة: ${_radioFrequencies[_activeRadioIndex]}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
@@ -1732,59 +1936,65 @@ class _HomeScreenV9State extends State {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    FloatingActionButton(
-                      heroTag: 'sos_btn',
-                      onPressed: _toggleSos,
-                      backgroundColor: _isSosActive ? Colors.green : _sosRed,
-                      child: Container(
-                        width: 70,
-                        height: 70,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: RadialGradient(
-                            colors: _isSosActive
-                                ? [Colors.greenAccent, Colors.green]
-                                : [Colors.redAccent, const Color(0xFFB71C1C)],
+                    Semantics(
+                      label: _isSosActive ? 'ايقاف نداء الاستغاثة' : 'زر نداء الاستغاثة SOS',
+                      child: FloatingActionButton(
+                        heroTag: 'sos_btn',
+                        onPressed: _toggleSos,
+                        backgroundColor: _isSosActive ? Colors.green : _sosRed,
+                        child: Container(
+                          width: 70,
+                          height: 70,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: _isSosActive
+                                  ? [Colors.greenAccent, Colors.green]
+                                  : [Colors.redAccent, const Color(0xFFB71C1C)],
+                            ),
                           ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            _isSosActive ? 'إيقاف' : 'SOS',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 19),
+                          child: Center(
+                            child: Text(
+                              _isSosActive ? 'ايقاف' : 'SOS',
+                              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 19),
+                            ),
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(height: 14),
-                    GestureDetector(
-                      onTap: _openRadioModal,
-                      child: Container(
-                        width: 58,
-                        height: 58,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _isRadioActive ? _accentBlue : _cardDark,
-                          border: Border.all(color: _isRadioActive ? _accentCyan : Colors.white24, width: 1.5),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.55),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.radio, color: Colors.white, size: 20),
-                            const SizedBox(height: 2),
-                            Text(
-                              _isRadioActive ? _radioFrequencies[_activeRadioIndex].toString() : 'راديو',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                            ),
-                          ],
+                    Semantics(
+                      label: 'تشغيل وضبط الراديو',
+                      child: GestureDetector(
+                        onTap: _openRadioModal,
+                        child: Container(
+                          width: 58,
+                          height: 58,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _isRadioActive ? _accentBlue : _cardDark,
+                            border: Border.all(color: _isRadioActive ? _accentCyan : Colors.white24, width: 1.5),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withOpacity(0.55),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.radio, color: Colors.white, size: 20),
+                              const SizedBox(height: 2),
+                              Text(
+                                _isRadioActive ? _radioFrequencies[_activeRadioIndex] : 'راديو',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1798,44 +2008,66 @@ class _HomeScreenV9State extends State {
     );
   }
 
-  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed) {
-    return GestureDetector(
-      onTap: onPressed,
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: LinearGradient(
-            colors: [color.withOpacity(0.55), Colors.black.withOpacity(0.85)],
+  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed, {required String label}) {
+    return Semantics(
+      label: label,
+      child: GestureDetector(
+        onTap: onPressed,
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              colors: [color.withOpacity(0.55), Colors.black.withOpacity(0.85)],
+            ),
+            border: Border.all(color: Colors.white.withOpacity(0.25)),
           ),
-          border: Border.all(color: Colors.white.withOpacity(0.25)),
+          child: Icon(icon, color: Colors.white, size: 19),
         ),
-        child: Icon(icon, color: Colors.white, size: 19),
       ),
     );
   }
 
-  Widget _buildPost(Map post) {
+  Widget _buildPost(
+    Map<String, dynamic> post, {
+    Key? key,
+    required int cacheWidth,
+  }) {
     final Uint8List? base64Bytes = _decodeBase64Image(post['image']);
     final String imageUrl = (post['image_url'] ?? '').toString().trim();
+    final int safeCacheWidth = cacheWidth > 0 ? cacheWidth : 1080;
 
     Widget rawImage;
     if (imageUrl.isNotEmpty) {
       rawImage = Image.network(
         imageUrl,
         fit: BoxFit.cover,
+        cacheWidth: safeCacheWidth,
         filterQuality: FilterQuality.high,
         errorBuilder: (_, __, ___) => base64Bytes != null
-            ? Image.memory(base64Bytes, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high)
+            ? Image.memory(
+                base64Bytes,
+                fit: BoxFit.cover,
+                cacheWidth: safeCacheWidth,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.high,
+              )
             : const Icon(Icons.broken_image, color: Colors.white54, size: 48),
       );
     } else if (base64Bytes != null) {
-      rawImage = Image.memory(base64Bytes, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high);
+      rawImage = Image.memory(
+        base64Bytes,
+        fit: BoxFit.cover,
+        cacheWidth: safeCacheWidth,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+      );
     } else {
       rawImage = const Icon(Icons.image_not_supported, color: Colors.white38, size: 48);
     }
 
     return Stack(
+      key: key,
       fit: StackFit.expand,
       children: [
         const ColoredBox(color: _bgDark),
@@ -1878,7 +2110,7 @@ class _HomeScreenV9State extends State {
               ),
               const SizedBox(height: 16),
               GestureDetector(
-                onTap: () => Share.share(post['content'] ?? ''),
+                onTap: () => Share.share((post['content'] ?? '').toString()),
                 child: _buildActionButton(Icons.share, 'مشاركة', Colors.white),
               ),
               if (_isAdmin) ...[
