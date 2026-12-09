@@ -64,6 +64,8 @@ class MeshPacket {
   final double? lng;
   final String? hmac;
 
+  static const int maxRawPacketBytes = 320000;
+
   const MeshPacket({
     required this.messageId,
     required this.senderId,
@@ -86,7 +88,6 @@ class MeshPacket {
     return clean.substring(0, maxLen);
   }
 
-  // [1] HMAC Canonicalization with length-prefix and sorted keys
   String _canonicalBody() {
     final map = <String, String>{
       'messageId': messageId,
@@ -160,7 +161,9 @@ class MeshPacket {
 
   String encodePacket() => jsonEncode(toJson());
 
+  // [14] Reject oversized raw packets before jsonDecode to mitigate DoS
   static MeshPacket? tryDecodePacket(String raw) {
+    if (raw.isEmpty || raw.length > maxRawPacketBytes) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -281,9 +284,10 @@ class _RadarScreenState extends State<RadarScreen>
   StreamSubscription<Position>? _posSub;
   Completer<void>? _posSubCompleter;
 
-  // [8] Explicit types for state flags
   bool _posSubStarting = false;
   bool _trackingStarting = false;
+  // [15] Guard against concurrent _startOnlineChannel calls
+  bool _startingOnlineChannel = false;
   bool _isDisposed = false;
   String? _activeTempVoicePath;
 
@@ -325,6 +329,16 @@ class _RadarScreenState extends State<RadarScreen>
 
   bool get _hasActiveKey =>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
+
+  // [16] Safe check for Supabase initialization state
+  bool get _isSupabaseReady {
+    try {
+      final _ = Supabase.instance.client;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   MeshPacket _signPacket(MeshPacket pkt) {
     if (!_hasActiveKey) return pkt;
@@ -377,6 +391,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  // [11] Pause both sweep and pulse animations when batterySaver is active
   void _syncSweepAnimationWithSaver() {
     if (_isDisposed) return;
     if (_batterySaver) {
@@ -384,8 +399,17 @@ class _RadarScreenState extends State<RadarScreen>
         _sweepController.stop();
       }
       _sweepController.value = 0.0;
-    } else if (!_sweepController.isAnimating) {
-      _sweepController.repeat();
+      if (_pulseController.isAnimating) {
+        _pulseController.stop();
+      }
+      _pulseController.value = 0.0;
+    } else {
+      if (!_sweepController.isAnimating) {
+        _sweepController.repeat();
+      }
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
+      }
     }
   }
 
@@ -493,7 +517,6 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
-  // [9] Consistent type for external friends payload
   List>? _buildExternalFriendsPayload() {
     final List> items = >[];
     for (final String rawId in _allowedRadarFriendIds) {
@@ -589,7 +612,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // [6] Prevent silent SOS loss by replacing oldest non-critical entry when full
   void _enqueuePendingSos(SosMessage msg) {
     if (pendingSos.length >= _maxPendingSos) {
       final dropped = pendingSos.removeFirst();
@@ -655,6 +677,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // [13] Clear tracked target info if the tracked peer goes stale
   void _pruneStaleOnlinePeers() {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -666,6 +689,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
     });
     if (staleIds.isEmpty) return;
+    bool clearedTracked = false;
     for (final id in staleIds) {
       final staleName =
           _sanitizeSenderName((onlinePeers[id]?['name'] ?? '').toString());
@@ -673,7 +697,18 @@ class _RadarScreenState extends State<RadarScreen>
       targets.removeWhere((t) => t['id'] == 'online_$id');
       if (staleName.isNotEmpty) {
         trustMap.remove(staleName);
+        if (_trackedName == staleName) {
+          _trackedName = null;
+          _trackedPoint = null;
+          _lastDistanceMeters = null;
+          _moveTrend = 'انتهت صلاحية تتبع الهدف';
+          clearedTracked = true;
+        }
       }
+    }
+    if (clearedTracked) {
+      unawaited(_posSub?.cancel());
+      _posSub = null;
     }
     _recomputeAngles();
     if (_canUpdateUi) setState(() {});
@@ -735,6 +770,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // [17] Guard avatar decoding with try-catch
   Future<void> _loadIdentityProfile() async {
     if (_isDisposed) return;
     try {
@@ -751,9 +787,17 @@ class _RadarScreenState extends State<RadarScreen>
             }
             final avatarRaw = (decoded['avatarBase64'] ?? '').toString().trim();
             if (avatarRaw.isNotEmpty) {
-              final clean =
-                  avatarRaw.contains(',') ? avatarRaw.split(',').last : avatarRaw;
-              _myAvatarBytes = base64Decode(clean);
+              try {
+                final clean = avatarRaw.contains(',')
+                    ? avatarRaw.split(',').last
+                    : avatarRaw;
+                final bytes = base64Decode(clean);
+                if (bytes.isNotEmpty && bytes.length <= 1500000) {
+                  _myAvatarBytes = bytes;
+                }
+              } catch (_) {
+                _myAvatarBytes = null;
+              }
             }
             final savedMode =
                 (decoded['radarVisibilityMode'] ?? '').toString().trim();
@@ -775,7 +819,6 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  // [10] Explicit types for _saveVisibilityProfile signature
   Future<void> _saveVisibilityProfile({
     required String mode,
     required List<String> allowedIds,
@@ -1280,8 +1323,9 @@ class _RadarScreenState extends State<RadarScreen>
         setState(() {});
       }
       final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 6),
+        desiredAccuracy:
+            _batterySaver ? LocationAccuracy.medium : LocationAccuracy.high,
+        timeLimit: Duration(seconds: _batterySaver ? 8 : 6),
       );
       if (_canUpdateUi) {
         _myPosition = pos;
@@ -1329,6 +1373,7 @@ class _RadarScreenState extends State<RadarScreen>
     _lastDistanceMeters = d;
   }
 
+  // [12] Relax position stream accuracy and distance filter under batterySaver
   Future<void> _startTrackingTarget(String name, LatLng pt) async {
     if (_isDisposed || _trackingStarting) return;
     _trackingStarting = true;
@@ -1363,9 +1408,10 @@ class _RadarScreenState extends State<RadarScreen>
         _posSub = null;
         if (!_canUpdateUi) return;
         _posSub = Geolocator.getPositionStream(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 3,
+          locationSettings: LocationSettings(
+            accuracy:
+                _batterySaver ? LocationAccuracy.medium : LocationAccuracy.high,
+            distanceFilter: _batterySaver ? 15 : 3,
           ),
         ).listen((p) {
           if (!_canUpdateUi) return;
@@ -1493,7 +1539,7 @@ class _RadarScreenState extends State<RadarScreen>
     _healthTimer?.cancel();
     if (_isDisposed) return;
     _healthTickCount = 0;
-    final sec = _batterySaver ? 9 : 6;
+    final sec = _batterySaver ? 10 : 6;
     _healthTimer = Timer.periodic(Duration(seconds: sec), (_) async {
       if (!_canUpdateUi) {
         _healthTimer?.cancel();
@@ -1509,7 +1555,7 @@ class _RadarScreenState extends State<RadarScreen>
       await _flushStoreForward();
       if (!_canUpdateUi) return;
 
-      if (_onlineEnabled && _hasActiveKey) {
+      if (_onlineEnabled && _hasActiveKey && _isSupabaseReady) {
         final now = DateTime.now().millisecondsSinceEpoch;
         if (!_isOnline && now >= _nextOnlineRetryAtMs) {
           unawaited(_startOnlineChannel());
@@ -1753,12 +1799,17 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  // [15, 16] Prevent concurrent channel creation and verify Supabase readiness
   Future<void> _startOnlineChannel({bool force = false}) async {
-    if (_isDisposed || !_onlineEnabled || !_hasActiveKey) return;
+    if (_isDisposed || !_onlineEnabled || !_hasActiveKey || _startingOnlineChannel) {
+      return;
+    }
+    if (!_isSupabaseReady) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!force && now < _nextOnlineRetryAtMs) {
       return;
     }
+    _startingOnlineChannel = true;
     try {
       final client = Supabase.instance.client;
       await _channel?.unsubscribe().catchError((_) {});
@@ -1800,11 +1851,14 @@ class _RadarScreenState extends State<RadarScreen>
       _onlineFailStreak++;
       _nextOnlineRetryAtMs =
           DateTime.now().millisecondsSinceEpoch + _computeBackoffDelayMs();
+    } finally {
+      _startingOnlineChannel = false;
     }
   }
 
   void _onBytes(String fromId, Uint8List bytes, {required bool isLocal}) {
     if (_isDisposed || !_hasActiveKey) return;
+    if (bytes.isEmpty || bytes.length > MeshPacket.maxRawPacketBytes) return;
     try {
       final pkt = MeshPacket.tryDecodePacket(utf8.decode(bytes));
       if (pkt != null) _handlePacket(pkt, fromEpId: isLocal ? fromId : null);
@@ -1849,7 +1903,6 @@ class _RadarScreenState extends State<RadarScreen>
     return (text: _sanitizeContent(plain), voice: null);
   }
 
-  // [3] Promote existing live entry instead of evicting it
   void _markProcessed(String id) {
     if (processedIds.contains(id)) {
       processedIds.remove(id);
@@ -1872,7 +1925,6 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
-  // [4] Promote existing live entry instead of evicting it
   void _markUploadedOnline(String id) {
     if (uploadedOnlineIds.contains(id)) {
       uploadedOnlineIds.remove(id);
@@ -1911,7 +1963,6 @@ class _RadarScreenState extends State<RadarScreen>
     _enqueueBroadcastPacket(pkt);
   }
 
-  // [7] Reliable ACK delivery across available transports without silent drop
   void _sendAckToSender(
     MeshPacket ack, {
     required String originalMessageId,
@@ -2022,7 +2073,6 @@ class _RadarScreenState extends State<RadarScreen>
 
     final safeSenderName = _sanitizeSenderName(pkt.senderName);
 
-    // [2] Prevent Ping-Pong storm across peers
     if (pkt.type == 'PING') {
       final pingPlain = CryptoHelper.decrypt(pkt.encryptedPayload, _sharedKey!);
       if (pingPlain != 'PING') return;
@@ -2439,7 +2489,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // [5] Prevent race condition in _showNextAlert
   void _showNextAlert() {
     if (_dialogOpen || _isShowingAlert || pendingSos.isEmpty || !_canUpdateUi) {
       return;
@@ -3109,6 +3158,7 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
+                  // [18] Explicit List<String> type for parsedAllowed
                   final List<String> parsedAllowed = allowedCtrl.text
                       .split(RegExp(r'[,\s]+'))
                       .map((String e) => e.trim().toUpperCase())
@@ -3229,8 +3279,10 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
+  // [20] Avoid overlapping snackbars over active dialogs
   void _showToast(String txt) {
     if (!_canUpdateUi) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
@@ -3238,6 +3290,7 @@ class _RadarScreenState extends State<RadarScreen>
       ..showSnackBar(SnackBar(content: Text(txt)));
   }
 
+  // [19] Dispose _friendSyncService cleanly on screen dispose
   @override
   void dispose() {
     _isDisposed = true;
@@ -3263,6 +3316,9 @@ class _RadarScreenState extends State<RadarScreen>
     _activeTempVoicePath = null;
     _alarmPlayer.dispose().catchError((_) {});
     _voicePlayer.dispose().catchError((_) {});
+    try {
+      _friendSyncService.dispose();
+    } catch (_) {}
     _sweepController.dispose();
     _pulseController.dispose();
     _channel?.unsubscribe().catchError((_) {});
