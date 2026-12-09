@@ -161,7 +161,6 @@ class MeshPacket {
 
   String encodePacket() => jsonEncode(toJson());
 
-  // [14] Reject oversized raw packets before jsonDecode to mitigate DoS
   static MeshPacket? tryDecodePacket(String raw) {
     if (raw.isEmpty || raw.length > maxRawPacketBytes) return null;
     try {
@@ -281,12 +280,13 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _sendTorchTimer;
   Timer? _receiveRepeatTimer;
   Timer? _torchTimer;
+  Timer? _overlayToastTimer;
+  OverlayEntry? _activeToastEntry;
   StreamSubscription<Position>? _posSub;
   Completer<void>? _posSubCompleter;
 
   bool _posSubStarting = false;
   bool _trackingStarting = false;
-  // [15] Guard against concurrent _startOnlineChannel calls
   bool _startingOnlineChannel = false;
   bool _isDisposed = false;
   String? _activeTempVoicePath;
@@ -323,14 +323,13 @@ class _RadarScreenState extends State<RadarScreen>
   LatLng? _trackedPoint;
   String? _trackedName;
   double? _lastDistanceMeters;
-  String _moveTrend = 'بانتظار إحداثيات الموقع';
+  String _moveTrend = 'بانتظار احداثيات الموقع';
 
   bool get _canUpdateUi => !_isDisposed && mounted;
 
   bool get _hasActiveKey =>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
 
-  // [16] Safe check for Supabase initialization state
   bool get _isSupabaseReady {
     try {
       final _ = Supabase.instance.client;
@@ -391,7 +390,6 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  // [11] Pause both sweep and pulse animations when batterySaver is active
   void _syncSweepAnimationWithSaver() {
     if (_isDisposed) return;
     if (_batterySaver) {
@@ -435,7 +433,7 @@ class _RadarScreenState extends State<RadarScreen>
     final clean = input.trim();
     if (clean.isEmpty) return fallback;
     if (clean.length <= maxChars) return clean;
-    return '${clean.substring(0, maxChars)}…';
+    return '${clean.substring(0, maxChars)}..';
   }
 
   String _sanitizeSenderName(String raw) =>
@@ -677,7 +675,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // [13] Clear tracked target info if the tracked peer goes stale
   void _pruneStaleOnlinePeers() {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -770,7 +767,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // [17] Guard avatar decoding with try-catch
   Future<void> _loadIdentityProfile() async {
     if (_isDisposed) return;
     try {
@@ -885,7 +881,7 @@ class _RadarScreenState extends State<RadarScreen>
     final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
       _allowedRadarFriendIds = prefAllowed
-          .map((e) => e.trim().toUpperCase())
+          .map((e) => e.toString().trim().toUpperCase())
           .where((e) => e.isNotEmpty)
           .toList();
     }
@@ -1004,7 +1000,7 @@ class _RadarScreenState extends State<RadarScreen>
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
-                          'بصمة المفتاح (96 بت): $activeFingerprint',
+                          'بصمة المفتاح 96 بت: $activeFingerprint',
                           style: const TextStyle(
                             color: Colors.cyanAccent,
                             fontSize: 10,
@@ -1360,20 +1356,19 @@ class _RadarScreenState extends State<RadarScreen>
       final diff = _lastDistanceMeters! - d;
       if (diff > 2.5) {
         _moveTrend =
-            '${_fmtDist(d)} (${_dirName(deg)}) • تقترب ناقص ${_fmtDist(diff)}';
+            '${_fmtDist(d)} ${_dirName(deg)} - تقترب ناقص ${_fmtDist(diff)}';
       } else if (diff < -2.5) {
         _moveTrend =
-            '${_fmtDist(d)} (${_dirName(deg)}) • تبتعد زائد ${_fmtDist(diff.abs())}';
+            '${_fmtDist(d)} ${_dirName(deg)} - تبتعد زائد ${_fmtDist(diff.abs())}';
       } else {
-        _moveTrend = '${_fmtDist(d)} (${_dirName(deg)}) • ثابت حاليا';
+        _moveTrend = '${_fmtDist(d)} ${_dirName(deg)} - ثابت حاليا';
       }
     } else {
-      _moveTrend = '${_fmtDist(d)} • اتجاه ${_dirName(deg)}';
+      _moveTrend = '${_fmtDist(d)} - اتجاه ${_dirName(deg)}';
     }
     _lastDistanceMeters = d;
   }
 
-  // [12] Relax position stream accuracy and distance filter under batterySaver
   Future<void> _startTrackingTarget(String name, LatLng pt) async {
     if (_isDisposed || _trackingStarting) return;
     _trackingStarting = true;
@@ -1730,9 +1725,22 @@ class _RadarScreenState extends State<RadarScreen>
     _clearConnecting(id);
     linkedEndpoints.remove(id);
     locallyRelayedByEndpoint.remove(id);
+    String? disconnectedName;
     final idx = targets.indexWhere((t) => t['id'] == id);
     if (idx != -1) {
+      disconnectedName =
+          _sanitizeSenderName((targets[idx]['name'] ?? '').toString());
       targets[idx]['connected'] = false;
+    }
+    if (disconnectedName != null &&
+        disconnectedName.isNotEmpty &&
+        _trackedName == disconnectedName) {
+      _trackedName = null;
+      _trackedPoint = null;
+      _lastDistanceMeters = null;
+      _moveTrend = 'تم فصل الجهاز المتتبع';
+      unawaited(_posSub?.cancel());
+      _posSub = null;
     }
     if (_canUpdateUi) setState(() {});
   }
@@ -1799,9 +1807,11 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // [15, 16] Prevent concurrent channel creation and verify Supabase readiness
   Future<void> _startOnlineChannel({bool force = false}) async {
-    if (_isDisposed || !_onlineEnabled || !_hasActiveKey || _startingOnlineChannel) {
+    if (_isDisposed ||
+        !_onlineEnabled ||
+        !_hasActiveKey ||
+        _startingOnlineChannel) {
       return;
     }
     if (!_isSupabaseReady) return;
@@ -1981,17 +1991,25 @@ class _RadarScreenState extends State<RadarScreen>
 
     final signedAck = _signPacket(ack);
     final raw = Uint8List.fromList(utf8.encode(signedAck.encodePacket()));
+    bool sent = false;
 
     if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
       unawaited(_sendBytesWithRetry(incomingEpId, raw, maxAttempts: 2));
-    } else {
+      sent = true;
+    } else if (linkedEndpoints.isNotEmpty) {
       for (final epStr in linkedEndpoints.toList()) {
         unawaited(_sendBytesWithRetry(epStr, raw, maxAttempts: 2));
       }
+      sent = true;
     }
 
     if (_onlineEnabled && _channel != null && _isOnline) {
       _enqueueBroadcastPacket(signedAck);
+      sent = true;
+    }
+
+    if (!sent) {
+      _enqueueStoreForward(signedAck);
     }
   }
 
@@ -2093,13 +2111,11 @@ class _RadarScreenState extends State<RadarScreen>
         'متصل ونشط',
         pt,
       );
-      if (!_repliedPeerIds.contains(pkt.senderId)) {
+      if (fromEpId != null &&
+          linkedEndpoints.contains(fromEpId) &&
+          !_repliedPeerIds.contains(pkt.senderId)) {
         _recordRepliedPeer(pkt.senderId);
-        if (fromEpId != null && linkedEndpoints.contains(fromEpId)) {
-          _sendPresencePing(targetEndpoint: fromEpId, force: true);
-        } else if (fromEpId == null) {
-          _sendPresencePing(force: true);
-        }
+        _sendPresencePing(targetEndpoint: fromEpId, force: true);
       }
       return;
     }
@@ -2301,7 +2317,7 @@ class _RadarScreenState extends State<RadarScreen>
                               ),
                             ),
                             Text(
-                              '${isOnlinePeer ? 'مدى عالمي' : 'مدى قريب'} • $status • ثقة $score%',
+                              '${isOnlinePeer ? 'مدى عالمي' : 'مدى قريب'} - $status - ثقة $score%',
                               style: const TextStyle(
                                 color: Colors.cyanAccent,
                                 fontSize: 12,
@@ -2321,7 +2337,7 @@ class _RadarScreenState extends State<RadarScreen>
                     ),
                     child: Text(
                       dist != null
-                          ? 'المسافة: ${_fmtDist(dist)}${bearing != null ? ' • الاتجاه: ${_dirName(bearing)} (${bearing.round()}°)' : ''}'
+                          ? 'المسافة: ${_fmtDist(dist)}${bearing != null ? ' - الاتجاه: ${_dirName(bearing)} ${bearing.round()} درجة' : ''}'
                           : 'الإحداثيات الجغرافية غير متوفرة حاليا لهذا الجهاز',
                       style:
                           const TextStyle(color: Colors.white70, fontSize: 13),
@@ -2614,7 +2630,7 @@ class _RadarScreenState extends State<RadarScreen>
     const presets = [
       'حالة طارئة - أحتاج مساعدة فورية في موقعي',
       'حالة طبية عاجلة - بحاجة لإسعاف',
-      'تعطل المركبة / تائه في الطريق',
+      'تعطل المركبة او تائه في الطريق',
     ];
 
     ({String text, Uint8List? voice})? result;
@@ -2651,7 +2667,7 @@ class _RadarScreenState extends State<RadarScreen>
                     if (raw.isNotEmpty) {
                       if (raw.length > _maxVoiceBytes) {
                         _showToast(
-                            'المقطع الصوتي كبير جدا (الحد الأقصى ${(_maxVoiceBytes / 1024).toStringAsFixed(0)} كب)');
+                            'المقطع الصوتي كبير جدا الحد الأقصى ${(_maxVoiceBytes / 1024).toStringAsFixed(0)} كب');
                       } else {
                         setLocal(() => voiceBytes = raw);
                       }
@@ -2889,7 +2905,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (ackedMessageIds.contains(m.id) ||
         (senders != null && senders.isNotEmpty)) {
       final count = senders?.length ?? 1;
-      return 'تم التأكيد ($count)';
+      return 'تم التأكيد $count';
     }
     return 'بانتظار التأكيد';
   }
@@ -3158,7 +3174,6 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
-                  // [18] Explicit List<String> type for parsedAllowed
                   final List<String> parsedAllowed = allowedCtrl.text
                       .split(RegExp(r'[,\s]+'))
                       .map((String e) => e.trim().toUpperCase())
@@ -3279,10 +3294,69 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  // [20] Avoid overlapping snackbars over active dialogs
+  void _dismissOverlayToast() {
+    _overlayToastTimer?.cancel();
+    _overlayToastTimer = null;
+    try {
+      _activeToastEntry?.remove();
+    } catch (_) {}
+    _activeToastEntry = null;
+  }
+
   void _showToast(String txt) {
     if (!_canUpdateUi) return;
-    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (_dialogOpen) {
+      final overlay = Overlay.maybeOf(context, rootOverlay: true);
+      if (overlay != null) {
+        _dismissOverlayToast();
+        final entry = OverlayEntry(
+          builder: (_) => Positioned(
+            left: 16,
+            right: 16,
+            bottom: 36,
+            child: IgnorePointer(
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF262626),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: Colors.cyanAccent.withValues(alpha: 0.45)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      txt,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        _activeToastEntry = entry;
+        overlay.insert(entry);
+        _overlayToastTimer = Timer(const Duration(seconds: 2), () {
+          _dismissOverlayToast();
+        });
+        return;
+      }
+    }
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
@@ -3290,13 +3364,13 @@ class _RadarScreenState extends State<RadarScreen>
       ..showSnackBar(SnackBar(content: Text(txt)));
   }
 
-  // [19] Dispose _friendSyncService cleanly on screen dispose
   @override
   void dispose() {
     _isDisposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _dialogOpen = false;
     _isShowingAlert = false;
+    _dismissOverlayToast();
     _healthTimer?.cancel();
     _healthTimer = null;
     _broadcastPumpTimer?.cancel();
@@ -3624,7 +3698,7 @@ class _RadarScreenState extends State<RadarScreen>
                                     ? Colors.cyanAccent
                                     : Colors.amberAccent);
                             final statusLabel = dist != null
-                                ? '${_fmtDist(dist)}${bearing != null ? ' • ${_dirName(bearing)}' : ''}'
+                                ? '${_fmtDist(dist)}${bearing != null ? ' - ${_dirName(bearing)}' : ''}'
                                 : (isOnlinePeer
                                     ? 'عالمي - بلا موقع'
                                     : (conn
@@ -3709,7 +3783,7 @@ class _RadarScreenState extends State<RadarScreen>
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '${latestMsg.sender}: ${latestMsg.content}${latestMsg.isMine ? ' (${_ackStatusLabel(latestMsg)})' : ''}',
+                          '${latestMsg.sender}: ${latestMsg.content}${latestMsg.isMine ? ' ${_ackStatusLabel(latestMsg)}' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
