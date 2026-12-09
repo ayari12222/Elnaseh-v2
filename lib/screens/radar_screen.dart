@@ -251,27 +251,27 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxStoreForwardEntries = 180;
   static const int _maxAckedEntries = 1200;
 
-  final List> targets = [];
-  final List<String> linkedEndpoints = [];
-  final List<String> connectingEndpoints = [];
-  final Map<String, int> _connectingSinceMs = {};
-  final Set<String> knownPeerIds = <String>{};
-  final Set<String> trustedSenderIds = <String>{};
-  final LinkedHashSet<String> processedIds = LinkedHashSet<String>();
-  final LinkedHashSet<String> processedAckKeys = LinkedHashSet<String>();
-  final LinkedHashSet<String> uploadedOnlineIds = LinkedHashSet<String>();
-  final LinkedHashSet<String> ackedMessageIds = LinkedHashSet<String>();
-  final LinkedHashSet<String> _repliedPeerIds = LinkedHashSet<String>();
-  final Map<String, Set<String>> ackSendersByMsg = {};
-  final Map<String, int> lastAckSentMsByMsg = {};
-  final Map<String, LinkedHashSet<String>> locallyRelayedByEndpoint = {};
-  final Map<String, MeshPacket> storeForwardQueue = {};
-  final Map<String, Map<String, dynamic>> onlinePeers = {};
-  final Map<String, Map<String, dynamic>> trustMap = {};
-  final List<SosMessage> messageLog = [];
-  final Map<String, Uint8List> voiceCache = {};
-  final Queue<SosMessage> pendingSos = Queue<SosMessage>();
-  final Queue<String> _broadcastQueue = Queue<String>();
+  final targets = [];
+  final linkedEndpoints = [];
+  final connectingEndpoints = [];
+  final _connectingSinceMs = {};
+  final knownPeerIds = <String>{};
+  final trustedSenderIds = <String>{};
+  final processedIds = LinkedHashSet();
+  final processedAckKeys = LinkedHashSet();
+  final uploadedOnlineIds = LinkedHashSet();
+  final ackedMessageIds = LinkedHashSet();
+  final _repliedPeerIds = LinkedHashSet();
+  final ackSendersByMsg = {};
+  final lastAckSentMsByMsg = {};
+  final locallyRelayedByEndpoint = {};
+  final storeForwardQueue = {};
+  final onlinePeers = {};
+  final trustMap = {};
+  final messageLog = [];
+  final voiceCache = {};
+  final pendingSos = Queue();
+  final _broadcastQueue = Queue();
 
   RealtimeChannel? _channel;
   Timer? _healthTimer;
@@ -282,8 +282,8 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _torchTimer;
   Timer? _overlayToastTimer;
   OverlayEntry? _activeToastEntry;
-  StreamSubscription<Position>? _posSub;
-  Completer<void>? _posSubCompleter;
+  StreamSubscription? _posSub;
+  Completer? _posSubCompleter;
 
   bool _posSubStarting = false;
   bool _trackingStarting = false;
@@ -296,7 +296,7 @@ class _RadarScreenState extends State<RadarScreen>
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
   String _radarVisibilityMode = 'all';
-  List<String> _allowedRadarFriendIds = [];
+  var _allowedRadarFriendIds = [];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -415,7 +415,7 @@ class _RadarScreenState extends State<RadarScreen>
     required BuildContext context,
     required Widget title,
     required Widget content,
-    required List<Widget> actions,
+    required actions,
     bool barrierDismissible = true,
   }) {
     return Directionality(
@@ -424,7 +424,7 @@ class _RadarScreenState extends State<RadarScreen>
         backgroundColor: _cardDark,
         title: title,
         content: content,
-        actions: actions,
+        actions: [...actions],
       ),
     );
   }
@@ -515,10 +515,10 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
-  List>? _buildExternalFriendsPayload() {
-    final friendPayloadItems = >[];
+  _buildExternalFriendsPayload() {
+    final friendPayloadItems = [];
     for (final rawId in _allowedRadarFriendIds) {
-      final cleanId = rawId.trim().toUpperCase();
+      final cleanId = rawId.toString().trim().toUpperCase();
       if (cleanId.isNotEmpty) {
         friendPayloadItems.add({
           'id': cleanId,
@@ -531,7 +531,7 @@ class _RadarScreenState extends State<RadarScreen>
     return friendPayloadItems.isEmpty ? null : friendPayloadItems;
   }
 
-  Future<void> _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
+  Future _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
     if (_isDisposed) return;
     try {
       _friendSyncService.updateAccountIdentity(
@@ -544,9 +544,9 @@ class _RadarScreenState extends State<RadarScreen>
       final synced = _friendSyncService.radarFriendIds;
       if (!mergeIntoAllowed || _isDisposed) return;
 
-      final mergedIds = <String>[];
+      final mergedIds = [];
       for (final item in _allowedRadarFriendIds) {
-        final s = item.trim().toUpperCase();
+        final s = item.toString().trim().toUpperCase();
         if (s.isNotEmpty && !mergedIds.contains(s)) {
           mergedIds.add(s);
         }
@@ -557,7 +557,7 @@ class _RadarScreenState extends State<RadarScreen>
           mergedIds.add(s);
         }
       }
-      _allowedRadarFriendIds = mergedIds;
+      _allowedRadarFriendIds = [...mergedIds];
     } catch (_) {}
   }
 
@@ -596,7 +596,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStaleConnectingEndpoints() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final timedOut = <String>[];
+    final timedOut = [];
     _connectingSinceMs.forEach((id, startedAt) {
       if ((now - startedAt) >= _connectTimeoutMs) {
         timedOut.add(id);
@@ -620,7 +620,7 @@ class _RadarScreenState extends State<RadarScreen>
     pendingSos.add(msg);
   }
 
-  Future<void> _deleteTempVoiceFile(String? path) async {
+  Future _deleteTempVoiceFile(String? path) async {
     if (path == null || path.isEmpty) return;
     try {
       final f = File(path);
@@ -678,7 +678,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _pruneStaleOnlinePeers() {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final staleIds = <String>[];
+    final staleIds = [];
     onlinePeers.forEach((peerId, info) {
       final seenMs = (info['seenMs'] as int?) ?? 0;
       if ((now - seenMs) > _onlinePeerStaleMs) {
@@ -711,7 +711,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() {});
   }
 
-  Future<void> _setTorchSafe(bool enable) async {
+  Future _setTorchSafe(bool enable) async {
     if (_torchBusy) return;
     _torchBusy = true;
     try {
@@ -767,7 +767,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _loadIdentityProfile() async {
+  Future _loadIdentityProfile() async {
     if (_isDisposed) return;
     try {
       final dir = await getApplicationDocumentsDirectory();
@@ -803,11 +803,12 @@ class _RadarScreenState extends State<RadarScreen>
               _radarVisibilityMode = savedMode;
             }
             final rawAllowed = decoded['allowedRadarFriendIds'];
-            if (rawAllowed is List) {
-              _allowedRadarFriendIds = rawAllowed
-                  .map((e) => e.toString().trim().toUpperCase())
-                  .where((e) => e.isNotEmpty)
-                  .toList();
+            if (rawAllowed != null) {
+              _allowedRadarFriendIds = [
+                for (final e in (rawAllowed as Iterable))
+                  if (e.toString().trim().isNotEmpty)
+                    e.toString().trim().toUpperCase(),
+              ];
             }
           }
         }
@@ -815,30 +816,30 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  Future<void> _saveVisibilityProfile({
+  Future _saveVisibilityProfile({
     required String mode,
-    required List<String> allowedIds,
+    required allowedIds,
   }) async {
     _radarVisibilityMode = mode;
-    _allowedRadarFriendIds = allowedIds
-        .map((e) => e.trim().toUpperCase())
-        .where((e) => e.isNotEmpty)
-        .toList();
+    _allowedRadarFriendIds = [
+      for (final e in (allowedIds as Iterable))
+        if (e.toString().trim().isNotEmpty) e.toString().trim().toUpperCase(),
+    ];
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('radarVisibilityMode', _radarVisibilityMode);
       await prefs.setStringList(
-          'allowedRadarFriendIds', List<String>.from(_allowedRadarFriendIds));
+          'allowedRadarFriendIds', [..._allowedRadarFriendIds]);
 
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/elnaseh_audience_identity.json');
-      Map<String, dynamic> map = {};
+      var map = {};
       if (await file.exists()) {
         final raw = await file.readAsString();
         if (raw.trim().isNotEmpty) {
           final decoded = jsonDecode(raw);
           if (decoded is Map) {
-            map = Map<String, dynamic>.from(decoded);
+            map = Map.from(decoded);
           }
         }
       }
@@ -865,7 +866,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _initAll() async {
+  Future _initAll() async {
     if (_isDisposed) return;
     final prefs = await SharedPreferences.getInstance();
     if (_isDisposed) return;
@@ -880,10 +881,10 @@ class _RadarScreenState extends State<RadarScreen>
     }
     final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
-      _allowedRadarFriendIds = prefAllowed
-          .map((e) => e.trim().toUpperCase())
-          .where((e) => e.isNotEmpty)
-          .toList();
+      _allowedRadarFriendIds = [
+        for (final e in prefAllowed)
+          if (e.toString().trim().isNotEmpty) e.toString().trim().toUpperCase(),
+      ];
     }
 
     await _syncFriendServiceIds(mergeIntoAllowed: true);
@@ -928,7 +929,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() {});
   }
 
-  Future<void> _applyMeshKey(String? rawKey) async {
+  Future _applyMeshKey(String? rawKey) async {
     if (_isDisposed) return;
     final prefs = await SharedPreferences.getInstance();
     if (_isDisposed) return;
@@ -960,12 +961,12 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _openPairingDialog() async {
+  Future _openPairingDialog() async {
     String generatedKey = _generatePairingKey();
     final pasteCtrl = TextEditingController();
 
     try {
-      await showDialog<void>(
+      await showDialog(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
@@ -1131,7 +1132,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _refreshBattery() async {
+  Future _refreshBattery() async {
     if (_isDisposed) return;
     try {
       final lvl = await _battery.batteryLevel;
@@ -1142,7 +1143,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _pruneOldMessages() {
     final now = DateTime.now().millisecondsSinceEpoch;
     messageLog.removeWhere(
-      (msg) => (now - msg.timestampMs) > _retentionMs,
+      (msg) => (now - (msg as SosMessage).timestampMs) > _retentionMs,
     );
   }
 
@@ -1171,10 +1172,10 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  LinkedHashSet<String> _getRelayedSet(String endpointId) {
+  LinkedHashSet _getRelayedSet(String endpointId) {
     final existing = locallyRelayedByEndpoint[endpointId];
     if (existing != null) return existing;
-    final set = LinkedHashSet<String>();
+    final set = LinkedHashSet();
     locallyRelayedByEndpoint[endpointId] = set;
     return set;
   }
@@ -1194,9 +1195,9 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStoreForward() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final expiredKeys = <String>[];
+    final expiredKeys = [];
     for (final entry in storeForwardQueue.entries) {
-      final pkt = entry.value;
+      final pkt = entry.value as MeshPacket;
       if (ackedMessageIds.contains(pkt.messageId) ||
           (now - pkt.timestampMs) > _storeForwardMaxAgeMs) {
         expiredKeys.add(entry.key);
@@ -1216,7 +1217,7 @@ class _RadarScreenState extends State<RadarScreen>
     storeForwardQueue[pkt.messageId] = _signPacket(pkt);
   }
 
-  Future<void> _sendBytesWithRetry(
+  Future _sendBytesWithRetry(
     String endpointId,
     Uint8List raw, {
     String? relayMessageId,
@@ -1238,7 +1239,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _flushStoreForward({
+  Future _flushStoreForward({
     String? targetEndpoint,
     int batchSize = 10,
   }) async {
@@ -1248,21 +1249,20 @@ class _RadarScreenState extends State<RadarScreen>
       _pruneStoreForward();
       if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
 
-      final eps = targetEndpoint != null
-          ? [targetEndpoint]
-          : List<String>.from(linkedEndpoints);
+      final eps =
+          targetEndpoint != null ? [targetEndpoint] : [...linkedEndpoints];
 
       int sent = 0;
-      for (final rawPkt in storeForwardQueue.values.toList()) {
+      for (final rawPkt in [...storeForwardQueue.values]) {
         if (_isDisposed || sent >= batchSize) break;
-        final pkt = rawPkt;
+        final pkt = rawPkt as MeshPacket;
         if (ackedMessageIds.contains(pkt.messageId)) {
           storeForwardQueue.remove(pkt.messageId);
           continue;
         }
         final signedPkt = _signPacket(pkt);
         for (final ep in eps) {
-          _sendToSpecificEndpoint(ep, signedPkt);
+          _sendToSpecificEndpoint(ep.toString(), signedPkt);
         }
         if (_onlineEnabled &&
             _channel != null &&
@@ -1293,7 +1293,7 @@ class _RadarScreenState extends State<RadarScreen>
     return (now - _lastLocationFetchMs) <= maxAgeMs;
   }
 
-  Future<Position?> _fetchLocation({bool forceFresh = true}) async {
+  Future _fetchLocation({bool forceFresh = true}) async {
     if (_isDisposed) return _myPosition;
     if (!forceFresh && _hasFreshLocation()) {
       return _myPosition;
@@ -1370,7 +1370,7 @@ class _RadarScreenState extends State<RadarScreen>
     _lastDistanceMeters = d;
   }
 
-  Future<void> _startTrackingTarget(String name, LatLng pt) async {
+  Future _startTrackingTarget(String name, LatLng pt) async {
     if (_isDisposed || _trackingStarting) return;
     _trackingStarting = true;
     try {
@@ -1379,7 +1379,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
       if (_isDisposed) return;
       _posSubStarting = true;
-      _posSubCompleter = Completer<void>();
+      _posSubCompleter = Completer();
 
       final bool sameTarget = _trackedName == name &&
           _trackedPoint != null &&
@@ -1451,7 +1451,7 @@ class _RadarScreenState extends State<RadarScreen>
     return 'شمال غرب';
   }
 
-  Future<void> _restartNearby({bool force = false}) async {
+  Future _restartNearby({bool force = false}) async {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!force && (now - _lastRestartMs) < _restartCooldownMs) {
@@ -1568,7 +1568,7 @@ class _RadarScreenState extends State<RadarScreen>
         await _restartNearby(force: shouldCycleMesh);
         if (!_canUpdateUi) return;
       }
-      for (final t in targets.toList()) {
+      for (final t in [...targets]) {
         if (_isDisposed) return;
         final id = t['id'] as String;
         if (!id.startsWith('online_') && !linkedEndpoints.contains(id)) {
@@ -1710,7 +1710,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (status == Status.CONNECTED) {
       knownPeerIds.add(id);
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
-      locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet<String>());
+      locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet());
       _upsertPeer(id: id, name: name, connected: true);
       _addTrust(name, 'قريب', 92, 'متصل قريبا', null);
       _sendPresencePing(targetEndpoint: id);
@@ -1808,7 +1808,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _startOnlineChannel({bool force = false}) async {
+  Future _startOnlineChannel({bool force = false}) async {
     if (_isDisposed ||
         !_onlineEnabled ||
         !_hasActiveKey ||
@@ -1952,10 +1952,11 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed || !_hasActiveKey) return;
     final signedPkt = _signPacket(pkt);
     final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
-    for (final epStr in List<String>.from(linkedEndpoints)) {
+    for (final epStr in [...linkedEndpoints]) {
       if (epStr != skipEpId) {
         unawaited(
-          _sendBytesWithRetry(epStr, raw, relayMessageId: signedPkt.messageId),
+          _sendBytesWithRetry(epStr.toString(), raw,
+              relayMessageId: signedPkt.messageId),
         );
       }
     }
@@ -1998,8 +1999,8 @@ class _RadarScreenState extends State<RadarScreen>
       unawaited(_sendBytesWithRetry(incomingEpId, raw, maxAttempts: 2));
       sent = true;
     } else if (linkedEndpoints.isNotEmpty) {
-      for (final epStr in List<String>.from(linkedEndpoints)) {
-        unawaited(_sendBytesWithRetry(epStr, raw, maxAttempts: 2));
+      for (final epStr in [...linkedEndpoints]) {
+        unawaited(_sendBytesWithRetry(epStr.toString(), raw, maxAttempts: 2));
       }
       sent = true;
     }
@@ -2259,9 +2260,9 @@ class _RadarScreenState extends State<RadarScreen>
     _showNextAlert();
   }
 
-  void _openTargetDetails(Map<String, dynamic> target) {
+  void _openTargetDetails(Map target) {
     final targetId = (target['id'] ?? '').toString();
-    showModalBottomSheet<void>(
+    showModalBottomSheet(
       context: context,
       backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(
@@ -2395,7 +2396,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  Future<void> _playSendAlert() async {
+  Future _playSendAlert() async {
     if (_isDisposed) return;
     _sendSoundTimer?.cancel();
     _sendTorchTimer?.cancel();
@@ -2419,11 +2420,11 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  Future<void> _startReceiveAlert() async {
+  Future _startReceiveAlert() async {
     if (_isDisposed) return;
     _receiveRepeatTimer?.cancel();
     _torchTimer?.cancel();
-    Future<void> ringOnce() async {
+    Future ringOnce() async {
       if (!_dialogOpen || !_canUpdateUi) return;
       try {
         HapticFeedback.heavyImpact();
@@ -2451,7 +2452,7 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
-  Future<void> _stopAlerts() async {
+  Future _stopAlerts() async {
     _sendSoundTimer?.cancel();
     _sendTorchTimer?.cancel();
     _receiveRepeatTimer?.cancel();
@@ -2464,7 +2465,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() => _playingVoice = false);
   }
 
-  Future<void> _toggleVoice(String msgId) async {
+  Future _toggleVoice(String msgId) async {
     if (_isDisposed) return;
     if (_playingVoice) {
       await _voicePlayer.stop().catchError((_) {});
@@ -2473,7 +2474,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (_canUpdateUi) setState(() => _playingVoice = false);
       return;
     }
-    final bytes = voiceCache[msgId];
+    final bytes = voiceCache[msgId] as Uint8List?;
     if (bytes == null || bytes.isEmpty) {
       _showToast('لا يوجد مقطع صوتي');
       return;
@@ -2495,7 +2496,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _closeCurrentAlertDialog(BuildContext ctx) async {
+  Future _closeCurrentAlertDialog(BuildContext ctx) async {
     _dialogOpen = false;
     await _stopAlerts();
     if (ctx.mounted && Navigator.canPop(ctx)) {
@@ -2512,7 +2513,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     _isShowingAlert = true;
     _dialogOpen = true;
-    final msg = pendingSos.removeFirst();
+    final msg = pendingSos.removeFirst() as SosMessage;
     unawaited(_startReceiveAlert());
 
     String infoLine = 'وقت ${_fmtTime(msg.timestampMs)}';
@@ -2536,7 +2537,7 @@ class _RadarScreenState extends State<RadarScreen>
     final hasVoice = voiceCache[msg.id] != null;
 
     try {
-      showDialog<void>(
+      showDialog(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => StatefulBuilder(
@@ -2614,7 +2615,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _sendSos() async {
+  Future _sendSos() async {
     if (_isDisposed || _isSending) return;
     if (!_hasActiveKey) {
       _showToast('يرجى ضبط مفتاح التشفير المشترك أولا قبل إرسال الاستغاثة');
@@ -2634,14 +2635,14 @@ class _RadarScreenState extends State<RadarScreen>
       'تعطل المركبة او تائه في الطريق',
     ];
 
-    Map<String, dynamic>? result;
+    var result = null;
     try {
-      result = await showDialog>(
+      result = await showDialog(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
-            Future<void> toggleRecord() async {
+            Future toggleRecord() async {
               recorder ??= AudioRecorder();
               if (!isRecording) {
                 final ok = await recorder!.hasPermission();
@@ -2837,7 +2838,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
     }
 
-    if (_isDisposed || result == null) return;
+    if (_isDisposed || result is! Map) return;
     final rawText = (result['text'] ?? '').toString();
     final rawVoice = result['voice'] as Uint8List?;
     final cleanText = _sanitizeContent(rawText);
@@ -2904,7 +2905,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _ackStatusLabel(SosMessage m) {
     if (!m.isMine) return 'واردة';
-    final senders = ackSendersByMsg[m.id];
+    final senders = ackSendersByMsg[m.id] as Set?;
     if (ackedMessageIds.contains(m.id) ||
         (senders != null && senders.isNotEmpty)) {
       final count = senders?.length ?? 1;
@@ -2913,10 +2914,10 @@ class _RadarScreenState extends State<RadarScreen>
     return 'بانتظار التأكيد';
   }
 
-  Future<void> _openArchive() async {
+  Future _openArchive() async {
     _pruneOldMessages();
     if (!_canUpdateUi) return;
-    await showDialog<void>(
+    await showDialog(
       context: context,
       builder: (ctx) => _buildDarkDialogShell(
         context: ctx,
@@ -2933,7 +2934,7 @@ class _RadarScreenState extends State<RadarScreen>
               : ListView.builder(
                   itemCount: messageLog.length,
                   itemBuilder: (_, i) {
-                    final m = messageLog[i];
+                    final m = messageLog[i] as SosMessage;
                     final hasV = voiceCache[m.id] != null;
                     final isAcked = ackedMessageIds.contains(m.id);
                     return ListTile(
@@ -3012,7 +3013,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  Future<void> _openSettings() async {
+  Future _openSettings() async {
     await _syncFriendServiceIds(mergeIntoAllowed: false);
     if (!_canUpdateUi) return;
     final nameCtrl = TextEditingController(text: _effectiveName);
@@ -3025,7 +3026,7 @@ class _RadarScreenState extends State<RadarScreen>
     bool saver = _batterySaver;
 
     try {
-      await showDialog<void>(
+      await showDialog(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) => _buildDarkDialogShell(
@@ -3055,7 +3056,7 @@ class _RadarScreenState extends State<RadarScreen>
                     ),
                   ),
                   const SizedBox(height: 6),
-                  DropdownButton<String>(
+                  DropdownButton(
                     value: visMode,
                     isExpanded: true,
                     dropdownColor: _cardDark,
@@ -3075,7 +3076,7 @@ class _RadarScreenState extends State<RadarScreen>
                       ),
                     ],
                     onChanged: (v) {
-                      if (v != null) setLocal(() => visMode = v);
+                      if (v != null) setLocal(() => visMode = v.toString());
                     },
                   ),
                   if (visMode == 'selected') ...[
@@ -3123,7 +3124,7 @@ class _RadarScreenState extends State<RadarScreen>
                     },
                   ),
                   const SizedBox(height: 8),
-                  DropdownButton<int>(
+                  DropdownButton(
                     value: ttl,
                     isExpanded: true,
                     dropdownColor: _cardDark,
@@ -3133,7 +3134,7 @@ class _RadarScreenState extends State<RadarScreen>
                       DropdownMenuItem(value: 20, child: Text('نطاق أقصى')),
                     ],
                     onChanged: (v) {
-                      if (v != null) setLocal(() => ttl = v);
+                      if (v != null) setLocal(() => ttl = v as int);
                     },
                   ),
                   SwitchListTile(
@@ -3177,11 +3178,10 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
-                  final parsedFriendIds = allowedCtrl.text
-                      .split(RegExp(r'[,\s]+'))
-                      .map((e) => e.trim().toUpperCase())
-                      .where((e) => e.isNotEmpty)
-                      .toList();
+                  final parsedFriendIds = [
+                    for (final e in allowedCtrl.text.split(RegExp(r'[,\s]+')))
+                      if (e.trim().isNotEmpty) e.trim().toUpperCase(),
+                  ];
                   await prefs.setString('userName', clean);
                   await prefs.setInt('maxTtl', ttl);
                   await prefs.setBool('onlineRadarEnabled', online);
@@ -3229,7 +3229,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future<void> _openCurrentLocationMap({
+  Future _openCurrentLocationMap({
     LatLng? target,
     String label = 'الهدف',
   }) async {
@@ -3237,7 +3237,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (!_canUpdateUi) return;
     await Navigator.push(
       context,
-      MaterialPageRoute<void>(
+      MaterialPageRoute(
         builder: (_) => _CurrentLocationMapScreen(
           initialPos: _myPosition,
           target: target ?? _trackedPoint,
@@ -3412,7 +3412,8 @@ class _RadarScreenState extends State<RadarScreen>
     final searchText = foundCount == 0
         ? 'جاري المسح'
         : 'قريب: $localCount - عالمي: $onlineCount';
-    final latestMsg = messageLog.isNotEmpty ? messageLog.first : null;
+    final latestMsg =
+        messageLog.isNotEmpty ? messageLog.first as SosMessage : null;
     final media = MediaQuery.of(context);
     final bottomPad =
         max(media.padding.bottom, media.viewPadding.bottom) + 22.0;
@@ -3682,9 +3683,10 @@ class _RadarScreenState extends State<RadarScreen>
                           ],
                         ),
                       ),
-                      for (final t in targets)
+                      for (final rawTarget in targets)
                         Builder(
                           builder: (_) {
+                            final t = rawTarget as Map;
                             final ang = t['angle'] as double;
                             final rad = t['radius'] as double;
                             final conn = (t['connected'] as bool?) ?? false;
@@ -3906,7 +3908,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
     unawaited(_refreshGps());
   }
 
-  Future<void> _refreshGps() async {
+  Future _refreshGps() async {
     if (_locating || !mounted) return;
     setState(() {
       _locating = true;
@@ -3962,7 +3964,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
         ? LatLng(_livePos!.latitude, _livePos!.longitude)
         : targetPoint;
 
-    final markers = <Marker>[];
+    final markers = [];
     if (hasMyPos) {
       markers.add(
         Marker(
@@ -4106,7 +4108,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                               ),
                             ],
                           ),
-                        MarkerLayer(markers: markers),
+                        MarkerLayer(markers: [...markers]),
                       ],
                     ),
             ),
