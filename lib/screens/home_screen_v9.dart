@@ -80,6 +80,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   String _userName = '';
   String _userId = '';
   bool _hasAccountPin = false;
+  bool _isDisposed = false;
   Uint8List? _avatarBytes;
 
   String _radarVisibilityMode = 'all';
@@ -93,6 +94,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final ImagePicker _picker = ImagePicker();
   final FlutterSecureStorage _secureStorage = FlutterSecureStorage();
   final Random _secureRandom = Random.secure();
+  final FriendSyncService _friendSyncService = FriendSyncService();
 
   bool _isSosActive = false;
   bool _isFlashOn = false;
@@ -137,15 +139,21 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } catch (e, st) {
       _logError('initializeAppState.purgePrefs', e, st);
     }
+    if (_isDisposed || !mounted) return;
     await _restoreAdminSession();
+    if (_isDisposed || !mounted) return;
     await _loadAccountSettings();
+    if (_isDisposed || !mounted) return;
     await _fetchCategories();
+    if (_isDisposed || !mounted) return;
     await _loadRadioSettings();
+    if (_isDisposed || !mounted) return;
     await _checkDraftStatus();
   }
 
   @override
   void dispose() {
+    _isDisposed = true;
     _playToken++;
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
@@ -167,16 +175,26 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _showSnack(String message, {Color backgroundColor = _cardDark}) {
-    if (!mounted) return;
+    if (_isDisposed || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), backgroundColor: backgroundColor),
     );
   }
 
+  List<String> _toStringList(List items) {
+    final out = <String>[];
+    for (final x in items) {
+      final s = x.toString().trim();
+      if (s.isNotEmpty) out.add(s);
+    }
+    return out;
+  }
+
   String _currentStationName() {
-    if (_radioFrequencies.isEmpty) return 'راديو';
-    final safeIdx = _activeRadioIndex.clamp(0, _radioFrequencies.length - 1);
-    return _radioFrequencies[safeIdx].toString();
+    final safeFrequencies = _toStringList(_radioFrequencies);
+    if (safeFrequencies.isEmpty) return 'راديو';
+    final safeIdx = _activeRadioIndex.clamp(0, safeFrequencies.length - 1);
+    return safeFrequencies[safeIdx];
   }
 
   List _cleanList(dynamic rawList, {bool sortAlpha = false}) {
@@ -221,7 +239,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       final token = await _secureStorage.read(key: _secAdminSessionKey);
       final adminHash = await _readSecurePinHash(_secAdminPinHashKey);
-      if (token != null && token.trim().isNotEmpty && adminHash != null && mounted) {
+      if (!_isDisposed && token != null && token.trim().isNotEmpty && adminHash != null && mounted) {
         setState(() => _isAdmin = true);
       }
     } catch (e, st) {
@@ -256,6 +274,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
+  Map _upsertPeer(Map existingPeer, {required String id, required String name, required bool isOnlinePeer, required bool radarVisible, required bool friendAllowedMe}) {
+    final updated = {};
+    existingPeer.forEach((k, v) {
+      updated[k.toString()] = v;
+    });
+    final bool previousOnline = (updated['isOnline'] == true);
+    updated['id'] = id;
+    updated['name'] = name;
+    updated['isOnline'] = isOnlinePeer || previousOnline;
+    updated['radarVisible'] = radarVisible;
+    updated['friendAllowedMe'] = friendAllowedMe;
+    return updated;
+  }
+
   Future<void> _syncHomeWithFriendService({
     required String accountId,
     required String accountName,
@@ -264,14 +296,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     required List openRadarFriends,
     required List blockedUsers,
   }) async {
+    if (_isDisposed) return;
     try {
-      final syncSvc = FriendSyncService();
-      final cleanId =
-          accountId.trim().isNotEmpty ? accountId.trim().toUpperCase() : 'NS-6844';
-      final cleanName =
-          accountName.trim().isNotEmpty ? accountName.trim() : 'احمد 12';
+      final cleanId = accountId.trim().isNotEmpty ? accountId.trim().toUpperCase() : 'NS-6844';
+      final cleanName = accountName.trim().isNotEmpty ? accountName.trim() : 'احمد 12';
 
-      syncSvc.updateAccountIdentity(
+      _friendSyncService.updateAccountIdentity(
         accountId: cleanId,
         accountName: cleanName,
       );
@@ -299,15 +329,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ? false
             : (visibilityMode == 'all' ? !isBlocked : isAllowedByEye);
 
-        items.add({
-          'id': fName.toUpperCase(),
-          'name': fName,
-          'radarVisible': visibleNow,
-          'friendAllowedMe': !isBlocked,
-        });
+        items.add(
+          _upsertPeer(
+            {},
+            id: fName.toUpperCase(),
+            name: fName,
+            isOnlinePeer: !isBlocked,
+            radarVisible: visibleNow,
+            friendAllowedMe: !isBlocked,
+          ),
+        );
       }
 
-      await syncSvc.syncFriendsToRadar(
+      await _friendSyncService.syncFriendsToRadar(
         externalFriends: items.isEmpty ? null : items,
       );
     } catch (e, st) {
@@ -346,8 +380,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     required String avatarBase64,
   }) async {
     final normalized = _normalizeAccountName(displayName);
-    if (normalized.isEmpty) return false;
     final activeId = userId.trim().toUpperCase();
+    if (normalized.isEmpty || activeId.isEmpty) return false;
     try {
       return await _firestore.runTransaction((tx) async {
         final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
@@ -355,14 +389,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         if (snap.exists) {
           final data = snap.data();
           final ownerUserId = (data != null ? (data['userId'] ?? '') : '').toString().trim().toUpperCase();
-          if (ownerUserId.isNotEmpty && activeId.isNotEmpty && ownerUserId != activeId) {
+          if (ownerUserId.isNotEmpty && ownerUserId != activeId) {
             return false;
           }
         }
         tx.set(
           docRef,
           {
-            'userId': userId.trim(),
+            'userId': activeId,
             'displayName': displayName.trim(),
             'normalizedName': normalized,
             'avatarBase64': avatarBase64,
@@ -393,6 +427,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _loadAccountSettings() async {
+    if (_isDisposed) return;
     try {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
       final rawIdentity = await GuestIdentityService.instance.readRawIdentity();
@@ -450,7 +485,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         blockedUsers: cleanedBlocked,
       );
 
-      if (mounted) {
+      if (!_isDisposed && mounted) {
         setState(() {
           _userName = resolvedName;
           _userId = resolvedId;
@@ -476,8 +511,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         imageQuality: 75,
         maxWidth: 600,
       );
-      if (file == null) return null;
-      final int byteLen = File(file.path).lengthSync();
+      if (file == null || _isDisposed) return null;
+      final int byteLen = await File(file.path).length();
       if (byteLen > _maxAvatarBytes) {
         _showSnack('حجم الصورة كبير جدا، اختر صورة اصغر من 1.5 ميجابايت', backgroundColor: _sosRed);
         return null;
@@ -489,18 +524,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  List<String> _toStringList(List items) {
-    final out = <String>[];
-    for (final x in items) {
-      final s = x.toString().trim();
-      if (s.isNotEmpty) out.add(s);
-    }
-    return out;
-  }
-
   Future<void> _openFullScreenAccount() async {
     await _loadAccountSettings();
-    if (!mounted) return;
+    if (_isDisposed || !mounted) return;
 
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
@@ -534,6 +560,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   friendInputCtrl.clear();
                 });
               }
+            }
+
+            void removeFriendValue(String friendName) {
+              setScreenState(() {
+                tempFriends.removeWhere((f) => f == friendName);
+                tempOpenRadar.removeWhere((x) => x == friendName);
+              });
+              _showSnack('تمت ازالة $friendName من قائمة الاصدقاء');
             }
 
             void addBlockedValue(String rawVal) {
@@ -604,7 +638,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           avatarBase64: encodedAvatar,
                         );
                         if (!claimed) {
-                          _showSnack('الاسم محجوز او تعذر حجزه حاليا، اختر اسما اخر', backgroundColor: _sosRed);
+                          _showSnack('تعذر حجز الاسم، تاكد من معرف الحساب او اختر اسما اخر', backgroundColor: _sosRed);
                           return;
                         }
 
@@ -641,7 +675,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           blockedUsers: cleanBlocked,
                         );
 
-                        if (mounted) {
+                        if (!_isDisposed && mounted) {
                           setState(() {
                             _userName = cleanName;
                             _avatarBytes = tempAvatar;
@@ -856,7 +890,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                   ),
                                 );
                                 await _loadAccountSettings();
-                                if (context.mounted) {
+                                if (!_isDisposed && context.mounted) {
                                   setScreenState(() {
                                     tempVis = _radarVisibilityMode;
                                     tempFriends = _cleanList(_friendsList, sortAlpha: true);
@@ -942,17 +976,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                       },
                                     ),
                                     TextButton(
-                                      onPressed: () {
-                                        setScreenState(() {
-                                          tempFriends.removeWhere((f) => f == friendName);
-                                          tempOpenRadar.removeWhere((x) => x == friendName);
-                                          if (!tempBlocked.contains(friendName)) {
-                                            tempBlocked.add(friendName);
-                                          }
-                                        });
-                                      },
+                                      onPressed: () => removeFriendValue(friendName),
                                       child: const Text(
-                                        'حظر',
+                                        'ازالة',
                                         style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
                                       ),
                                     ),
@@ -1060,6 +1086,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _checkDraftStatus() async {
+    if (_isDisposed) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final rawDraft = prefs.getString(_postDraftKey);
@@ -1073,7 +1100,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           found = content.isNotEmpty || title.isNotEmpty || imageUrl.isNotEmpty;
         }
       }
-      if (mounted) setState(() => _hasSavedDraft = found);
+      if (!_isDisposed && mounted) setState(() => _hasSavedDraft = found);
     } catch (e, st) {
       _logError('checkDraftStatus', e, st);
     }
@@ -1131,15 +1158,16 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _loadRadioSettings() async {
+    if (_isDisposed) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedList = prefs.getStringList(_radioFreqsKey);
       final savedUrls = prefs.getStringList(_radioUrlsKey);
       final savedIndex = prefs.getInt(_activeRadioIndexKey);
-      if (mounted) {
+      if (!_isDisposed && mounted) {
         setState(() {
-          if (savedList != null && savedList.length == 3) _radioFrequencies = List.from(savedList);
-          if (savedUrls != null && savedUrls.length == 3) _radioUrls = List.from(savedUrls);
+          if (savedList != null && savedList.length == 3) _radioFrequencies = _toStringList(savedList);
+          if (savedUrls != null && savedUrls.length == 3) _radioUrls = _toStringList(savedUrls);
           if (savedIndex != null && savedIndex >= 0 && savedIndex < 3) _activeRadioIndex = savedIndex;
         });
       }
@@ -1166,7 +1194,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     } catch (e, st) {
       _logError('stopRadioPlayback', e, st);
     }
-    if (mounted) {
+    if (!_isDisposed && mounted) {
       setState(() {
         _isRadioActive = false;
         _isRadioLoading = false;
@@ -1175,16 +1203,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _playSelectedRadio(int index) async {
-    if (index < 0 || index >= _radioUrls.length || index >= _radioFrequencies.length) return;
+    final safeUrls = _toStringList(_radioUrls);
+    final safeFreqs = _toStringList(_radioFrequencies);
+    if (index < 0 || index >= safeUrls.length || index >= safeFreqs.length || _isDisposed) return;
+
     final int token = ++_playToken;
-    final String streamUrl = _radioUrls[index].toString().trim();
-    final String stationName = _radioFrequencies[index].toString().trim();
+    final String streamUrl = safeUrls[index];
+    final String stationName = safeFreqs[index];
 
     if (_isSosActive) {
       _playToken++;
       await _performSosToggle();
     }
-    if (token != _playToken) return;
+    if (_isDisposed || token != _playToken) return;
 
     if (mounted) {
       setState(() {
@@ -1195,7 +1226,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
 
     if (streamUrl.isEmpty) {
-      if (token != _playToken) return;
+      if (_isDisposed || token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('ادخل رابط بث للاذاعة: $stationName', backgroundColor: _sosRed);
       return;
@@ -1205,20 +1236,22 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       await _radioPlayer.stop();
       await _radioPlayer.setVolume(1.0);
       await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
-      if (token != _playToken) return;
+      if (_isDisposed || token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('جاري تشغيل اذاعة: $stationName', backgroundColor: _accentBlue);
     } catch (e, st) {
       _logError('playSelectedRadio', e, st);
-      if (token != _playToken) return;
+      if (_isDisposed || token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('تعذر تشغيل بث "$stationName"', backgroundColor: _sosRed);
     }
   }
 
   Future<void> _fetchCategories() async {
+    if (_isDisposed) return;
     try {
       final snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
+      if (_isDisposed) return;
       final fetchedCats = ['الكل'];
       for (final doc in snapshot.docs) {
         final data = doc.data();
@@ -1230,7 +1263,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           }
         }
       }
-      if (mounted) {
+      if (!_isDisposed && mounted) {
         setState(() {
           _dynamicCategories = fetchedCats;
           if (!_dynamicCategories.contains(_selectedCategory)) {
@@ -1291,7 +1324,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   }
                 }
 
-                if (isValid && mounted) {
+                if (isValid && !_isDisposed && mounted) {
                   setState(() => _isAdmin = true);
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -1309,19 +1342,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   void _startFlashLoop() {
     _flashTimer?.cancel();
     _flashTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
-      if (!_isSosActive || _torchBusy) return;
+      if (_isDisposed || !_isSosActive || _torchBusy) return;
       _torchBusy = true;
       try {
         if (_isFlashOn) {
           await TorchLight.disableTorch();
-          if (mounted) {
+          if (!_isDisposed && mounted) {
             setState(() => _isFlashOn = false);
           } else {
             _isFlashOn = false;
           }
         } else {
           await TorchLight.enableTorch();
-          if (mounted) {
+          if (!_isDisposed && mounted) {
             setState(() => _isFlashOn = true);
           } else {
             _isFlashOn = true;
@@ -1336,7 +1369,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _pulseVibration() async {
-    if (!_isSosActive) return;
+    if (_isDisposed || !_isSosActive) return;
     try {
       await Vibration.vibrate(duration: 850);
     } catch (e, st) {
@@ -1348,18 +1381,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     _vibrationTimer?.cancel();
     _pulseVibration();
     _vibrationTimer = Timer.periodic(const Duration(milliseconds: 1050), (_) {
-      if (!_isSosActive) return;
+      if (_isDisposed || !_isSosActive) return;
       _pulseVibration();
     });
   }
 
   Future<void> _performSosToggle() async {
-    if (_isTogglingSos) return;
+    if (_isTogglingSos || _isDisposed) return;
     _isTogglingSos = true;
 
     try {
       if (!_isSosActive) {
         if (_isRadioActive) await _stopRadioPlayback();
+        if (_isDisposed) return;
         if (mounted) setState(() => _isSosActive = true);
 
         try {
@@ -1397,7 +1431,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
         _isFlashOn = false;
         _torchBusy = false;
-        if (mounted) setState(() => _isSosActive = false);
+        if (!_isDisposed && mounted) setState(() => _isSosActive = false);
       }
     } finally {
       _isTogglingSos = false;
@@ -1437,8 +1471,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _openRadioModal() {
-    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i].toString()));
-    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i].toString()));
+    final safeFreqs = _toStringList(_radioFrequencies);
+    final safeUrls = _toStringList(_radioUrls);
+    final nameControllers = List.generate(3, (i) => TextEditingController(text: i < safeFreqs.length ? safeFreqs[i] : ''));
+    final urlControllers = List.generate(3, (i) => TextEditingController(text: i < safeUrls.length ? safeUrls[i] : ''));
     int tempSelected = _activeRadioIndex;
     bool tempActive = _isRadioActive;
 
@@ -1593,16 +1629,16 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         onPressed: () async {
                           final updatedNames = List.generate(3, (i) {
                             final txt = nameControllers[i].text.trim();
-                            return txt.isEmpty ? _radioFrequencies[i].toString() : txt;
+                            return txt.isEmpty ? (i < safeFreqs.length ? safeFreqs[i] : 'قناة ${i + 1}') : txt;
                           });
                           final updatedUrls = List.generate(3, (i) {
                             final txt = urlControllers[i].text.trim();
-                            return txt.isEmpty ? _radioUrls[i].toString() : txt;
+                            return txt.isEmpty ? (i < safeUrls.length ? safeUrls[i] : '') : txt;
                           });
-                          if (mounted) {
+                          if (!_isDisposed && mounted) {
                             setState(() {
-                              _radioFrequencies = updatedNames;
-                              _radioUrls = updatedUrls;
+                              _radioFrequencies = _toStringList(updatedNames);
+                              _radioUrls = _toStringList(updatedUrls);
                               _activeRadioIndex = tempSelected;
                             });
                           }
@@ -1631,6 +1667,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         c.dispose();
       }
     });
+  }
+
+  String _formatCommentDisplay(dynamic rawItem) {
+    if (rawItem is Map) {
+      final text = (rawItem['text'] ?? rawItem['comment'] ?? '').toString().trim();
+      final author = (rawItem['userName'] ?? rawItem['userId'] ?? '').toString().trim();
+      final timeStr = (rawItem['createdAtIso'] ?? '').toString().trim();
+      final parts = <String>[];
+      if (author.isNotEmpty) parts.add(author);
+      if (timeStr.isNotEmpty) parts.add(timeStr);
+      final meta = parts.isNotEmpty ? ' (${parts.join(' - ')})' : '';
+      return '$text$meta'.trim();
+    }
+    return rawItem.toString().trim();
   }
 
   void _showComments(Map post) {
@@ -1664,10 +1714,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         final rawData = snapshot.data?.data();
                         final comments = [];
                         if (rawData != null) {
-                          final rawList = rawData['comments_list'];
-                          if (rawList is List) {
-                            for (final item in rawList) {
-                              comments.add(item.toString());
+                          final rawStructured = rawData['comments_entries'];
+                          if (rawStructured is List && rawStructured.isNotEmpty) {
+                            for (final item in rawStructured) {
+                              final formatted = _formatCommentDisplay(item);
+                              if (formatted.isNotEmpty) comments.add(formatted);
+                            }
+                          } else {
+                            final rawList = rawData['comments_list'];
+                            if (rawList is List) {
+                              for (final item in rawList) {
+                                final formatted = _formatCommentDisplay(item);
+                                if (formatted.isNotEmpty) comments.add(formatted);
+                              }
                             }
                           }
                         }
@@ -1711,7 +1770,16 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         onPressed: () async {
                           final text = commentController.text.trim();
                           if (text.isNotEmpty && postId.isNotEmpty) {
+                            final nowIso = DateTime.now().toUtc().toIso8601String();
+                            final commentEntry = {
+                              'text': text,
+                              'userId': _userId.trim().isNotEmpty ? _userId.trim() : 'guest',
+                              'userName': _userName.trim().isNotEmpty ? _userName.trim() : 'مستخدم',
+                              'createdAtIso': nowIso,
+                              'timestamp': Timestamp.now(),
+                            };
                             await _firestore.collection('announcements').doc(postId).update({
+                              'comments_entries': FieldValue.arrayUnion([commentEntry]),
                               'comments_list': FieldValue.arrayUnion([text]),
                               'comments': FieldValue.increment(1),
                             });
