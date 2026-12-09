@@ -154,6 +154,6 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
       );
     }
 
-    return const HomeScreenV9();
+    return HomeScreenV9();
   }
 }
