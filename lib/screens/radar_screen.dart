@@ -3895,6 +3895,7 @@ class _CurrentLocationMapScreen extends StatefulWidget {
 }
 
 class _CurrentLocationMapScreenState extends State {
+  dynamic get _w => widget;
   final MapController _mapController = MapController();
   Position? _livePos;
   bool _locating = false;
@@ -3903,7 +3904,7 @@ class _CurrentLocationMapScreenState extends State {
   @override
   void initState() {
     super.initState();
-    _livePos = widget.initialPos;
+    _livePos = _w.initialPos as Position?;
     if (_livePos != null) {
       _gpsStatus =
           'موقع حقيقي - دقة ${_livePos!.accuracy.toStringAsFixed(0)} م';
@@ -3959,10 +3960,13 @@ class _CurrentLocationMapScreenState extends State {
 
   @override
   Widget build(BuildContext context) {
+    final LatLng? targetPoint = _w.target as LatLng?;
+    final String targetLabelText = (_w.targetLabel ?? '').toString();
+    final String trendLineText = (_w.trendText ?? '').toString();
     final hasMyPos = _livePos != null;
     final center = hasMyPos
         ? LatLng(_livePos!.latitude, _livePos!.longitude)
-        : widget.target;
+        : targetPoint;
 
     final markers = [];
     if (hasMyPos) {
@@ -3995,16 +3999,16 @@ class _CurrentLocationMapScreenState extends State {
         ),
       );
     }
-    if (widget.target != null) {
+    if (targetPoint != null) {
       markers.add(
         Marker(
-          point: widget.target!,
+          point: targetPoint,
           width: 86,
           height: 54,
           child: Column(
             children: [
               const Icon(Icons.sos, color: Color(0xFFD32F2F), size: 28),
-              Text(widget.targetLabel,
+              Text(targetLabelText,
                   style: const TextStyle(color: Colors.white, fontSize: 10)),
             ],
           ),
@@ -4046,8 +4050,8 @@ class _CurrentLocationMapScreenState extends State {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               color: const Color(0xFF1E1E1E),
               child: Text(
-                widget.target != null
-                    ? 'الطريق إلى ${widget.targetLabel} - ${widget.trendText} - $_gpsStatus'
+                targetPoint != null
+                    ? 'الطريق إلى $targetLabelText - $trendLineText - $_gpsStatus'
                     : _gpsStatus,
                 style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
@@ -4095,13 +4099,13 @@ class _CurrentLocationMapScreenState extends State {
                               'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                           userAgentPackageName: 'com.elnaseh.app',
                         ),
-                        if (hasMyPos && widget.target != null)
+                        if (hasMyPos && targetPoint != null)
                           PolylineLayer(
                             polylines: [
                               Polyline(
                                 points: [
                                   LatLng(_livePos!.latitude, _livePos!.longitude),
-                                  widget.target!,
+                                  targetPoint,
                                 ],
                                 strokeWidth: 3.5,
                                 color: const Color(0xFFD32F2F),
