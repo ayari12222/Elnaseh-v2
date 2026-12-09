@@ -274,7 +274,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  Map _upsertPeer(Map existingPeer, {required String id, required String name, required bool isOnlinePeer, required bool radarVisible, required bool friendAllowedMe}) {
+  Map _upsertPeer(
+    Map existingPeer, {
+    required String id,
+    required String name,
+    required bool isOnlinePeer,
+    required bool radarVisible,
+    required bool friendAllowedMe,
+  }) {
     final updated = {};
     existingPeer.forEach((k, v) {
       updated[k.toString()] = v;
@@ -1669,6 +1676,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
+  String _extractCommentText(dynamic rawItem) {
+    if (rawItem is Map) {
+      return (rawItem['text'] ?? rawItem['comment'] ?? '').toString().trim();
+    }
+    return rawItem.toString().trim();
+  }
+
   String _formatCommentDisplay(dynamic rawItem) {
     if (rawItem is Map) {
       final text = (rawItem['text'] ?? rawItem['comment'] ?? '').toString().trim();
@@ -1713,19 +1727,29 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         }
                         final rawData = snapshot.data?.data();
                         final comments = [];
+                        final seenTexts = <String>{};
+
                         if (rawData != null) {
                           final rawStructured = rawData['comments_entries'];
-                          if (rawStructured is List && rawStructured.isNotEmpty) {
+                          if (rawStructured is List) {
                             for (final item in rawStructured) {
                               final formatted = _formatCommentDisplay(item);
-                              if (formatted.isNotEmpty) comments.add(formatted);
+                              final rawText = _extractCommentText(item).toLowerCase();
+                              if (formatted.isNotEmpty && !seenTexts.contains(rawText)) {
+                                seenTexts.add(rawText);
+                                comments.add(formatted);
+                              }
                             }
-                          } else {
-                            final rawList = rawData['comments_list'];
-                            if (rawList is List) {
-                              for (final item in rawList) {
-                                final formatted = _formatCommentDisplay(item);
-                                if (formatted.isNotEmpty) comments.add(formatted);
+                          }
+
+                          final rawList = rawData['comments_list'];
+                          if (rawList is List) {
+                            for (final item in rawList) {
+                              final formatted = _formatCommentDisplay(item);
+                              final rawText = _extractCommentText(item).toLowerCase();
+                              if (formatted.isNotEmpty && !seenTexts.contains(rawText)) {
+                                seenTexts.add(rawText);
+                                comments.add(formatted);
                               }
                             }
                           }
