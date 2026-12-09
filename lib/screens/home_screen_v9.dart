@@ -354,7 +354,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         final snap = await tx.get(docRef);
         if (snap.exists) {
           final data = snap.data();
-          final ownerUserId = (data?['userId'] ?? '').toString().trim().toUpperCase();
+          final ownerUserId = (data != null ? (data['userId'] ?? '') : '').toString().trim().toUpperCase();
           if (ownerUserId.isNotEmpty && activeId.isNotEmpty && ownerUserId != activeId) {
             return false;
           }
@@ -1663,9 +1663,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         }
                         final rawData = snapshot.data?.data();
                         final comments = [];
-                        if (rawData is Map && rawData['comments_list'] is List) {
-                          for (final item in rawData['comments_list']) {
-                            comments.add(item.toString());
+                        if (rawData != null) {
+                          final rawList = rawData['comments_list'];
+                          if (rawList is List) {
+                            for (final item in rawList) {
+                              comments.add(item.toString());
+                            }
                           }
                         }
 
@@ -1839,7 +1842,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     filteredDocs.add(doc);
                   } else {
                     final rawData = doc.data();
-                    final tag = rawData is Map ? ((rawData['tag']) ?? 'الكل').toString() : 'الكل';
+                    final tag = ((rawData['tag']) ?? 'الكل').toString();
                     if (tag == _selectedCategory) {
                       filteredDocs.add(doc);
                     }
@@ -1859,11 +1862,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     final doc = filteredDocs[index];
                     final rawData = doc.data();
                     final post = {};
-                    if (rawData is Map) {
-                      rawData.forEach((k, v) {
-                        post[k.toString()] = v;
-                      });
-                    }
+                    rawData.forEach((k, v) {
+                      post[k.toString()] = v;
+                    });
                     post['id'] = doc.id;
                     return _buildPost(
                       post,
