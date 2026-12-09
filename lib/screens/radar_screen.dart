@@ -296,7 +296,7 @@ class _RadarScreenState extends State<RadarScreen>
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
   String _radarVisibilityMode = 'all';
-  List<String> _allowedRadarFriendIds = <String>[];
+  List<String> _allowedRadarFriendIds = [];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -515,13 +515,12 @@ class _RadarScreenState extends State<RadarScreen>
     return true;
   }
 
-  List>? _buildExternalFriendsPayload() {
-    final List> friendPayloadItems =
-        >[];
-    for (final String rawId in _allowedRadarFriendIds) {
-      final String cleanId = rawId.trim().toUpperCase();
+  List? _buildExternalFriendsPayload() {
+    final friendPayloadItems = [];
+    for (final rawId in _allowedRadarFriendIds) {
+      final cleanId = rawId.toString().trim().toUpperCase();
       if (cleanId.isNotEmpty) {
-        friendPayloadItems.add(<String, dynamic>{
+        friendPayloadItems.add({
           'id': cleanId,
           'name': cleanId,
           'radarVisible': true,
@@ -545,20 +544,20 @@ class _RadarScreenState extends State<RadarScreen>
       final synced = _friendSyncService.radarFriendIds;
       if (!mergeIntoAllowed || _isDisposed) return;
 
-      final List<String> mergedIds = <String>[];
-      for (final String item in _allowedRadarFriendIds) {
-        final String s = item.trim().toUpperCase();
+      final mergedIds = [];
+      for (final item in _allowedRadarFriendIds) {
+        final s = item.toString().trim().toUpperCase();
         if (s.isNotEmpty && !mergedIds.contains(s)) {
           mergedIds.add(s);
         }
       }
       for (final item in synced) {
-        final String s = item.toString().trim().toUpperCase();
+        final s = item.toString().trim().toUpperCase();
         if (s.isNotEmpty && !mergedIds.contains(s)) {
           mergedIds.add(s);
         }
       }
-      _allowedRadarFriendIds = mergedIds;
+      _allowedRadarFriendIds = List.from(mergedIds);
     } catch (_) {}
   }
 
@@ -569,7 +568,7 @@ class _RadarScreenState extends State<RadarScreen>
       final isMutual = _friendSyncService.canShowMutualPeer(cleanId);
       final syncedIds = _friendSyncService.radarFriendIds;
       final inSynced = syncedIds.any(
-        (id) => id.trim().toUpperCase() == cleanId,
+        (id) => id.toString().trim().toUpperCase() == cleanId,
       );
       if (isMutual) {
         return _allowedRadarFriendIds.contains(cleanId) || inSynced;
@@ -805,10 +804,11 @@ class _RadarScreenState extends State<RadarScreen>
             }
             final rawAllowed = decoded['allowedRadarFriendIds'];
             if (rawAllowed is List) {
-              _allowedRadarFriendIds = rawAllowed
-                  .map((e) => e.toString().trim().toUpperCase())
-                  .where((e) => e.isNotEmpty)
-                  .toList();
+              _allowedRadarFriendIds = List.from(
+                rawAllowed
+                    .map((e) => e.toString().trim().toUpperCase())
+                    .where((e) => e.toString().isNotEmpty),
+              );
             }
           }
         }
@@ -818,18 +818,19 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _saveVisibilityProfile({
     required String mode,
-    required List<String> allowedIds,
+    required List allowedIds,
   }) async {
     _radarVisibilityMode = mode;
-    _allowedRadarFriendIds = allowedIds
-        .map((String e) => e.trim().toUpperCase())
-        .where((String e) => e.isNotEmpty)
-        .toList();
+    _allowedRadarFriendIds = List.from(
+      allowedIds
+          .map((e) => e.toString().trim().toUpperCase())
+          .where((e) => e.toString().isNotEmpty),
+    );
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('radarVisibilityMode', _radarVisibilityMode);
       await prefs.setStringList(
-          'allowedRadarFriendIds', _allowedRadarFriendIds);
+          'allowedRadarFriendIds', List.from(_allowedRadarFriendIds));
 
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/elnaseh_audience_identity.json');
@@ -881,10 +882,11 @@ class _RadarScreenState extends State<RadarScreen>
     }
     final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
-      _allowedRadarFriendIds = prefAllowed
-          .map((e) => e.toString().trim().toUpperCase())
-          .where((e) => e.isNotEmpty)
-          .toList();
+      _allowedRadarFriendIds = List.from(
+        prefAllowed
+            .map((e) => e.toString().trim().toUpperCase())
+            .where((e) => e.toString().isNotEmpty),
+      );
     }
 
     await _syncFriendServiceIds(mergeIntoAllowed: true);
@@ -3175,10 +3177,10 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
-                  final List<String> parsedFriendIds = allowedCtrl.text
+                  final parsedFriendIds = allowedCtrl.text
                       .split(RegExp(r'[,\s]+'))
-                      .map((String e) => e.trim().toUpperCase())
-                      .where((String e) => e.isNotEmpty)
+                      .map((e) => e.trim().toUpperCase())
+                      .where((e) => e.isNotEmpty)
                       .toList();
                   await prefs.setString('userName', clean);
                   await prefs.setInt('maxTtl', ttl);
