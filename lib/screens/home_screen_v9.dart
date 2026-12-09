@@ -22,18 +22,12 @@ import 'social_accounts_screen.dart';
 import '../post_studio_screen.dart';
 import '../services/guest_identity_service.dart';
 
-// ═══════════════════════════════════════════════════════════════
-//  RadioPreset
-// ═══════════════════════════════════════════════════════════════
 class RadioPreset {
   final String name;
   final String url;
   const RadioPreset({required this.name, required this.url});
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  HomeScreenV9
-// ═══════════════════════════════════════════════════════════════
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
   @override
@@ -41,7 +35,6 @@ class HomeScreenV9 extends StatefulWidget {
 }
 
 class _HomeScreenV9State extends State<HomeScreenV9> {
-  // ── Assets & Keys ────────────────────────────────────────────
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
@@ -62,7 +55,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const String _secAdminSessionExpiryKey = 'elnaseh_sec_admin_session_exp_v1';
   static const String _secAdminSessionUidKey = 'elnaseh_sec_admin_session_uid_v1';
 
-  // ── Limits & Durations ───────────────────────────────────────
   static const int _postsPageLimit = 20;
   static const int _maxAvatarBytes = 1500000;
   static const int _maxDecodedImageBytes = 2500000;
@@ -75,7 +67,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const Duration _unusedControllerTtl = Duration(minutes: 1);
   static const Duration _fbTimeout = Duration(seconds: 8);
 
-  // ── Colors ───────────────────────────────────────────────────
   static const Color _bgDark = Color(0xFF0C0F14);
   static const Color _surfaceDark = Color(0xFF151A22);
   static const Color _cardDark = Color(0xFF1D2430);
@@ -83,7 +74,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
 
-  // ── Presets ──────────────────────────────────────────────────
   static const List<RadioPreset> _radioPresets = [
     RadioPreset(name: 'اذاعة القران الكريم - السعودية', url: 'https://stream.radiojar.com/8s5u5t6tvzuvv'),
     RadioPreset(name: 'اذاعة الرياض', url: 'https://stream.radiojar.com/2x5z8n9tvzuvv'),
@@ -105,7 +95,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     'https://radio.mosaiquefm.net/mosalive',
   ];
 
-  // ── State fields ─────────────────────────────────────────────
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
   int _playToken = 0;
@@ -159,9 +148,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   late final Stream<List>> _postsStream;
 
-  // ═══════════════════════════════════════════════════════════
-  //  initState / dispose
-  // ═══════════════════════════════════════════════════════════
   @override
   void initState() {
     super.initState();
@@ -257,9 +243,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     super.dispose();
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Controllers per category
-  // ═══════════════════════════════════════════════════════════
   PageController _controllerForCategory(String category) {
     final existing = _categoryControllers[category];
     if (existing != null) {
@@ -281,9 +264,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Helpers
-  // ═══════════════════════════════════════════════════════════
   void _logError(String tag, Object error, StackTrace stackTrace) {
     debugPrint('[HomeScreenV9][$tag] $error');
     debugPrintStack(stackTrace: stackTrace, label: tag);
@@ -370,9 +350,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Admin session
-  // ═══════════════════════════════════════════════════════════
   String _effectiveOwnerKey() {
     if (_authUid.trim().isNotEmpty) return _authUid.trim();
     if (_userId.trim().isNotEmpty) return _userId.trim().toUpperCase();
@@ -454,9 +431,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Peer merge / friend sync
-  // ═══════════════════════════════════════════════════════════
   Map<String, dynamic> _mergePeerEntry(
     Map<String, dynamic>? existingPeer, {
     required String id,
@@ -537,9 +511,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Claim name
-  // ═══════════════════════════════════════════════════════════
   Future<bool> _claimAccountNameInCloud({
     required String displayName,
     required String userId,
@@ -581,9 +552,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Image validation
-  // ═══════════════════════════════════════════════════════════
   bool _hasValidImageMagicBytes(Uint8List bytes) {
     if (bytes.length < 4) return false;
     if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return true;
@@ -614,9 +582,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Load account settings
-  // ═══════════════════════════════════════════════════════════
   Future<void> _loadAccountSettings() async {
     if (_isDisposed) return;
     try {
@@ -709,9 +674,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Account sheet (full screen)
-  // ═══════════════════════════════════════════════════════════
   Future<void> _openFullScreenAccount() async {
     await _loadAccountSettings();
     if (_isDisposed || !mounted) return;
@@ -1265,9 +1227,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Draft / Post Studio
-  // ═══════════════════════════════════════════════════════════
   Future<void> _checkDraftStatus() async {
     if (_isDisposed) return;
     try {
@@ -1295,9 +1254,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     await _checkDraftStatus();
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Delete post
-  // ═══════════════════════════════════════════════════════════
   Future<void> _deletePost(Map<String, dynamic> post) async {
     final postId = post['id']?.toString();
     if (postId == null || postId.isEmpty) return;
@@ -1385,9 +1341,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Radio settings
-  // ═══════════════════════════════════════════════════════════
   bool _isValidStreamUrl(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return false;
@@ -1503,9 +1456,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Categories
-  // ═══════════════════════════════════════════════════════════
   Future<void> _fetchCategories() async {
     if (_isDisposed) return;
     try {
@@ -1527,9 +1477,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Admin login dialog
-  // ═══════════════════════════════════════════════════════════
   void _showAdminLoginDialog() {
     if (_isDialogOpen || _isDisposed || !mounted) return;
     _isDialogOpen = true;
@@ -1689,9 +1636,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  SOS (Flash & Vibration)
-  // ═══════════════════════════════════════════════════════════
   void _startFlashLoop() {
     _flashTimer?.cancel();
     _flashFailCount = 0;
@@ -1871,9 +1815,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Radio Modal
-  // ═══════════════════════════════════════════════════════════
   void _openRadioModal() {
     final int channelCount = _radioFrequencies.length;
     final nameControllers = List.generate(
@@ -2086,9 +2027,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     });
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Comments Sheet
-  // ═══════════════════════════════════════════════════════════
   String _formatCommentDisplay(dynamic rawItem) {
     if (rawItem is String) return rawItem.trim();
     if (rawItem is Map) {
@@ -2224,9 +2162,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     ).whenComplete(() => commentController.dispose());
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Post Card & Helpers
-  // ═══════════════════════════════════════════════════════════
   Future<void> _toggleLike(Map<String, dynamic> post) async {
     final postId = (post['id'] ?? '').toString().trim();
     if (postId.isEmpty) return;
@@ -2390,9 +2325,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  // ═══════════════════════════════════════════════════════════
-  //  Build Method
-  // ═══════════════════════════════════════════════════════════
   @override
   Widget build(BuildContext context) {
     final String activeStation = _currentStationName();
@@ -2485,7 +2417,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 );
               },
             ),
-            // بطاقة الحساب العائمة
             Positioned(
               top: 10,
               right: 12,
@@ -2512,7 +2443,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 ),
               ),
             ),
-            // مشغل الراديو
             if (_isRadioActive)
               Positioned(
                 top: 10,
@@ -2551,7 +2481,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   ),
                 ),
               ),
-            // أزرار SOS والراديو اليمنى
             Positioned(
               left: 14,
               top: 0,
