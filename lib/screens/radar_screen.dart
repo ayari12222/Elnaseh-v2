@@ -255,8 +255,8 @@ class _RadarScreenState extends State<RadarScreen>
   final linkedEndpoints = [];
   final connectingEndpoints = [];
   final _connectingSinceMs = {};
-  final knownPeerIds = <String>{};
-  final trustedSenderIds = <String>{};
+  final knownPeerIds = LinkedHashSet();
+  final trustedSenderIds = LinkedHashSet();
   final processedIds = LinkedHashSet();
   final processedAckKeys = LinkedHashSet();
   final uploadedOnlineIds = LinkedHashSet();
@@ -1158,7 +1158,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     ackedMessageIds.add(messageId);
     if (senderName != null && senderName.trim().isNotEmpty) {
-      ackSendersByMsg.putIfAbsent(messageId, () => <String>{}).add(senderName);
+      ackSendersByMsg.putIfAbsent(messageId, () => LinkedHashSet()).add(senderName);
     }
   }
 
@@ -2905,7 +2905,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   String _ackStatusLabel(SosMessage m) {
     if (!m.isMine) return 'واردة';
-    final senders = ackSendersByMsg[m.id] as Set?;
+    final senders = ackSendersByMsg[m.id] as LinkedHashSet?;
     if (ackedMessageIds.contains(m.id) ||
         (senders != null && senders.isNotEmpty)) {
       final count = senders?.length ?? 1;
