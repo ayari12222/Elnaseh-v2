@@ -74,6 +74,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
+  int _playToken = 0;
   String _selectedCategory = 'الكل';
   String _userName = '';
   String _userId = '';
@@ -133,6 +134,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   void dispose() {
+    _playToken++;
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
     _pageController.dispose();
@@ -310,29 +312,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   String _normalizeAccountName(String name) {
     return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-  }
-
-  Future<bool> _isAccountNameTakenByOther(String displayName, String currentUserId) async {
-    final normalized = _normalizeAccountName(displayName);
-    if (normalized.isEmpty) return false;
-    try {
-      final doc = await _firestore
-          .collection('elnaseh_usernames')
-          .doc(normalized)
-          .get()
-          .timeout(const Duration(seconds: 6));
-      if (!doc.exists) return false;
-      final data = doc.data();
-      final ownerUserId = (data?['userId'] ?? '').toString().trim().toUpperCase();
-      final activeId = currentUserId.trim().toUpperCase();
-      if (ownerUserId.isNotEmpty && activeId.isNotEmpty && ownerUserId == activeId) {
-        return false;
-      }
-      return true;
-    } catch (e, st) {
-      _logError('isAccountNameTakenByOther', e, st);
-      return false;
-    }
   }
 
   Future<bool> _claimAccountNameInCloud({
@@ -570,12 +549,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           return;
                         }
 
-                        final bool nameTaken = await _isAccountNameTakenByOther(cleanName, _userId);
-                        if (nameTaken) {
-                          _showSnack('هذا الاسم محجوز لحساب اخر، اختر اسما اخر', backgroundColor: _sosRed);
-                          return;
-                        }
-
                         final enteredPin = pinCtrl.text.trim();
                         if (enteredPin.isNotEmpty && enteredPin.length < 4) {
                           _showSnack('الرمز السري يجب ان يكون 4 رموز على الاقل', backgroundColor: _sosRed);
@@ -596,7 +569,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           avatarBase64: encodedAvatar,
                         );
                         if (!claimed) {
-                          _showSnack('تعذر حجز الاسم، تم حجزه من مستخدم اخر', backgroundColor: _sosRed);
+                          _showSnack('الاسم محجوز او تعذر حجزه حاليا، اختر اسما اخر', backgroundColor: _sosRed);
                           return;
                         }
 
@@ -1151,6 +1124,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _stopRadioPlayback() async {
+    _playToken++;
     try {
       await _radioPlayer.stop();
     } catch (e, st) {
@@ -1166,10 +1140,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   Future<void> _playSelectedRadio(int index) async {
     if (index < 0 || index >= _radioUrls.length) return;
+    final int token = ++_playToken;
     final String streamUrl = _radioUrls[index].trim();
     final String stationName = _radioFrequencies[index].trim();
 
     if (_isSosActive) await _performSosToggle();
+    if (token != _playToken) return;
 
     if (mounted) {
       setState(() {
@@ -1180,6 +1156,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     }
 
     if (streamUrl.isEmpty) {
+      if (token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('ادخل رابط بث للاذاعة: $stationName', backgroundColor: _sosRed);
       return;
@@ -1189,10 +1166,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       await _radioPlayer.stop();
       await _radioPlayer.setVolume(1.0);
       await _radioPlayer.play(UrlSource(streamUrl)).timeout(const Duration(seconds: 12));
+      if (token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('جاري تشغيل اذاعة: $stationName', backgroundColor: _accentBlue);
     } catch (e, st) {
       _logError('playSelectedRadio', e, st);
+      if (token != _playToken) return;
       if (mounted) setState(() => _isRadioLoading = false);
       _showSnack('تعذر تشغيل بث "$stationName"', backgroundColor: _sosRed);
     }
