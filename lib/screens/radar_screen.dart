@@ -516,11 +516,12 @@ class _RadarScreenState extends State<RadarScreen>
   }
 
   List>? _buildExternalFriendsPayload() {
-    final List> items = >[];
+    final List> friendPayloadItems =
+        >[];
     for (final String rawId in _allowedRadarFriendIds) {
       final String cleanId = rawId.trim().toUpperCase();
       if (cleanId.isNotEmpty) {
-        items.add(<String, dynamic>{
+        friendPayloadItems.add(<String, dynamic>{
           'id': cleanId,
           'name': cleanId,
           'radarVisible': true,
@@ -528,7 +529,7 @@ class _RadarScreenState extends State<RadarScreen>
         });
       }
     }
-    return items.isEmpty ? null : items;
+    return friendPayloadItems.isEmpty ? null : friendPayloadItems;
   }
 
   Future<void> _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
@@ -544,20 +545,20 @@ class _RadarScreenState extends State<RadarScreen>
       final synced = _friendSyncService.radarFriendIds;
       if (!mergeIntoAllowed || _isDisposed) return;
 
-      final List<String> merged = <String>[];
+      final List<String> mergedIds = <String>[];
       for (final String item in _allowedRadarFriendIds) {
         final String s = item.trim().toUpperCase();
-        if (s.isNotEmpty && !merged.contains(s)) {
-          merged.add(s);
+        if (s.isNotEmpty && !mergedIds.contains(s)) {
+          mergedIds.add(s);
         }
       }
       for (final item in synced) {
         final String s = item.toString().trim().toUpperCase();
-        if (s.isNotEmpty && !merged.contains(s)) {
-          merged.add(s);
+        if (s.isNotEmpty && !mergedIds.contains(s)) {
+          mergedIds.add(s);
         }
       }
-      _allowedRadarFriendIds = merged;
+      _allowedRadarFriendIds = mergedIds;
     } catch (_) {}
   }
 
@@ -3174,7 +3175,7 @@ class _RadarScreenState extends State<RadarScreen>
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
-                  final List<String> parsedAllowed = allowedCtrl.text
+                  final List<String> parsedFriendIds = allowedCtrl.text
                       .split(RegExp(r'[,\s]+'))
                       .map((String e) => e.trim().toUpperCase())
                       .where((String e) => e.isNotEmpty)
@@ -3185,7 +3186,7 @@ class _RadarScreenState extends State<RadarScreen>
                   await prefs.setBool('batterySaver', saver);
                   await _saveVisibilityProfile(
                     mode: visMode,
-                    allowedIds: parsedAllowed,
+                    allowedIds: parsedFriendIds,
                   );
                   await _syncFriendServiceIds(mergeIntoAllowed: true);
                   if (!_canUpdateUi) return;
@@ -3390,9 +3391,6 @@ class _RadarScreenState extends State<RadarScreen>
     _activeTempVoicePath = null;
     _alarmPlayer.dispose().catchError((_) {});
     _voicePlayer.dispose().catchError((_) {});
-    try {
-      _friendSyncService.dispose();
-    } catch (_) {}
     _sweepController.dispose();
     _pulseController.dispose();
     _channel?.unsubscribe().catchError((_) {});
