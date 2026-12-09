@@ -146,7 +146,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _firebaseAuth = FirebaseAuth.instance;
 
-  late final Stream<List>> _postsStream;
+  // تم إصلاح الخطأ هنا: إضافة مسافة بين الأقواس
+  late final Stream<List<Map<String, dynamic>>> _postsStream;
 
   @override
   void initState() {
@@ -158,7 +159,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         .limit(_postsPageLimit)
         .snapshots()
         .map((snap) {
-          final list = >[];
+          final list = <Map<String, dynamic>>[];
           for (final doc in snap.docs) {
             final map = <String, dynamic>{};
             doc.data().forEach((k, v) => map[k.toString()] = v);
@@ -478,7 +479,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         if (n.isNotEmpty) openNormSet.add(n);
       }
 
-      final items = >[];
+      final items = <Map<String, dynamic>>[];
       for (final rawFriend in friends) {
         final fName = rawFriend.trim();
         if (fName.isEmpty) continue;
@@ -2162,25 +2163,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     ).whenComplete(() => commentController.dispose());
   }
 
-  Future<void> _toggleLike(Map<String, dynamic> post) async {
-    final postId = (post['id'] ?? '').toString().trim();
-    if (postId.isEmpty) return;
-    try {
-      await _firestore.collection('announcements').doc(postId).update({
-        'likes': FieldValue.increment(1),
-      });
-    } catch (e, st) {
-      _logError('toggleLike', e, st);
-    }
-  }
-
-  void _sharePost(Map<String, dynamic> post) {
-    final title = (post['title'] ?? '').toString().trim();
-    final content = (post['content'] ?? '').toString().trim();
-    final text = [title, content].where((s) => s.isNotEmpty).join('\n');
-    if (text.isNotEmpty) {
-      Share.share(text);
-    }
+  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed, {required String label}) {
+    return GestureDetector(
+      onTap: onPressed,
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: _cardDark,
+          shape: BoxShape.circle,
+          border: Border.all(color: color.withOpacity(0.5)),
+        ),
+        child: Icon(icon, color: color, size: 20),
+      ),
+    );
   }
 
   Widget _buildPostImage(Map<String, dynamic> post, {required int cacheWidth}) {
@@ -2310,19 +2305,25 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
-  Widget _buildCircleIcon(IconData icon, Color color, VoidCallback onPressed, {required String label}) {
-    return GestureDetector(
-      onTap: onPressed,
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: _cardDark,
-          shape: BoxShape.circle,
-          border: Border.all(color: color.withOpacity(0.5)),
-        ),
-        child: Icon(icon, color: color, size: 20),
-      ),
-    );
+  Future<void> _toggleLike(Map<String, dynamic> post) async {
+    final postId = (post['id'] ?? '').toString().trim();
+    if (postId.isEmpty) return;
+    try {
+      await _firestore.collection('announcements').doc(postId).update({
+        'likes': FieldValue.increment(1),
+      });
+    } catch (e, st) {
+      _logError('toggleLike', e, st);
+    }
+  }
+
+  void _sharePost(Map<String, dynamic> post) {
+    final title = (post['title'] ?? '').toString().trim();
+    final content = (post['content'] ?? '').toString().trim();
+    final text = [title, content].where((s) => s.isNotEmpty).join('\n');
+    if (text.isNotEmpty) {
+      Share.share(text);
+    }
   }
 
   @override
@@ -2390,7 +2391,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<List>>(
+            StreamBuilder<List<Map<String, dynamic>>>(
               stream: _postsStream,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
