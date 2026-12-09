@@ -242,9 +242,9 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxStoreForwardEntries = 180;
   static const int _maxAckedEntries = 1200;
 
-  final targets = [];
-  final linkedEndpoints = [];
-  final connectingEndpoints = [];
+  final targets = >[];
+  final linkedEndpoints = <String>[];
+  final connectingEndpoints = <String>[];
   final _connectingSinceMs = <String, int>{};
   final knownPeerIds = <String>{};
   final trustedSenderIds = <String>{};
@@ -259,7 +259,7 @@ class _RadarScreenState extends State<RadarScreen>
   final storeForwardQueue = <String, MeshPacket>{};
   final onlinePeers = <String, Map<String, dynamic>>{};
   final trustMap = <String, Map<String, dynamic>>{};
-  final List<SosMessage> messageLog = [];
+  final List<SosMessage> messageLog = <SosMessage>[];
   final voiceCache = <String, Uint8List>{};
   final pendingSos = Queue<SosMessage>();
   final _broadcastQueue = Queue<String>();
@@ -283,7 +283,7 @@ class _RadarScreenState extends State<RadarScreen>
   Uint8List? _myAvatarBytes;
   String? _sharedKey;
   String _radarVisibilityMode = 'all';
-  var _allowedRadarFriendIds = [];
+  List<String> _allowedRadarFriendIds = <String>[];
   int _maxTtl = 12;
   int _batteryLevel = 100;
   int _lastRestartMs = 0;
@@ -383,7 +383,7 @@ class _RadarScreenState extends State<RadarScreen>
     required BuildContext context,
     required Widget title,
     required Widget content,
-    required actions,
+    required List<Widget> actions,
     bool barrierDismissible = true,
   }) {
     return Directionality(
@@ -486,7 +486,7 @@ class _RadarScreenState extends State<RadarScreen>
   List>? _buildExternalFriendsPayload() {
     final items = >[];
     for (final rawId in _allowedRadarFriendIds) {
-      final cleanId = rawId.toString().trim().toUpperCase();
+      final cleanId = rawId.trim().toUpperCase();
       if (cleanId.isNotEmpty) {
         items.add({
           'id': cleanId,
@@ -512,15 +512,15 @@ class _RadarScreenState extends State<RadarScreen>
       final synced = _friendSyncService.radarFriendIds;
       if (!mergeIntoAllowed || _isDisposed) return;
 
-      final merged = [];
+      final merged = <String>[];
       for (final item in _allowedRadarFriendIds) {
-        final s = item.toString().trim().toUpperCase();
+        final s = item.trim().toUpperCase();
         if (s.isNotEmpty && !merged.contains(s)) {
           merged.add(s);
         }
       }
       for (final item in synced) {
-        final s = item.toString().trim().toUpperCase();
+        final s = item.trim().toUpperCase();
         if (s.isNotEmpty && !merged.contains(s)) {
           merged.add(s);
         }
@@ -536,7 +536,7 @@ class _RadarScreenState extends State<RadarScreen>
       final isMutual = _friendSyncService.canShowMutualPeer(cleanId);
       final syncedIds = _friendSyncService.radarFriendIds;
       final inSynced = syncedIds.any(
-        (id) => id.toString().trim().toUpperCase() == cleanId,
+        (id) => id.trim().toUpperCase() == cleanId,
       );
       if (isMutual) {
         return _allowedRadarFriendIds.contains(cleanId) || inSynced;
@@ -564,7 +564,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStaleConnectingEndpoints() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final timedOut = [];
+    final timedOut = <String>[];
     _connectingSinceMs.forEach((id, startedAt) {
       if ((now - startedAt) >= _connectTimeoutMs) {
         timedOut.add(id);
@@ -749,8 +749,8 @@ class _RadarScreenState extends State<RadarScreen>
               _radarVisibilityMode = savedMode;
             }
             final rawAllowed = decoded['allowedRadarFriendIds'];
-            if (rawAllowed != null) {
-              _allowedRadarFriendIds = (rawAllowed as Iterable)
+            if (rawAllowed is List) {
+              _allowedRadarFriendIds = rawAllowed
                   .map((e) => e.toString().trim().toUpperCase())
                   .where((e) => e.isNotEmpty)
                   .toList();
@@ -763,18 +763,18 @@ class _RadarScreenState extends State<RadarScreen>
 
   Future<void> _saveVisibilityProfile({
     required String mode,
-    required allowedIds,
+    required List<String> allowedIds,
   }) async {
     _radarVisibilityMode = mode;
-    _allowedRadarFriendIds = (allowedIds as Iterable)
-        .map((e) => e.toString().trim().toUpperCase())
+    _allowedRadarFriendIds = allowedIds
+        .map((e) => e.trim().toUpperCase())
         .where((e) => e.isNotEmpty)
         .toList();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('radarVisibilityMode', _radarVisibilityMode);
       await prefs.setStringList(
-          'allowedRadarFriendIds', _allowedRadarFriendIds.cast<String>());
+          'allowedRadarFriendIds', _allowedRadarFriendIds);
 
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/elnaseh_audience_identity.json');
@@ -827,7 +827,7 @@ class _RadarScreenState extends State<RadarScreen>
     final prefAllowed = prefs.getStringList('allowedRadarFriendIds');
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
       _allowedRadarFriendIds = prefAllowed
-          .map((e) => e.toString().trim().toUpperCase())
+          .map((e) => e.trim().toUpperCase())
           .where((e) => e.isNotEmpty)
           .toList();
     }
@@ -1140,7 +1140,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   void _pruneStoreForward() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final expiredKeys = [];
+    final expiredKeys = <String>[];
     for (final entry in storeForwardQueue.entries) {
       final pkt = entry.value;
       if (ackedMessageIds.contains(pkt.messageId) ||
@@ -1196,7 +1196,7 @@ class _RadarScreenState extends State<RadarScreen>
 
       final eps = targetEndpoint != null
           ? [targetEndpoint]
-          : linkedEndpoints.cast<String>().toList();
+          : linkedEndpoints.toList();
 
       int sent = 0;
       for (final pkt in storeForwardQueue.values.toList()) {
@@ -1860,7 +1860,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed || !_hasActiveKey) return;
     final signedPkt = _signPacket(pkt);
     final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
-    for (final epStr in linkedEndpoints.cast<String>().toList()) {
+    for (final epStr in linkedEndpoints.toList()) {
       if (epStr != skipEpId) {
         unawaited(
           _sendBytesWithRetry(epStr, raw, relayMessageId: signedPkt.messageId),
@@ -1913,7 +1913,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     if (!sent) {
-      for (final epStr in linkedEndpoints.cast<String>().toList()) {
+      for (final epStr in linkedEndpoints.toList()) {
         unawaited(_sendBytesWithRetry(epStr, raw));
       }
     }
@@ -3782,7 +3782,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
         ? LatLng(_livePos!.latitude, _livePos!.longitude)
         : widget.target;
 
-    final markers = [];
+    final markers = <Marker>[];
     if (hasMyPos) {
       markers.add(
         Marker(
@@ -3926,7 +3926,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                               ),
                             ],
                           ),
-                        MarkerLayer(markers: markers.cast<Marker>()),
+                        MarkerLayer(markers: markers),
                       ],
                     ),
             ),
