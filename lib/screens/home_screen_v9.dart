@@ -83,11 +83,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Uint8List? _avatarBytes;
 
   String _radarVisibilityMode = 'all';
-  List<String> _friendsList = <String>[];
-  List<String> _radarOpenFriends = <String>[];
+  List<String> _friendsList = [];
+  List<String> _radarOpenFriends = [];
   bool _allowMessages = true;
   bool _messagesFriendsOnly = false;
-  List<String> _blockedUsers = <String>[];
+  List<String> _blockedUsers = [];
 
   final PageController _pageController = PageController();
   final ImagePicker _picker = ImagePicker();
@@ -103,19 +103,19 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _hasSavedDraft = false;
   bool _isAdmin = false;
 
-  List<String> _radioFrequencies = <String>[
+  List<String> _radioFrequencies = [
     'اذاعة القران الكريم - السعودية',
     'اذاعة الرياض',
     'موزاييك FM - تونس',
   ];
 
-  List<String> _radioUrls = <String>[
+  List<String> _radioUrls = [
     'https://stream.radiojar.com/8s5u5t6tvzuvv',
     'https://stream.radiojar.com/2x5z8n9tvzuvv',
     'https://radio.mosaiquefm.net/mosalive',
   ];
 
-  List<String> _dynamicCategories = <String>['الكل'];
+  List<String> _dynamicCategories = ['الكل'];
 
   Timer? _flashTimer;
   Timer? _vibrationTimer;
@@ -180,7 +180,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   List<String> _cleanList(Iterable<dynamic>? rawList, {bool sortAlpha = false}) {
-    if (rawList == null) return <String>[];
+    if (rawList == null) return [];
     final cleaned = rawList
         .map((e) => e.toString().trim())
         .where((e) => e.isNotEmpty)
@@ -282,7 +282,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           .where((e) => e.isNotEmpty)
           .toSet();
 
-      final items = >[];
+      final items = [];
       for (final rawFriend in friends) {
         final fName = rawFriend.trim();
         if (fName.isEmpty) continue;
@@ -302,7 +302,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       }
 
       await syncSvc.syncFriendsToRadar(
-        externalFriends: items.isEmpty ? null : items,
+        externalFriends: items.isEmpty ? null : List>.from(items),
       );
     } catch (e, st) {
       _logError('syncHomeWithFriendService', e, st);
@@ -343,7 +343,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     if (normalized.isEmpty) return false;
     final activeId = userId.trim().toUpperCase();
     try {
-      return await _firestore.runTransaction<bool>((tx) async {
+      return await _firestore.runTransaction((tx) async {
         final docRef = _firestore.collection('elnaseh_usernames').doc(normalized);
         final snap = await tx.get(docRef);
         if (snap.exists) {
@@ -391,7 +391,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       final account = await GuestIdentityService.instance.loadOrCreateAudienceAccount();
       final rawIdentity = await GuestIdentityService.instance.readRawIdentity();
       final Map<String, dynamic> rawMap =
-          rawIdentity is Map ? Map<String, dynamic>.from(rawIdentity) : <String, dynamic>{};
+          rawIdentity is Map ? Map<String, dynamic>.from(rawIdentity) : {};
       final prefs = await SharedPreferences.getInstance();
 
       String resolvedName = (rawMap['displayName'] ?? account.displayName).toString().trim();
@@ -1200,7 +1200,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Future<void> _fetchCategories() async {
     try {
       final snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
-      final fetchedCats = <String>['الكل'];
+      final fetchedCats = ['الكل'];
       for (final doc in snapshot.docs) {
         final data = doc.data();
         final rawName = data['name'];
@@ -1636,7 +1636,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                   const Divider(color: Colors.white12),
                   Expanded(
-                    child: StreamBuilder<DocumentSnapshot>(
+                    child: StreamBuilder(
                       stream: _firestore.collection('announcements').doc(postId).snapshots(),
                       builder: (context, snapshot) {
                         if (snapshot.connectionState == ConnectionState.waiting) {
@@ -1647,7 +1647,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         final rawComments = dataMap['comments_list'];
                         final comments = rawComments is List
                             ? rawComments.map((e) => e.toString()).toList()
-                            : <String>[];
+                            : [];
 
                         if (comments.isEmpty) {
                           return const Center(child: Text('لا توجد تعليقات بعد', style: TextStyle(color: Colors.white54)));
@@ -1798,7 +1798,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<QuerySnapshot>(
+            StreamBuilder(
               stream: _firestore
                   .collection('announcements')
                   .orderBy('created_at', descending: true)
@@ -1808,11 +1808,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator(color: _accentCyan));
                 }
-                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                final docsList = snapshot.data?.docs ?? const [];
+                if (docsList.isEmpty) {
                   return const Center(child: Text('لا توجد منشورات', style: TextStyle(color: Colors.white70)));
                 }
 
-                final filteredDocs = snapshot.data!.docs.where((doc) {
+                final filteredDocs = docsList.where((doc) {
                   if (_selectedCategory == 'الكل') return true;
                   final rawData = doc.data();
                   final data = rawData is Map ? rawData : const {};
