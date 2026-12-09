@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -91,6 +92,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final PageController _pageController = PageController();
   final ImagePicker _picker = ImagePicker();
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  final Random _secureRandom = Random.secure();
 
   bool _isSosActive = false;
   bool _isFlashOn = false;
@@ -125,11 +127,21 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   @override
   void initState() {
     super.initState();
-    _restoreAdminSession();
-    _loadAccountSettings();
-    _fetchCategories();
-    _loadRadioSettings();
-    _checkDraftStatus();
+    _initializeAppState();
+  }
+
+  Future<void> _initializeAppState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await _purgePlainPinFromPrefs(prefs);
+    } catch (e, st) {
+      _logError('initializeAppState.purgePrefs', e, st);
+    }
+    await _restoreAdminSession();
+    await _loadAccountSettings();
+    await _fetchCategories();
+    await _loadRadioSettings();
+    await _checkDraftStatus();
   }
 
   @override
@@ -159,6 +171,12 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), backgroundColor: backgroundColor),
     );
+  }
+
+  String _currentStationName() {
+    if (_radioFrequencies.isEmpty) return 'راديو';
+    final safeIdx = _activeRadioIndex.clamp(0, _radioFrequencies.length - 1);
+    return _radioFrequencies.elementAtOrNull(safeIdx) ?? 'راديو';
   }
 
   List<String> _cleanList(Iterable<dynamic>? rawList, {bool sortAlpha = false}) {
@@ -210,7 +228,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   Future<void> _persistAdminSession(String adminHash) async {
     try {
-      final sessionVal = sha256.convert(utf8.encode('$adminHash|session')).toString();
+      final nonceBytes = List<int>.generate(32, (_) => _secureRandom.nextInt(256));
+      final nonce = base64UrlEncode(nonceBytes);
+      final sessionVal = sha256.convert(utf8.encode('$adminHash|$_userId|$nonce')).toString();
       await _secureStorage.write(key: _secAdminSessionKey, value: sessionVal);
     } catch (e, st) {
       _logError('persistAdminSession', e, st);
@@ -373,8 +393,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       final Map<String, dynamic> rawMap =
           rawIdentity is Map ? Map<String, dynamic>.from(rawIdentity) : <String, dynamic>{};
       final prefs = await SharedPreferences.getInstance();
-
-      await _purgePlainPinFromPrefs(prefs);
 
       String resolvedName = (rawMap['displayName'] ?? account.displayName).toString().trim();
       if (resolvedName.isEmpty) {
@@ -584,7 +602,6 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         );
 
                         final prefs = await SharedPreferences.getInstance();
-                        await _purgePlainPinFromPrefs(prefs);
                         await prefs.setString(_userNameKey, cleanName);
                         await prefs.setString('userName', cleanName);
                         if (encodedAvatar.isNotEmpty) {
@@ -1139,12 +1156,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _playSelectedRadio(int index) async {
-    if (index < 0 || index >= _radioUrls.length) return;
+    if (index < 0 || index >= _radioUrls.length || index >= _radioFrequencies.length) return;
     final int token = ++_playToken;
-    final String streamUrl = _radioUrls[index].trim();
-    final String stationName = _radioFrequencies[index].trim();
+    final String streamUrl = (_radioUrls.elementAtOrNull(index) ?? '').trim();
+    final String stationName = (_radioFrequencies.elementAtOrNull(index) ?? 'راديو').trim();
 
-    if (_isSosActive) await _performSosToggle();
+    if (_isSosActive) {
+      _playToken++;
+      await _performSosToggle();
+    }
     if (token != _playToken) return;
 
     if (mounted) {
@@ -1179,8 +1199,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   Future<void> _fetchCategories() async {
     try {
-      final QuerySnapshot> snapshot =
-          await _firestore.collection('categories').orderBy('createdAt').get();
+      final snapshot = await _firestore.collection('categories').orderBy('createdAt').get();
       final fetchedCats = <String>['الكل'];
       for (final doc in snapshot.docs) {
         final data = doc.data();
@@ -1399,8 +1418,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _openRadioModal() {
-    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies[i]));
-    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls[i]));
+    final nameControllers = List.generate(3, (i) => TextEditingController(text: _radioFrequencies.elementAtOrNull(i) ?? ''));
+    final urlControllers = List.generate(3, (i) => TextEditingController(text: _radioUrls.elementAtOrNull(i) ?? ''));
     int tempSelected = _activeRadioIndex;
     bool tempActive = _isRadioActive;
 
@@ -1555,11 +1574,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         onPressed: () async {
                           final updatedNames = List.generate(3, (i) {
                             final txt = nameControllers[i].text.trim();
-                            return txt.isEmpty ? _radioFrequencies[i] : txt;
+                            return txt.isEmpty ? (_radioFrequencies.elementAtOrNull(i) ?? '') : txt;
                           });
                           final updatedUrls = List.generate(3, (i) {
                             final txt = urlControllers[i].text.trim();
-                            return txt.isEmpty ? _radioUrls[i] : txt;
+                            return txt.isEmpty ? (_radioUrls.elementAtOrNull(i) ?? '') : txt;
                           });
                           if (mounted) {
                             setState(() {
@@ -1617,13 +1636,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   const Text('التعليقات', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                   const Divider(color: Colors.white12),
                   Expanded(
-                    child: StreamBuilder<DocumentSnapshot>>(
+                    child: StreamBuilder<DocumentSnapshot>(
                       stream: _firestore.collection('announcements').doc(postId).snapshots(),
                       builder: (context, snapshot) {
                         if (snapshot.connectionState == ConnectionState.waiting) {
                           return const Center(child: CircularProgressIndicator(color: _accentCyan));
                         }
-                        final rawComments = snapshot.data?.data()?['comments_list'];
+                        final rawData = snapshot.data?.data();
+                        final dataMap = rawData is Map ? rawData : const {};
+                        final rawComments = dataMap['comments_list'];
                         final comments = rawComments is List
                             ? rawComments.map((e) => e.toString()).toList()
                             : <String>[];
@@ -1689,6 +1710,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   @override
   Widget build(BuildContext context) {
     final String badgeName = _userName;
+    final String activeStation = _currentStationName();
     final mediaQuery = MediaQuery.of(context);
     final int targetCacheWidth = (mediaQuery.size.width * mediaQuery.devicePixelRatio).round();
 
@@ -1776,7 +1798,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<QuerySnapshot>>(
+            StreamBuilder<QuerySnapshot>(
               stream: _firestore
                   .collection('announcements')
                   .orderBy('created_at', descending: true)
@@ -1792,7 +1814,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
                 final filteredDocs = snapshot.data!.docs.where((doc) {
                   if (_selectedCategory == 'الكل') return true;
-                  final data = doc.data();
+                  final rawData = doc.data();
+                  final data = rawData is Map ? rawData : const {};
                   return ((data['tag']) ?? 'الكل').toString() == _selectedCategory;
                 }).toList();
 
@@ -1807,7 +1830,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   itemCount: filteredDocs.length,
                   itemBuilder: (context, index) {
                     final doc = filteredDocs[index];
-                    final post = Map<String, dynamic>.from(doc.data());
+                    final rawData = doc.data();
+                    final post = rawData is Map
+                        ? Map<String, dynamic>.from(rawData)
+                        : <String, dynamic>{};
                     post['id'] = doc.id;
                     return _buildPost(
                       post,
@@ -1890,8 +1916,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         Expanded(
                           child: Text(
                             _isRadioLoading
-                                ? 'جاري تشغيل: ${_radioFrequencies[_activeRadioIndex]}'
-                                : 'الاذاعة: ${_radioFrequencies[_activeRadioIndex]}',
+                                ? 'جاري تشغيل: $activeStation'
+                                : 'الاذاعة: $activeStation',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
@@ -1967,7 +1993,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                               const Icon(Icons.radio, color: Colors.white, size: 20),
                               const SizedBox(height: 2),
                               Text(
-                                _isRadioActive ? _radioFrequencies[_activeRadioIndex] : 'راديو',
+                                _isRadioActive ? activeStation : 'راديو',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
