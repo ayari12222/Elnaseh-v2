@@ -22,13 +22,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:uuid/uuid.dart'; // ✅ أضيف لـ UUID
+import 'package:uuid/uuid.dart';
 
-import '../crypto_helper.dart';
+import '../crypto_helper.dart' hide MeshPacket;
 import '../database_helper.dart';
-import '../models/mesh_packet.dart'; // ✅ أضيف
-import '../security/mesh_crypto.dart'; // ✅ أضيف
-import '../security/trust_store.dart'; // ✅ أضيف
+import '../models/mesh_packet.dart';
+import '../security/mesh_crypto.dart';
+import '../security/trust_store.dart';
 import 'friend_sync_service.dart';
 
 class SosMessage {
@@ -193,7 +193,6 @@ class _RadarScreenState extends State<RadarScreen>
 
   MeshPacket _signPacket(MeshPacket pkt) {
     if (!_hasActiveKey) return pkt;
-    // في التحديث القادم سيتم إضافة التوقيع الرقمي Ed25519 هنا
     return pkt;
   }
 
@@ -742,7 +741,6 @@ class _RadarScreenState extends State<RadarScreen>
     await _syncFriendServiceIds(mergeIntoAllowed: true);
     if (_isDisposed) return;
 
-    // ✅ استخدام UUID v4 بدلاً من slice عشوائي
     _deviceId = prefs.getString('deviceId') ?? const Uuid().v4();
     await prefs.setString('deviceId', _deviceId);
     if (_isDisposed) return;
@@ -1166,7 +1164,6 @@ class _RadarScreenState extends State<RadarScreen>
       final last = await Geolocator.getLastKnownPosition();
       if (last != null && _canUpdateUi) {
         _myPosition = last;
-        // ✅ إصلاح: الاعتماد على وقت القمر الصناعي وليس الهاتف
         _lastLocationFetchMs = last.timestamp.millisecondsSinceEpoch;
         _updateTrend(last);
         _recalculateAllTargetGeo();
@@ -1487,7 +1484,6 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() {});
   }
 
-  // ✅ دالة إضافة الثقة الآمنة
   void _addTrust(
     String name,
     String source,
@@ -1937,7 +1933,6 @@ class _RadarScreenState extends State<RadarScreen>
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
     if (!_isPacketFreshEnough(pkt)) return;
 
-    // ✅ التحقق الأمني الجديد (AuthLevel)
     final body = pkt.canonicalBody();
     final authLevel = MeshCrypto.legacyHmacLevel(
       canonicalBody: body,
@@ -2136,7 +2131,6 @@ class _RadarScreenState extends State<RadarScreen>
             final bearing = current['bearing'] as double?;
             final pt = current['point'] as LatLng?;
             
-            // ✅ قراءة الثقة من المخزن الآمن بالـ senderId
             final entry = trustMap.get(targetId);
             final score = entry?.score ?? (connected ? 85 : 70);
             final status = entry?.status ?? (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
@@ -2303,14 +2297,14 @@ class _RadarScreenState extends State<RadarScreen>
     _receiveRepeatTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!_dialogOpen || !_canUpdateUi) {
         _receiveRepeatTimer?.cancel();
-        _receiveRepeatTimer = null; // ✅ إصلاح: منع تكرار الصوت في الخلفية
+        _receiveRepeatTimer = null;
         return;
       }
       ringOnce();
     });
     _torchTimer = Timer.periodic(const Duration(milliseconds: 550), (_) async {
       if (!_dialogOpen || !_canUpdateUi) {
-        _torchTimer?.cancel(); // ✅ إصلاح: منع وميض الفلاش
+        _torchTimer?.cancel();
         _torchTimer = null;
         await _setTorchSafe(false);
         return;
@@ -2370,14 +2364,13 @@ class _RadarScreenState extends State<RadarScreen>
       final nav = Navigator.of(ctx, rootNavigator: true);
       if (nav.canPop()) nav.pop();
     }
-    await Future.delayed(const Duration(milliseconds: 50)); // ✅ انتظار بسيط لمنع التداخل
+    await Future.delayed(const Duration(milliseconds: 50));
     if (_canUpdateUi && pendingSos.isNotEmpty) {
       _showNextAlert();
     }
   }
 
   void _showNextAlert() {
-    // ✅ إصلاح: منع التداخل مع عمليات الإرسال
     if (_dialogOpen || _isShowingAlert || _isSending || pendingSos.isEmpty || !_canUpdateUi) {
       return;
     }
