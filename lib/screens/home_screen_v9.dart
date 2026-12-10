@@ -466,7 +466,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         if (n.isNotEmpty) openNormSet.add(n);
       }
 
-      final items = >[];
+      final items = [];
       for (final rawFriend in friends) {
         final fName = '$rawFriend'.trim();
         if (fName.isEmpty) continue;
@@ -491,9 +491,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           radarVisible: visibleNow,
           friendAllowedMe: !isBlocked,
         );
-        final typedEntry = <String, dynamic>{};
-        entry.forEach((k, v) => typedEntry['$k'] = v);
-        items.add(typedEntry);
+        items.add(entry);
       }
 
       await _friendSyncService.syncFriendsToRadar(externalFriends: items.isEmpty ? null : items);
