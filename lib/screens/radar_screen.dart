@@ -22,9 +22,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:uuid/uuid.dart'; // ✅ أضيف لـ UUID
 
 import '../crypto_helper.dart';
 import '../database_helper.dart';
+import '../models/mesh_packet.dart'; // ✅ أضيف
+import '../security/mesh_crypto.dart'; // ✅ أضيف
+import '../security/trust_store.dart'; // ✅ أضيف
 import 'friend_sync_service.dart';
 
 class SosMessage {
@@ -49,161 +53,6 @@ class SosMessage {
     this.lng,
     this.isMine = false,
   });
-}
-
-class MeshPacket {
-  final String messageId;
-  final String senderId;
-  final String senderName;
-  final String targetId;
-  final int ttl;
-  final String type;
-  final int timestampMs;
-  final String encryptedPayload;
-  final double? lat;
-  final double? lng;
-  final String? hmac;
-
-  static const int maxRawPacketBytes = 320000;
-
-  const MeshPacket({
-    required this.messageId,
-    required this.senderId,
-    required this.senderName,
-    required this.targetId,
-    required this.ttl,
-    required this.type,
-    required this.timestampMs,
-    required this.encryptedPayload,
-    this.lat,
-    this.lng,
-    this.hmac,
-  });
-
-  static String _clip(String raw, int maxLen, {String fallback = ''}) {
-    if (maxLen <= 0) return fallback;
-    final clean = raw.trim();
-    if (clean.isEmpty) return fallback;
-    if (clean.length <= maxLen) return clean;
-    return clean.substring(0, maxLen);
-  }
-
-  String _canonicalBody() {
-    final map = {
-      'messageId': messageId,
-      'senderId': senderId,
-      'senderName': senderName,
-      'targetId': targetId,
-      'ttl': ttl.toString(),
-      'type': type,
-      'timestampMs': timestampMs.toString(),
-      'encryptedPayload': encryptedPayload,
-      'lat': lat?.toString() ?? '',
-      'lng': lng?.toString() ?? '',
-    };
-    final keys = map.keys.toList()..sort();
-    final buf = StringBuffer();
-    for (final k in keys) {
-      final v = map[k]!;
-      buf.write('$k:${v.length}:$v;');
-    }
-    return buf.toString();
-  }
-
-  String computeHmac(String key) {
-    final digest = Hmac(sha256, utf8.encode(key));
-    return digest.convert(utf8.encode(_canonicalBody())).toString();
-  }
-
-  MeshPacket signed(String? key) {
-    if (key == null || key.isEmpty) return this;
-    return MeshPacket(
-      messageId: messageId,
-      senderId: senderId,
-      senderName: senderName,
-      targetId: targetId,
-      ttl: ttl,
-      type: type,
-      timestampMs: timestampMs,
-      encryptedPayload: encryptedPayload,
-      lat: lat,
-      lng: lng,
-      hmac: computeHmac(key),
-    );
-  }
-
-  bool verifyHmac(String? key) {
-    if (key == null || key.isEmpty) return false;
-    final sig = (hmac ?? '').trim();
-    if (sig.isEmpty) return false;
-    final expected = computeHmac(key);
-    if (sig.length != expected.length) return false;
-    int diff = 0;
-    for (int i = 0; i < sig.length; i++) {
-      diff |= sig.codeUnitAt(i) ^ expected.codeUnitAt(i);
-    }
-    return diff == 0;
-  }
-
-  Map toJson() => {
-        'messageId': messageId,
-        'senderId': senderId,
-        'senderName': senderName,
-        'targetId': targetId,
-        'ttl': ttl,
-        'type': type,
-        'timestampMs': timestampMs,
-        'encryptedPayload': encryptedPayload,
-        'lat': lat,
-        'lng': lng,
-        if (hmac != null) 'hmac': hmac,
-      };
-
-  String encodePacket() => jsonEncode(toJson());
-
-  static MeshPacket? tryDecodePacket(String raw) {
-    if (raw.isEmpty || raw.length > maxRawPacketBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      final map = Map.from(decoded);
-      final msgId = _clip((map['messageId'] ?? '').toString(), 64);
-      final sId = _clip((map['senderId'] ?? '').toString(), 64);
-      final enc = (map['encryptedPayload'] ?? '').toString();
-      final ts = (map['timestampMs'] as num?)?.toInt() ?? 0;
-      if (msgId.isEmpty || sId.isEmpty || enc.isEmpty || ts <= 0) return null;
-      if (enc.length > 200000) return null;
-      final sigRaw = map['hmac'];
-      final sig = sigRaw == null ? null : _clip(sigRaw.toString(), 128);
-      return MeshPacket(
-        messageId: msgId,
-        senderId: sId,
-        senderName: _clip(
-          (map['senderName'] ?? 'مستخدم').toString(),
-          64,
-          fallback: 'مستخدم',
-        ),
-        targetId: _clip(
-          (map['targetId'] ?? 'ALL').toString(),
-          32,
-          fallback: 'ALL',
-        ),
-        ttl: ((map['ttl'] as num?)?.toInt() ?? 1).clamp(0, 30),
-        type: _clip(
-          (map['type'] ?? 'SOS').toString(),
-          16,
-          fallback: 'SOS',
-        ),
-        timestampMs: ts,
-        encryptedPayload: enc,
-        lat: (map['lat'] as num?)?.toDouble(),
-        lng: (map['lng'] as num?)?.toDouble(),
-        hmac: (sig != null && sig.isNotEmpty) ? sig : null,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
 }
 
 class RadarScreen extends StatefulWidget {
@@ -267,7 +116,10 @@ class _RadarScreenState extends State<RadarScreen>
   final locallyRelayedByEndpoint = {};
   final storeForwardQueue = {};
   final onlinePeers = {};
-  final trustMap = {};
+  
+  // ✅ استبدال trustMap ليستخدم النظام الآمن الجديد
+  final TrustStore trustMap = TrustStore();
+  
   final messageLog = [];
   final voiceCache = {};
   final pendingSos = Queue();
@@ -341,7 +193,8 @@ class _RadarScreenState extends State<RadarScreen>
 
   MeshPacket _signPacket(MeshPacket pkt) {
     if (!_hasActiveKey) return pkt;
-    return pkt.signed(_sharedKey);
+    // في التحديث القادم سيتم إضافة التوقيع الرقمي Ed25519 هنا
+    return pkt;
   }
 
   void _enqueueBroadcastPacket(MeshPacket pkt) {
@@ -352,7 +205,7 @@ class _RadarScreenState extends State<RadarScreen>
         !_isOnline) {
       return;
     }
-    final encoded = _signPacket(pkt).encodePacket();
+    final encoded = _signPacket(pkt).encode();
     while (_broadcastQueue.length >= _maxBroadcastQueue) {
       _broadcastQueue.removeFirst();
     }
@@ -693,7 +546,6 @@ class _RadarScreenState extends State<RadarScreen>
       onlinePeers.remove(id);
       targets.removeWhere((t) => t['id'] == 'online_$id');
       if (staleName.isNotEmpty) {
-        trustMap.remove(staleName);
         if (_trackedName == staleName) {
           _trackedName = null;
           _trackedPoint = null;
@@ -890,8 +742,8 @@ class _RadarScreenState extends State<RadarScreen>
     await _syncFriendServiceIds(mergeIntoAllowed: true);
     if (_isDisposed) return;
 
-    _deviceId = prefs.getString('deviceId') ??
-        CryptoHelper.generateRandomKey().substring(0, 8);
+    // ✅ استخدام UUID v4 بدلاً من slice عشوائي
+    _deviceId = prefs.getString('deviceId') ?? const Uuid().v4();
     await prefs.setString('deviceId', _deviceId);
     if (_isDisposed) return;
 
@@ -1281,7 +1133,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed || !_hasActiveKey) return;
     if (_hasRelayedMessage(endpointId, pkt.messageId)) return;
     final signedPkt = _signPacket(pkt);
-    final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
+    final raw = Uint8List.fromList(utf8.encode(signedPkt.encode()));
     unawaited(
       _sendBytesWithRetry(endpointId, raw, relayMessageId: signedPkt.messageId),
     );
@@ -1314,7 +1166,8 @@ class _RadarScreenState extends State<RadarScreen>
       final last = await Geolocator.getLastKnownPosition();
       if (last != null && _canUpdateUi) {
         _myPosition = last;
-        _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
+        // ✅ إصلاح: الاعتماد على وقت القمر الصناعي وليس الهاتف
+        _lastLocationFetchMs = last.timestamp.millisecondsSinceEpoch;
         _updateTrend(last);
         _recalculateAllTargetGeo();
         setState(() {});
@@ -1326,7 +1179,7 @@ class _RadarScreenState extends State<RadarScreen>
       );
       if (_canUpdateUi) {
         _myPosition = pos;
-        _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
+        _lastLocationFetchMs = pos.timestamp.millisecondsSinceEpoch;
         _updateTrend(pos);
         _recalculateAllTargetGeo();
         setState(() {});
@@ -1412,7 +1265,7 @@ class _RadarScreenState extends State<RadarScreen>
         ).listen((p) {
           if (!_canUpdateUi) return;
           _myPosition = p;
-          _lastLocationFetchMs = DateTime.now().millisecondsSinceEpoch;
+          _lastLocationFetchMs = p.timestamp.millisecondsSinceEpoch;
           _updateTrend(p);
           _recalculateAllTargetGeo();
           setState(() {});
@@ -1501,7 +1354,7 @@ class _RadarScreenState extends State<RadarScreen>
           _upsertPeer(id: id, name: cleanName, connected: false);
           if (!existed) {
             _logDebug('Found peer: $cleanName ($id)');
-            _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null);
+            _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null, senderId: id);
             HapticFeedback.selectionClick();
             _showToast('تم العثور على جهاز قريب: $cleanName');
           }
@@ -1634,29 +1487,26 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() {});
   }
 
+  // ✅ دالة إضافة الثقة الآمنة
   void _addTrust(
     String name,
     String source,
     int score,
     String status,
-    LatLng? pt,
-  ) {
+    LatLng? pt, {
+    String senderId = '',
+    AuthLevel authLevel = AuthLevel.legacy,
+  }) {
     final safeName = _sanitizeSenderName(name);
-    if (trustMap.containsKey(safeName)) {
-      trustMap.remove(safeName);
-    }
-    while (trustMap.length >= _maxTrustEntries) {
-      trustMap.remove(trustMap.keys.first);
-    }
-    final prev = trustMap[safeName]?['score'] as int? ?? 45;
-    final prevPt = trustMap[safeName]?['point'] as LatLng?;
-    trustMap[safeName] = {
-      'name': safeName,
-      'source': source,
-      'score': max(prev, score).clamp(0, 100),
-      'status': status,
-      'point': pt ?? prevPt,
-    };
+    final targetId = senderId.isEmpty ? safeName : senderId;
+    
+    trustMap.record(
+      senderId: targetId,
+      displayName: safeName,
+      authLevel: authLevel,
+      score: score,
+      status: status,
+    );
   }
 
   void _onConnectInit(String id, ConnectionInfo info) async {
@@ -1680,7 +1530,7 @@ class _RadarScreenState extends State<RadarScreen>
     final cleanName = _sanitizeSenderName(peerName);
     _upsertPeer(id: id, name: cleanName, connected: false);
     if (!existed) {
-      _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null);
+      _addTrust(cleanName, 'قريب', 70, 'مكتشف قريبا', null, senderId: id);
       HapticFeedback.selectionClick();
       _showToast('تم العثور على جهاز قريب: $cleanName');
     }
@@ -1712,7 +1562,7 @@ class _RadarScreenState extends State<RadarScreen>
       if (!linkedEndpoints.contains(id)) linkedEndpoints.add(id);
       locallyRelayedByEndpoint.putIfAbsent(id, () => LinkedHashSet());
       _upsertPeer(id: id, name: name, connected: true);
-      _addTrust(name, 'قريب', 92, 'متصل قريبا', null);
+      _addTrust(name, 'قريب', 92, 'متصل قريبا', null, senderId: id);
       _sendPresencePing(targetEndpoint: id);
       unawaited(_flushStoreForward(targetEndpoint: id));
     } else {
@@ -1799,7 +1649,7 @@ class _RadarScreenState extends State<RadarScreen>
       ),
     );
     if (targetEndpoint != null) {
-      final raw = Uint8List.fromList(utf8.encode(ping.encodePacket()));
+      final raw = Uint8List.fromList(utf8.encode(ping.encode()));
       unawaited(_sendBytesWithRetry(targetEndpoint, raw, maxAttempts: 1));
       return;
     }
@@ -1833,7 +1683,7 @@ class _RadarScreenState extends State<RadarScreen>
           if (_isDisposed) return;
           final raw = payload['packet'];
           if (raw is String) {
-            final pkt = MeshPacket.tryDecodePacket(raw);
+            final pkt = MeshPacket.tryDecode(raw);
             if (pkt != null) _handlePacket(pkt, fromEpId: null);
           }
         },
@@ -1871,7 +1721,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed || !_hasActiveKey) return;
     if (bytes.isEmpty || bytes.length > MeshPacket.maxRawPacketBytes) return;
     try {
-      final pkt = MeshPacket.tryDecodePacket(utf8.decode(bytes));
+      final pkt = MeshPacket.tryDecode(utf8.decode(bytes));
       if (pkt != null) _handlePacket(pkt, fromEpId: isLocal ? fromId : null);
     } catch (_) {}
   }
@@ -1900,7 +1750,7 @@ class _RadarScreenState extends State<RadarScreen>
         final txt = _sanitizeContent((d['text'] ?? '').toString());
         Uint8List? v;
         final rawV = d['voice'];
-        if (rawV is String && rawV.isNotEmpty) {
+        if (rawV is String && rawV.isNotEmpty && rawV.length <= 600000) {
           final decodedV = base64Decode(rawV);
           if (decodedV.length <= _maxVoiceBytes) {
             v = decodedV;
@@ -1951,7 +1801,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _sendToLocalPeers(MeshPacket pkt, {String? skipEpId}) {
     if (_isDisposed || !_hasActiveKey) return;
     final signedPkt = _signPacket(pkt);
-    final raw = Uint8List.fromList(utf8.encode(signedPkt.encodePacket()));
+    final raw = Uint8List.fromList(utf8.encode(signedPkt.encode()));
     for (final epStr in [...linkedEndpoints]) {
       if (epStr != skipEpId) {
         unawaited(
@@ -1992,7 +1842,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
 
     final signedAck = _signPacket(ack);
-    final raw = Uint8List.fromList(utf8.encode(signedAck.encodePacket()));
+    final raw = Uint8List.fromList(utf8.encode(signedAck.encode()));
     bool sent = false;
 
     if (incomingEpId != null && linkedEndpoints.contains(incomingEpId)) {
@@ -2086,7 +1936,16 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed || !_hasActiveKey) return;
     if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
     if (!_isPacketFreshEnough(pkt)) return;
-    if (!pkt.verifyHmac(_sharedKey)) {
+
+    // ✅ التحقق الأمني الجديد (AuthLevel)
+    final body = pkt.canonicalBody();
+    final authLevel = MeshCrypto.legacyHmacLevel(
+      canonicalBody: body,
+      hmacBase64: pkt.hmac ?? '',
+      sharedKeyBase64: _sharedKey!,
+    );
+
+    if (authLevel == AuthLevel.none) {
       _logDebug('Rejected packet with invalid HMAC: ${pkt.messageId}');
       return;
     }
@@ -2112,6 +1971,8 @@ class _RadarScreenState extends State<RadarScreen>
         86,
         'متصل ونشط',
         pt,
+        senderId: pkt.senderId,
+        authLevel: authLevel,
       );
       if (fromEpId != null &&
           linkedEndpoints.contains(fromEpId) &&
@@ -2142,6 +2003,8 @@ class _RadarScreenState extends State<RadarScreen>
           _isValidLatLng(pkt.lat, pkt.lng)
               ? LatLng(pkt.lat!, pkt.lng!)
               : null,
+          senderId: pkt.senderId,
+          authLevel: authLevel,
         );
         if (_canUpdateUi) {
           setState(() {});
@@ -2163,20 +2026,7 @@ class _RadarScreenState extends State<RadarScreen>
     _markProcessed(pkt.messageId);
 
     if (pkt.ttl > 1) {
-      final relay = _signPacket(
-        MeshPacket(
-          messageId: pkt.messageId,
-          senderId: pkt.senderId,
-          senderName: safeSenderName,
-          targetId: pkt.targetId,
-          ttl: pkt.ttl - 1,
-          type: pkt.type,
-          timestampMs: pkt.timestampMs,
-          encryptedPayload: pkt.encryptedPayload,
-          lat: pkt.lat,
-          lng: pkt.lng,
-        ),
-      );
+      final relay = _signPacket(pkt.copyWith(ttl: pkt.ttl - 1));
       _enqueueStoreForward(relay);
       _sendToLocalPeers(relay, skipEpId: fromEpId);
       if (fromEpId != null) {
@@ -2219,12 +2069,14 @@ class _RadarScreenState extends State<RadarScreen>
       90,
       'أرسل استغاثة',
       pt,
+      senderId: pkt.senderId,
+      authLevel: authLevel,
     );
 
     if (unpacked.voice != null) _cacheVoice(pkt.messageId, unpacked.voice!);
 
     final cleanText = _sanitizeContent(unpacked.text);
-    final body = cleanText.isNotEmpty
+    final bodyContent = cleanText.isNotEmpty
         ? cleanText
         : (unpacked.voice != null ? 'رسالة صوتية طارئة' : '');
 
@@ -2232,7 +2084,7 @@ class _RadarScreenState extends State<RadarScreen>
       id: pkt.messageId,
       sender: safeSenderName,
       ttl: pkt.ttl,
-      content: body,
+      content: bodyContent,
       timestampMs: pkt.timestampMs,
       type: pkt.type,
       lat: pt?.latitude,
@@ -2283,10 +2135,12 @@ class _RadarScreenState extends State<RadarScreen>
             final dist = current['dist'] as double?;
             final bearing = current['bearing'] as double?;
             final pt = current['point'] as LatLng?;
-            final trust = trustMap[name];
-            final score = (trust?['score'] as int?) ?? (connected ? 85 : 70);
-            final status = (trust?['status'] as String?) ??
-                (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
+            
+            // ✅ قراءة الثقة من المخزن الآمن بالـ senderId
+            final entry = trustMap.get(targetId);
+            final score = entry?.score ?? (connected ? 85 : 70);
+            final status = entry?.status ?? (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
+            final authLabel = entry?.authLevel == AuthLevel.strong ? 'موثّق (Ed25519)' : 'HMAC قديم — ثقة محدودة';
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
@@ -2323,6 +2177,13 @@ class _RadarScreenState extends State<RadarScreen>
                               style: const TextStyle(
                                 color: Colors.cyanAccent,
                                 fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              authLabel,
+                              style: TextStyle(
+                                color: entry?.authLevel == AuthLevel.strong ? Colors.greenAccent : Colors.amber, 
+                                fontSize: 10,
                               ),
                             ),
                           ],
@@ -2442,12 +2303,18 @@ class _RadarScreenState extends State<RadarScreen>
     _receiveRepeatTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!_dialogOpen || !_canUpdateUi) {
         _receiveRepeatTimer?.cancel();
+        _receiveRepeatTimer = null; // ✅ إصلاح: منع تكرار الصوت في الخلفية
         return;
       }
       ringOnce();
     });
     _torchTimer = Timer.periodic(const Duration(milliseconds: 550), (_) async {
-      if (!_dialogOpen || !_canUpdateUi) return;
+      if (!_dialogOpen || !_canUpdateUi) {
+        _torchTimer?.cancel(); // ✅ إصلاح: منع وميض الفلاش
+        _torchTimer = null;
+        await _setTorchSafe(false);
+        return;
+      }
       await _setTorchSafe(!_torchOn);
     });
   }
@@ -2499,16 +2366,19 @@ class _RadarScreenState extends State<RadarScreen>
   Future _closeCurrentAlertDialog(BuildContext ctx) async {
     _dialogOpen = false;
     await _stopAlerts();
-    if (ctx.mounted && Navigator.canPop(ctx)) {
-      Navigator.pop(ctx);
+    if (ctx.mounted) {
+      final nav = Navigator.of(ctx, rootNavigator: true);
+      if (nav.canPop()) nav.pop();
     }
+    await Future.delayed(const Duration(milliseconds: 50)); // ✅ انتظار بسيط لمنع التداخل
     if (_canUpdateUi && pendingSos.isNotEmpty) {
       _showNextAlert();
     }
   }
 
   void _showNextAlert() {
-    if (_dialogOpen || _isShowingAlert || pendingSos.isEmpty || !_canUpdateUi) {
+    // ✅ إصلاح: منع التداخل مع عمليات الإرسال
+    if (_dialogOpen || _isShowingAlert || _isSending || pendingSos.isEmpty || !_canUpdateUi) {
       return;
     }
     _isShowingAlert = true;
