@@ -773,11 +773,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 final upperAllowed = cleanOpenRadar
                     .map((e) => _normalizeForSort(e).toUpperCase())
                     .toList();
-                final encodedAvatar = (tempAvatar != null && tempAvatar.isNotEmpty)
-                    ? base64Encode(tempAvatar)
-                    : (_avatarBytes != null && _avatarBytes!.isNotEmpty
-                        ? base64Encode(_avatarBytes!)
-                        : '');
+                final hasTemp = tempAvatar != null && tempAvatar!.isNotEmpty;
+                final hasSaved = _avatarBytes != null && _avatarBytes!.isNotEmpty;
+                final encodedAvatar = hasTemp
+                    ? base64Encode(tempAvatar!)
+                    : (hasSaved ? base64Encode(_avatarBytes!) : '');
 
                 final claimed = await _claimAccountNameInCloud(
                   displayName: cleanName,
@@ -906,7 +906,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                 CircleAvatar(
                                   radius: 42,
                                   backgroundColor: _bgDark,
-                                  backgroundImage: tempAvatar != null ? MemoryImage(tempAvatar) : null,
+                                  backgroundImage: tempAvatar != null ? MemoryImage(tempAvatar!) : null,
                                   child: tempAvatar == null
                                       ? const Icon(Icons.person, color: _accentCyan, size: 42)
                                       : null,
