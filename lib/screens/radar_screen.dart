@@ -7,7 +7,8 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:battery_plus/battery_plus.dart';
-import 'package:crypto/crypto.dart';
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +29,7 @@ import '../crypto_helper.dart' hide MeshPacket;
 import '../database_helper.dart';
 import '../models/mesh_packet.dart';
 import '../security/mesh_crypto.dart';
+import '../security/secure_mesh_key_manager.dart';
 import '../security/trust_store.dart';
 import 'friend_sync_service.dart';
 
@@ -99,11 +101,13 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _maxRelayedPerEndpoint = 500;
   static const int _maxStoreForwardEntries = 180;
   static const int _maxAckedEntries = 1200;
+  static const int _linkAttemptCooldownMs = 15000;
 
   final targets = [];
   final linkedEndpoints = [];
   final connectingEndpoints = [];
   final _connectingSinceMs = {};
+  final Map<String, int> _lastLinkAttemptMs = {};
   final knownPeerIds = LinkedHashSet();
   final trustedSenderIds = LinkedHashSet();
   final processedIds = LinkedHashSet();
@@ -116,10 +120,9 @@ class _RadarScreenState extends State<RadarScreen>
   final locallyRelayedByEndpoint = {};
   final storeForwardQueue = {};
   final onlinePeers = {};
-  
-  // ✅ استبدال trustMap ليستخدم النظام الآمن الجديد
-  final TrustStore trustMap = TrustStore();
-  
+
+  final TrustStore trustMap = TrustStore(strictMode: false);
+
   final messageLog = [];
   final voiceCache = {};
   final pendingSos = Queue();
@@ -133,9 +136,10 @@ class _RadarScreenState extends State<RadarScreen>
   Timer? _receiveRepeatTimer;
   Timer? _torchTimer;
   Timer? _overlayToastTimer;
+  Timer? _uiDebounceTimer;
   OverlayEntry? _activeToastEntry;
   StreamSubscription? _posSub;
-  Completer? _posSubCompleter;
+  Completer<void>? _posSubCompleter;
 
   bool _posSubStarting = false;
   bool _trackingStarting = false;
@@ -171,6 +175,15 @@ class _RadarScreenState extends State<RadarScreen>
   bool _playingVoice = false;
   bool _fetchingLoc = false;
 
+  // ─── هوية Ed25519 ───
+  Uint8List? _ed25519Seed;
+  SimpleKeyPair? _ed25519KeyPair;
+  String? _ed25519PublicKeyB64;
+
+  // ─── كاش HMAC ───
+  final Map<String, String> _hmacCache = {};
+  static const int _maxHmacCacheEntries = 256;
+
   Position? _myPosition;
   LatLng? _trackedPoint;
   String? _trackedName;
@@ -191,9 +204,66 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
+  void _scheduleUiUpdate({int delayMs = 60}) {
+    if (_isDisposed) return;
+    if (delayMs <= 0) {
+      _uiDebounceTimer?.cancel();
+      _uiDebounceTimer = null;
+      if (_canUpdateUi) setState(() {});
+      return;
+    }
+    if (_uiDebounceTimer != null && _uiDebounceTimer!.isActive) return;
+    _uiDebounceTimer = Timer(Duration(milliseconds: delayMs), () {
+      _uiDebounceTimer = null;
+      if (_canUpdateUi) setState(() {});
+    });
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  //  التوقيع — النسخة المتزامنة (HMAC فقط، تحافظ على signature موجود)
+  // ═══════════════════════════════════════════════════════════════
+
   MeshPacket _signPacket(MeshPacket pkt) {
     if (!_hasActiveKey) return pkt;
-    return pkt;
+    try {
+      final body = pkt.canonicalBody();
+      String? hmacB64 = _hmacCache[body];
+      if (hmacB64 == null) {
+        final keyBytes = base64Decode(_sharedKey!);
+        hmacB64 = crypto.Hmac(crypto.sha256, keyBytes)
+            .convert(utf8.encode(body))
+            .toString();
+        while (_hmacCache.length >= _maxHmacCacheEntries) {
+          _hmacCache.remove(_hmacCache.keys.first);
+        }
+        _hmacCache[body] = hmacB64;
+      }
+      return pkt.copyWith(hmac: hmacB64);
+    } catch (e) {
+      _logDebug('HMAC sync failed: $e');
+      return pkt;
+    }
+  }
+
+  Future<MeshPacket> _signPacketAsync(MeshPacket pkt) async {
+    if (!_hasActiveKey) return pkt;
+    final withHmac = _signPacket(pkt);
+
+    if (_ed25519KeyPair != null && _ed25519PublicKeyB64 != null) {
+      try {
+        final sig = await MeshCrypto.signBody(
+          pkt.canonicalBody(),
+          _ed25519KeyPair!,
+        );
+        return withHmac.copyWith(
+          signature: sig,
+          publicKey: _ed25519PublicKeyB64,
+        );
+      } catch (e) {
+        _logDebug('Ed25519 signing failed: $e');
+      }
+    }
+    return withHmac;
   }
 
   void _enqueueBroadcastPacket(MeshPacket pkt) {
@@ -245,18 +315,12 @@ class _RadarScreenState extends State<RadarScreen>
   void _syncSweepAnimationWithSaver() {
     if (_isDisposed) return;
     if (_batterySaver) {
-      if (_sweepController.isAnimating) {
-        _sweepController.stop();
-      }
+      if (_sweepController.isAnimating) _sweepController.stop();
       _sweepController.value = 0.0;
-      if (_pulseController.isAnimating) {
-        _pulseController.stop();
-      }
+      if (_pulseController.isAnimating) _pulseController.stop();
       _pulseController.value = 0.0;
     } else {
-      if (!_sweepController.isAnimating) {
-        _sweepController.repeat();
-      }
+      if (!_sweepController.isAnimating) _sweepController.repeat();
       if (!_pulseController.isAnimating) {
         _pulseController.repeat(reverse: true);
       }
@@ -383,7 +447,7 @@ class _RadarScreenState extends State<RadarScreen>
     return friendPayloadItems.isEmpty ? null : friendPayloadItems;
   }
 
-  Future _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
+  Future<void> _syncFriendServiceIds({bool mergeIntoAllowed = false}) async {
     if (_isDisposed) return;
     try {
       _friendSyncService.updateAccountIdentity(
@@ -399,15 +463,11 @@ class _RadarScreenState extends State<RadarScreen>
       final mergedIds = [];
       for (final item in _allowedRadarFriendIds) {
         final s = item.toString().trim().toUpperCase();
-        if (s.isNotEmpty && !mergedIds.contains(s)) {
-          mergedIds.add(s);
-        }
+        if (s.isNotEmpty && !mergedIds.contains(s)) mergedIds.add(s);
       }
       for (final item in synced) {
         final s = item.toString().trim().toUpperCase();
-        if (s.isNotEmpty && !mergedIds.contains(s)) {
-          mergedIds.add(s);
-        }
+        if (s.isNotEmpty && !mergedIds.contains(s)) mergedIds.add(s);
       }
       _allowedRadarFriendIds = [...mergedIds];
     } catch (_) {}
@@ -436,9 +496,7 @@ class _RadarScreenState extends State<RadarScreen>
   void _markConnecting(String id) {
     final now = DateTime.now().millisecondsSinceEpoch;
     _connectingSinceMs[id] = now;
-    if (!connectingEndpoints.contains(id)) {
-      connectingEndpoints.add(id);
-    }
+    if (!connectingEndpoints.contains(id)) connectingEndpoints.add(id);
   }
 
   void _clearConnecting(String id) {
@@ -450,9 +508,7 @@ class _RadarScreenState extends State<RadarScreen>
     final now = DateTime.now().millisecondsSinceEpoch;
     final timedOut = [];
     _connectingSinceMs.forEach((id, startedAt) {
-      if ((now - startedAt) >= _connectTimeoutMs) {
-        timedOut.add(id);
-      }
+      if ((now - startedAt) >= _connectTimeoutMs) timedOut.add(id);
     });
     for (final id in timedOut) {
       _clearConnecting(id);
@@ -465,27 +521,21 @@ class _RadarScreenState extends State<RadarScreen>
   void _enqueuePendingSos(SosMessage msg) {
     if (pendingSos.length >= _maxPendingSos) {
       final dropped = pendingSos.removeFirst();
-      _logDebug(
-        'pendingSos full ($_maxPendingSos), evicted ${dropped.id} for ${msg.id}',
-      );
+      _logDebug('pendingSos full, evicted ${dropped.id} for ${msg.id}');
     }
     pendingSos.add(msg);
   }
 
-  Future _deleteTempVoiceFile(String? path) async {
+  Future<void> _deleteTempVoiceFile(String? path) async {
     if (path == null || path.isEmpty) return;
     try {
       final f = File(path);
-      if (await f.exists()) {
-        await f.delete();
-      }
+      if (await f.exists()) await f.delete();
     } catch (_) {}
   }
 
   void _recordRepliedPeer(String peerId) {
-    if (_repliedPeerIds.contains(peerId)) {
-      _repliedPeerIds.remove(peerId);
-    }
+    if (_repliedPeerIds.contains(peerId)) _repliedPeerIds.remove(peerId);
     while (_repliedPeerIds.length >= _maxAckedEntries) {
       _repliedPeerIds.remove(_repliedPeerIds.first);
     }
@@ -524,6 +574,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (changed) {
       _recomputeAngles();
+      _scheduleUiUpdate();
     }
   }
 
@@ -533,9 +584,7 @@ class _RadarScreenState extends State<RadarScreen>
     final staleIds = [];
     onlinePeers.forEach((peerId, info) {
       final seenMs = (info['seenMs'] as int?) ?? 0;
-      if ((now - seenMs) > _onlinePeerStaleMs) {
-        staleIds.add(peerId);
-      }
+      if ((now - seenMs) > _onlinePeerStaleMs) staleIds.add(peerId);
     });
     if (staleIds.isEmpty) return;
     bool clearedTracked = false;
@@ -544,14 +593,12 @@ class _RadarScreenState extends State<RadarScreen>
           _sanitizeSenderName((onlinePeers[id]?['name'] ?? '').toString());
       onlinePeers.remove(id);
       targets.removeWhere((t) => t['id'] == 'online_$id');
-      if (staleName.isNotEmpty) {
-        if (_trackedName == staleName) {
-          _trackedName = null;
-          _trackedPoint = null;
-          _lastDistanceMeters = null;
-          _moveTrend = 'انتهت صلاحية تتبع الهدف';
-          clearedTracked = true;
-        }
+      if (staleName.isNotEmpty && _trackedName == staleName) {
+        _trackedName = null;
+        _trackedPoint = null;
+        _lastDistanceMeters = null;
+        _moveTrend = 'انتهت صلاحية تتبع الهدف';
+        clearedTracked = true;
       }
     }
     if (clearedTracked) {
@@ -559,10 +606,10 @@ class _RadarScreenState extends State<RadarScreen>
       _posSub = null;
     }
     _recomputeAngles();
-    if (_canUpdateUi) setState(() {});
+    _scheduleUiUpdate(delayMs: 0);
   }
 
-  Future _setTorchSafe(bool enable) async {
+  Future<void> _setTorchSafe(bool enable) async {
     if (_torchBusy) return;
     _torchBusy = true;
     try {
@@ -618,7 +665,44 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _loadIdentityProfile() async {
+  // ═══════════════════════════════════════════════════════════════
+  //  هوية Ed25519
+  // ═══════════════════════════════════════════════════════════════
+
+  Future<void> _initEd25519Identity() async {
+    if (_isDisposed) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedSeed = prefs.getString('ed25519Seed');
+
+      if (savedSeed != null && savedSeed.isNotEmpty) {
+        try {
+          final bytes = base64Decode(savedSeed);
+          if (bytes.length == 32) {
+            _ed25519Seed = Uint8List.fromList(bytes);
+          }
+        } catch (_) {
+          _ed25519Seed = null;
+        }
+      }
+
+      _ed25519Seed ??= MeshCrypto.generateSeed();
+      await prefs.setString('ed25519Seed', base64Encode(_ed25519Seed!));
+
+      _ed25519KeyPair = await MeshCrypto.loadIdentity(seed: _ed25519Seed!);
+      _ed25519PublicKeyB64 =
+          await MeshCrypto.publicKeyBase64(_ed25519KeyPair!);
+
+      _logDebug('Ed25519 identity ready: $_ed25519PublicKeyB64');
+    } catch (e) {
+      _logDebug('Failed to init Ed25519: $e');
+      _ed25519Seed = null;
+      _ed25519KeyPair = null;
+      _ed25519PublicKeyB64 = null;
+    }
+  }
+
+  Future<void> _loadIdentityProfile() async {
     if (_isDisposed) return;
     try {
       final dir = await getApplicationDocumentsDirectory();
@@ -629,10 +713,10 @@ class _RadarScreenState extends State<RadarScreen>
           final decoded = jsonDecode(raw);
           if (decoded is Map) {
             final name = (decoded['displayName'] ?? '').toString().trim();
-            if (name.isNotEmpty) {
-              _userName = name;
-            }
-            final avatarRaw = (decoded['avatarBase64'] ?? '').toString().trim();
+            if (name.isNotEmpty) _userName = name;
+
+            final avatarRaw =
+                (decoded['avatarBase64'] ?? '').toString().trim();
             if (avatarRaw.isNotEmpty) {
               try {
                 final clean = avatarRaw.contains(',')
@@ -646,6 +730,7 @@ class _RadarScreenState extends State<RadarScreen>
                 _myAvatarBytes = null;
               }
             }
+
             final savedMode =
                 (decoded['radarVisibilityMode'] ?? '').toString().trim();
             if (savedMode == 'all' ||
@@ -653,6 +738,7 @@ class _RadarScreenState extends State<RadarScreen>
                 savedMode == 'none') {
               _radarVisibilityMode = savedMode;
             }
+
             final rawAllowed = decoded['allowedRadarFriendIds'];
             if (rawAllowed != null) {
               _allowedRadarFriendIds = [
@@ -667,7 +753,7 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  Future _saveVisibilityProfile({
+  Future<void> _saveVisibilityProfile({
     required String mode,
     required allowedIds,
   }) async {
@@ -689,9 +775,7 @@ class _RadarScreenState extends State<RadarScreen>
         final raw = await file.readAsString();
         if (raw.trim().isNotEmpty) {
           final decoded = jsonDecode(raw);
-          if (decoded is Map) {
-            map = Map.from(decoded);
-          }
+          if (decoded is Map) map = Map.from(decoded);
         }
       }
       map['radarVisibilityMode'] = _radarVisibilityMode;
@@ -717,7 +801,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _initAll() async {
+  Future<void> _initAll() async {
     if (_isDisposed) return;
     final prefs = await SharedPreferences.getInstance();
     if (_isDisposed) return;
@@ -734,7 +818,8 @@ class _RadarScreenState extends State<RadarScreen>
     if (prefAllowed != null && prefAllowed.isNotEmpty) {
       _allowedRadarFriendIds = [
         for (final e in prefAllowed)
-          if (e.toString().trim().isNotEmpty) e.toString().trim().toUpperCase(),
+          if (e.toString().trim().isNotEmpty)
+            e.toString().trim().toUpperCase(),
       ];
     }
 
@@ -745,8 +830,22 @@ class _RadarScreenState extends State<RadarScreen>
     await prefs.setString('deviceId', _deviceId);
     if (_isDisposed) return;
 
-    final pairedKey = (prefs.getString('pairedMeshKey') ?? '').trim();
-    _sharedKey = pairedKey.isNotEmpty ? pairedKey : null;
+    await _initEd25519Identity();
+    if (_isDisposed) return;
+
+    _sharedKey = await SecureMeshKeyManager.loadKey();
+    if (_isDisposed) return;
+
+    if (_sharedKey == null) {
+      final legacy = (prefs.getString('pairedMeshKey') ?? '').trim();
+      if (legacy.isNotEmpty && CryptoHelper.isValidKeyLength(legacy)) {
+        _sharedKey = legacy;
+        try {
+          await SecureMeshKeyManager.saveKey(legacy);
+          await prefs.remove('pairedMeshKey');
+        } catch (_) {}
+      }
+    }
 
     _maxTtl = max(10, prefs.getInt('maxTtl') ?? 12);
     _onlineEnabled = prefs.getBool('onlineRadarEnabled') ?? true;
@@ -776,34 +875,44 @@ class _RadarScreenState extends State<RadarScreen>
       unawaited(_startOnlineChannel(force: true));
     }
     _startHealthTimer();
-    if (_canUpdateUi) setState(() {});
+    _scheduleUiUpdate(delayMs: 0);
   }
 
-  Future _applyMeshKey(String? rawKey) async {
-    if (_isDisposed) return;
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _applyMeshKey(String? rawKey) async {
     if (_isDisposed) return;
     _onlineFailStreak = 0;
     _nextOnlineRetryAtMs = 0;
+
     if (rawKey != null && rawKey.trim().isNotEmpty) {
       final normalized = _normalizeKey(rawKey);
       if (normalized.isEmpty) {
-        _showToast('المفتاح قصير أو غير صالح 16 حرفا على الأقل');
+        _showToast('المفتاح قصير أو غير صالح (16 حرفاً على الأقل)');
         return;
       }
       _sharedKey = normalized;
-      await prefs.setString('pairedMeshKey', normalized);
+      try {
+        await SecureMeshKeyManager.saveKey(normalized);
+      } catch (e) {
+        _logDebug('Failed to save secure key: $e');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('pairedMeshKey');
       _showToast('تم تفعيل مفتاح التشفير للمدى العالمي');
     } else {
       _sharedKey = null;
+      try {
+        await SecureMeshKeyManager.clearKey();
+      } catch (_) {}
+      final prefs = await SharedPreferences.getInstance();
       await prefs.remove('pairedMeshKey');
       await _channel?.unsubscribe().catchError((_) {});
       _channel = null;
       _isOnline = false;
       _showToast('تم إزالة مفتاح التشفير الخاص');
     }
+    _hmacCache.clear();
     if (_isDisposed) return;
-    if (_canUpdateUi) setState(() {});
+    _scheduleUiUpdate(delayMs: 0);
     await _restartNearby(force: true);
     if (_isDisposed) return;
     if (_onlineEnabled && _hasActiveKey) {
@@ -811,7 +920,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _openPairingDialog() async {
+  Future<void> _openPairingDialog() async {
     String generatedKey = _generatePairingKey();
     final pasteCtrl = TextEditingController();
 
@@ -837,8 +946,8 @@ class _RadarScreenState extends State<RadarScreen>
                   children: [
                     Text(
                       _hasActiveKey
-                          ? 'الحالة: مفتاح تشفير خاص مفعل قريب زائد بوابة عالمية'
-                          : 'الحالة: لا يوجد مفتاح مفعل التشفير غير مهيأ بعد',
+                          ? 'الحالة: مفتاح تشفير خاص مفعل'
+                          : 'الحالة: لا يوجد مفتاح مفعل',
                       style: TextStyle(
                         color: _hasActiveKey
                             ? Colors.lightGreenAccent
@@ -858,9 +967,20 @@ class _RadarScreenState extends State<RadarScreen>
                           ),
                         ),
                       ),
+                    if (_ed25519PublicKeyB64 != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          'هوية Ed25519: ${_ed25519PublicKeyB64!.substring(0, 16)}...',
+                          style: const TextStyle(
+                            color: Colors.greenAccent,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     const Text(
-                      'ولد مفتاحا عشوائيا جديدا لمشاركته بأمان مع أجهزتك، أو الصق مفتاحا مشتركا لربط الأجهزة محليا وعالميا:',
+                      'ولد مفتاحاً عشوائياً جديداً لمشاركته بأمان، أو الصق مفتاحاً مشتركاً:',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
@@ -901,9 +1021,9 @@ class _RadarScreenState extends State<RadarScreen>
                             icon: const Icon(Icons.copy,
                                 color: Colors.lightGreenAccent, size: 18),
                             onPressed: () {
-                              Clipboard.setData(
-                                  ClipboardData(text: generatedKey));
-                              _showToast('تم نسخ المفتاح العشوائي');
+                              SecureMeshKeyManager.copyWithAutoClear(
+                                  generatedKey);
+                              _showToast('تم نسخ المفتاح (يُمسح بعد 20 ثانية)');
                             },
                           ),
                         ],
@@ -914,8 +1034,7 @@ class _RadarScreenState extends State<RadarScreen>
                       controller: pasteCtrl,
                       obscureText: true,
                       onChanged: (_) => setLocal(() {}),
-                      style:
-                          const TextStyle(color: Colors.white, fontSize: 12),
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
                         hintText: 'الصق مفتاح التشفير هنا',
                         hintStyle: const TextStyle(color: Colors.white38),
@@ -923,7 +1042,8 @@ class _RadarScreenState extends State<RadarScreen>
                           icon: const Icon(Icons.paste,
                               color: Colors.cyanAccent, size: 20),
                           onPressed: () async {
-                            final data = await Clipboard.getData('text/plain');
+                            final data =
+                                await Clipboard.getData('text/plain');
                             if (data?.text != null &&
                                 data!.text!.trim().isNotEmpty) {
                               pasteCtrl.text = data.text!.trim();
@@ -937,7 +1057,7 @@ class _RadarScreenState extends State<RadarScreen>
                       const Padding(
                         padding: EdgeInsets.only(top: 6),
                         child: Text(
-                          'تحذير: المفتاح المدخل قصير نسبيا؛ يفضل مفتاح عشوائي أطول 24 حرفا أو أكثر لأمان أقوى.',
+                          'تحذير: المفتاح قصير نسبياً؛ يفضل مفتاح عشوائي أطول.',
                           style: TextStyle(
                               color: Colors.amberAccent, fontSize: 11),
                         ),
@@ -982,11 +1102,14 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _refreshBattery() async {
+  Future<void> _refreshBattery() async {
     if (_isDisposed) return;
     try {
       final lvl = await _battery.batteryLevel;
-      if (_canUpdateUi) setState(() => _batteryLevel = lvl);
+      if (_canUpdateUi && lvl != _batteryLevel) {
+        _batteryLevel = lvl;
+        _scheduleUiUpdate();
+      }
     } catch (_) {}
   }
 
@@ -1008,14 +1131,14 @@ class _RadarScreenState extends State<RadarScreen>
     }
     ackedMessageIds.add(messageId);
     if (senderName != null && senderName.trim().isNotEmpty) {
-      ackSendersByMsg.putIfAbsent(messageId, () => LinkedHashSet()).add(senderName);
+      ackSendersByMsg
+          .putIfAbsent(messageId, () => LinkedHashSet())
+          .add(senderName);
     }
   }
 
   void _cacheVoice(String id, Uint8List bytes) {
-    if (voiceCache.containsKey(id)) {
-      voiceCache.remove(id);
-    }
+    if (voiceCache.containsKey(id)) voiceCache.remove(id);
     voiceCache[id] = bytes;
     while (voiceCache.length > _maxVoiceCacheEntries) {
       voiceCache.remove(voiceCache.keys.first);
@@ -1064,10 +1187,10 @@ class _RadarScreenState extends State<RadarScreen>
     while (storeForwardQueue.length >= _maxStoreForwardEntries) {
       storeForwardQueue.remove(storeForwardQueue.keys.first);
     }
-    storeForwardQueue[pkt.messageId] = _signPacket(pkt);
+    storeForwardQueue[pkt.messageId] = pkt;
   }
 
-  Future _sendBytesWithRetry(
+  Future<void> _sendBytesWithRetry(
     String endpointId,
     Uint8List raw, {
     String? relayMessageId,
@@ -1089,7 +1212,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _flushStoreForward({
+  Future<void> _flushStoreForward({
     String? targetEndpoint,
     int batchSize = 10,
   }) async {
@@ -1099,9 +1222,7 @@ class _RadarScreenState extends State<RadarScreen>
       _pruneStoreForward();
       if (!_hasActiveKey || storeForwardQueue.isEmpty) return;
 
-      final eps =
-          targetEndpoint != null ? [targetEndpoint] : [...linkedEndpoints];
-
+      final eps = targetEndpoint != null ? [targetEndpoint] : [...linkedEndpoints];
       int sent = 0;
       for (final rawPkt in [...storeForwardQueue.values]) {
         if (_isDisposed || sent >= batchSize) break;
@@ -1143,11 +1264,9 @@ class _RadarScreenState extends State<RadarScreen>
     return (now - _lastLocationFetchMs) <= maxAgeMs;
   }
 
-  Future _fetchLocation({bool forceFresh = true}) async {
+  Future<Position?> _fetchLocation({bool forceFresh = true}) async {
     if (_isDisposed) return _myPosition;
-    if (!forceFresh && _hasFreshLocation()) {
-      return _myPosition;
-    }
+    if (!forceFresh && _hasFreshLocation()) return _myPosition;
     if (_fetchingLoc) return _myPosition;
     _fetchingLoc = true;
     try {
@@ -1167,7 +1286,7 @@ class _RadarScreenState extends State<RadarScreen>
         _lastLocationFetchMs = last.timestamp.millisecondsSinceEpoch;
         _updateTrend(last);
         _recalculateAllTargetGeo();
-        setState(() {});
+        _scheduleUiUpdate();
       }
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy:
@@ -1179,7 +1298,7 @@ class _RadarScreenState extends State<RadarScreen>
         _lastLocationFetchMs = pos.timestamp.millisecondsSinceEpoch;
         _updateTrend(pos);
         _recalculateAllTargetGeo();
-        setState(() {});
+        _scheduleUiUpdate();
       }
       return pos;
     } catch (_) {
@@ -1220,8 +1339,12 @@ class _RadarScreenState extends State<RadarScreen>
     _lastDistanceMeters = d;
   }
 
-  Future _startTrackingTarget(String name, LatLng pt) async {
-    if (_isDisposed || _trackingStarting) return;
+  Future<void> _startTrackingTarget(String name, LatLng pt) async {
+    if (_isDisposed) return;
+    if (_trackingStarting) {
+      _showToast('تتبع هدف آخر قيد التشغيل — انتظر لحظة');
+      return;
+    }
     _trackingStarting = true;
     try {
       if (_posSubStarting && _posSubCompleter != null) {
@@ -1229,7 +1352,7 @@ class _RadarScreenState extends State<RadarScreen>
       }
       if (_isDisposed) return;
       _posSubStarting = true;
-      _posSubCompleter = Completer();
+      _posSubCompleter = Completer<void>();
 
       final bool sameTarget = _trackedName == name &&
           _trackedPoint != null &&
@@ -1242,13 +1365,12 @@ class _RadarScreenState extends State<RadarScreen>
         _lastDistanceMeters = null;
         _moveTrend = 'جاري حساب المسافة والاتجاه';
       }
-      if (_canUpdateUi) setState(() {});
+      _scheduleUiUpdate();
 
       await _fetchLocation(forceFresh: !sameTarget);
       if (!_canUpdateUi) return;
-      if (_myPosition != null) {
-        _updateTrend(_myPosition!);
-      }
+      if (_myPosition != null) _updateTrend(_myPosition!);
+
       if (_posSub == null || !sameTarget) {
         await _posSub?.cancel();
         _posSub = null;
@@ -1265,10 +1387,10 @@ class _RadarScreenState extends State<RadarScreen>
           _lastLocationFetchMs = p.timestamp.millisecondsSinceEpoch;
           _updateTrend(p);
           _recalculateAllTargetGeo();
-          setState(() {});
+          _scheduleUiUpdate();
         });
       }
-      if (_canUpdateUi) setState(() {});
+      _scheduleUiUpdate();
     } catch (_) {
     } finally {
       _posSubStarting = false;
@@ -1301,12 +1423,10 @@ class _RadarScreenState extends State<RadarScreen>
     return 'شمال غرب';
   }
 
-  Future _restartNearby({bool force = false}) async {
+  Future<void> _restartNearby({bool force = false}) async {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (!force && (now - _lastRestartMs) < _restartCooldownMs) {
-      return;
-    }
+    if (!force && (now - _lastRestartMs) < _restartCooldownMs) return;
     _lastRestartMs = now;
 
     try {
@@ -1318,6 +1438,7 @@ class _RadarScreenState extends State<RadarScreen>
     linkedEndpoints.clear();
     connectingEndpoints.clear();
     _connectingSinceMs.clear();
+    _lastLinkAttemptMs.clear();
     locallyRelayedByEndpoint.clear();
     _isAdvertising = false;
     _isScanning = false;
@@ -1355,24 +1476,32 @@ class _RadarScreenState extends State<RadarScreen>
             HapticFeedback.selectionClick();
             _showToast('تم العثور على جهاز قريب: $cleanName');
           }
-          _requestLink(id);
+          _requestLinkThrottled(id);
         },
         onEndpointLost: (id) {
           if (_isDisposed || id == null) return;
           _logDebug('Lost peer: $id');
-          targets.removeWhere((t) => t['id'] == id);
+          if (linkedEndpoints.contains(id)) {
+            final idx = targets.indexWhere((t) => t['id'] == id);
+            if (idx != -1) {
+              targets[idx]['connected'] = false;
+            }
+          } else {
+            targets.removeWhere((t) => t['id'] == id);
+          }
           linkedEndpoints.remove(id);
           _clearConnecting(id);
+          _lastLinkAttemptMs.remove(id);
           locallyRelayedByEndpoint.remove(id);
           _recomputeAngles();
-          if (_canUpdateUi) setState(() {});
+          _scheduleUiUpdate();
         },
         serviceId: serviceId,
       );
       _isScanning = true;
     } catch (_) {}
 
-    if (_canUpdateUi) setState(() {});
+    _scheduleUiUpdate();
   }
 
   int _computeBackoffDelayMs() {
@@ -1422,22 +1551,23 @@ class _RadarScreenState extends State<RadarScreen>
         if (_isDisposed) return;
         final id = t['id'] as String;
         if (!id.startsWith('online_') && !linkedEndpoints.contains(id)) {
-          _requestLink(id);
+          _requestLinkThrottled(id);
         }
       }
-      if (_canUpdateUi) setState(() {});
+      _scheduleUiUpdate();
     });
   }
 
   void _recomputeAngles() {
-    final int n = max(1, targets.length);
     for (int i = 0; i < targets.length; i++) {
       final t = targets[i];
       final bearing = t['bearing'] as double?;
       if (bearing != null) {
         t['angle'] = (bearing - 90.0) * (pi / 180.0);
       } else {
-        t['angle'] = (i * (2 * pi / n)) - (pi / 2);
+        final idStr = (t['id'] ?? '').toString();
+        final hash = idStr.hashCode.abs();
+        t['angle'] = ((hash % 360) * pi / 180.0) - pi / 2;
       }
       t['radius'] = 112.0;
     }
@@ -1451,6 +1581,7 @@ class _RadarScreenState extends State<RadarScreen>
     double? bearingDeg,
     LatLng? point,
     bool isOnlinePeer = false,
+    bool deferUi = true,
   }) {
     if (_isDisposed) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1481,7 +1612,11 @@ class _RadarScreenState extends State<RadarScreen>
       if (point != null) t['point'] = point;
     }
     _recomputeAngles();
-    if (_canUpdateUi) setState(() {});
+    if (deferUi) {
+      _scheduleUiUpdate();
+    } else if (_canUpdateUi) {
+      setState(() {});
+    }
   }
 
   void _addTrust(
@@ -1495,7 +1630,6 @@ class _RadarScreenState extends State<RadarScreen>
   }) {
     final safeName = _sanitizeSenderName(name);
     final targetId = senderId.isEmpty ? safeName : senderId;
-    
     trustMap.record(
       senderId: targetId,
       displayName: safeName,
@@ -1589,14 +1723,12 @@ class _RadarScreenState extends State<RadarScreen>
       unawaited(_posSub?.cancel());
       _posSub = null;
     }
-    if (_canUpdateUi) setState(() {});
+    _scheduleUiUpdate();
   }
 
   void _requestLink(String id) {
     if (_isDisposed || id.startsWith('online_')) return;
-    if (linkedEndpoints.contains(id) || connectingEndpoints.contains(id)) {
-      return;
-    }
+    if (linkedEndpoints.contains(id) || connectingEndpoints.contains(id)) return;
     _markConnecting(id);
     Nearby()
         .requestConnection(
@@ -1611,13 +1743,26 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
+  void _requestLinkThrottled(String id) {
+    if (_isDisposed || id.startsWith('online_')) return;
+    if (linkedEndpoints.contains(id) || connectingEndpoints.contains(id)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prev = _lastLinkAttemptMs[id] ?? 0;
+    if ((now - prev) < _linkAttemptCooldownMs) return;
+    _lastLinkAttemptMs[id] = now;
+    _requestLink(id);
+  }
+
   String _activeChannelName() {
     final base =
         _hasActiveKey ? CryptoHelper.channelIdOf(_sharedKey!) : 'default';
     return 'elnaseh_radar_global_$base';
   }
 
-  void _sendPresencePing({String? targetEndpoint, bool force = false}) {
+  Future<void> _sendPresencePing({
+    String? targetEndpoint,
+    bool force = false,
+  }) async {
     if (_isDisposed || !_hasActiveKey || !_canBroadcastPresenceToTarget()) {
       return;
     }
@@ -1627,23 +1772,23 @@ class _RadarScreenState extends State<RadarScreen>
         (now - _lastPresencePingMs) < _presencePingCooldownMs) {
       return;
     }
-    if (targetEndpoint == null) {
-      _lastPresencePingMs = now;
-    }
-    final ping = _signPacket(
-      MeshPacket(
-        messageId: 'ping_${_deviceId}_$now',
-        senderId: _deviceId,
-        senderName: _sanitizeSenderName(_effectiveName),
-        targetId: 'ALL',
-        ttl: 1,
-        type: 'PING',
-        timestampMs: now,
-        encryptedPayload: CryptoHelper.encrypt('PING', _sharedKey!),
-        lat: _batterySaver ? null : _myPosition?.latitude,
-        lng: _batterySaver ? null : _myPosition?.longitude,
-      ),
+    if (targetEndpoint == null) _lastPresencePingMs = now;
+
+    final rawPing = MeshPacket(
+      messageId: 'ping_${_deviceId}_$now',
+      senderId: _deviceId,
+      senderName: _sanitizeSenderName(_effectiveName),
+      targetId: 'ALL',
+      ttl: 1,
+      type: 'PING',
+      timestampMs: now,
+      encryptedPayload: CryptoHelper.encrypt('PING', _sharedKey!),
+      lat: _batterySaver ? null : _myPosition?.latitude,
+      lng: _batterySaver ? null : _myPosition?.longitude,
     );
+    final ping = await _signPacketAsync(rawPing);
+    if (_isDisposed) return;
+
     if (targetEndpoint != null) {
       final raw = Uint8List.fromList(utf8.encode(ping.encode()));
       unawaited(_sendBytesWithRetry(targetEndpoint, raw, maxAttempts: 1));
@@ -1654,7 +1799,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _startOnlineChannel({bool force = false}) async {
+  Future<void> _startOnlineChannel({bool force = false}) async {
     if (_isDisposed ||
         !_onlineEnabled ||
         !_hasActiveKey ||
@@ -1663,9 +1808,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
     if (!_isSupabaseReady) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (!force && now < _nextOnlineRetryAtMs) {
-      return;
-    }
+    if (!force && now < _nextOnlineRetryAtMs) return;
     _startingOnlineChannel = true;
     try {
       final client = Supabase.instance.client;
@@ -1690,7 +1833,7 @@ class _RadarScreenState extends State<RadarScreen>
           _isOnline = true;
           _onlineFailStreak = 0;
           _nextOnlineRetryAtMs = 0;
-          _sendPresencePing(force: true);
+          unawaited(_sendPresencePing(force: true));
           unawaited(_flushStoreForward());
         } else if (status == RealtimeSubscribeStatus.channelError ||
             status == RealtimeSubscribeStatus.timedOut ||
@@ -1700,7 +1843,7 @@ class _RadarScreenState extends State<RadarScreen>
           _nextOnlineRetryAtMs =
               DateTime.now().millisecondsSinceEpoch + _computeBackoffDelayMs();
         }
-        if (_canUpdateUi) setState(() {});
+        _scheduleUiUpdate();
       });
       _channel = ch;
     } catch (_) {
@@ -1751,7 +1894,7 @@ class _RadarScreenState extends State<RadarScreen>
           if (decodedV.length <= _maxVoiceBytes) {
             v = decodedV;
           } else {
-            _logDebug('Skipped oversized voice payload (${decodedV.length} B)');
+            _logDebug('Skipped oversized voice payload');
           }
         }
         return (text: txt, voice: v);
@@ -1821,23 +1964,23 @@ class _RadarScreenState extends State<RadarScreen>
     _enqueueBroadcastPacket(pkt);
   }
 
-  void _sendAckToSender(
+  Future<void> _sendAckToSender(
     MeshPacket ack, {
     required String originalMessageId,
     String? incomingEpId,
-  }) {
+  }) async {
     if (_isDisposed || !_hasActiveKey) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final prevMs = lastAckSentMsByMsg[originalMessageId];
-    if (prevMs != null && (now - prevMs) < _ackSendCooldownMs) {
-      return;
-    }
+    if (prevMs != null && (now - prevMs) < _ackSendCooldownMs) return;
     lastAckSentMsByMsg[originalMessageId] = now;
     while (lastAckSentMsByMsg.length > 2400) {
       lastAckSentMsByMsg.remove(lastAckSentMsByMsg.keys.first);
     }
 
-    final signedAck = _signPacket(ack);
+    final signedAck = await _signPacketAsync(ack);
+    if (_isDisposed) return;
+
     final raw = Uint8List.fromList(utf8.encode(signedAck.encode()));
     bool sent = false;
 
@@ -1856,9 +1999,7 @@ class _RadarScreenState extends State<RadarScreen>
       sent = true;
     }
 
-    if (!sent) {
-      _enqueueStoreForward(signedAck);
-    }
+    if (!sent) _enqueueStoreForward(signedAck);
   }
 
   bool _isValidLatLng(double? lat, double? lng) {
@@ -1928,20 +2069,45 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  void _handlePacket(MeshPacket pkt, {String? fromEpId}) {
-    if (_isDisposed || !_hasActiveKey) return;
-    if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
-    if (!_isPacketFreshEnough(pkt)) return;
+  // ═══════════════════════════════════════════════════════════════
+  //  التحقق من الحزم الواردة — Ed25519 أولاً، ثم HMAC
+  // ═══════════════════════════════════════════════════════════════
 
+  Future<AuthLevel> _verifyPacketAuth(MeshPacket pkt) async {
+    if (_isDisposed || !_hasActiveKey) return AuthLevel.none;
     final body = pkt.canonicalBody();
-    final authLevel = MeshCrypto.legacyHmacLevel(
+
+    if (pkt.signature != null &&
+        pkt.signature!.isNotEmpty &&
+        pkt.publicKey != null &&
+        pkt.publicKey!.isNotEmpty) {
+      try {
+        final ok = await MeshCrypto.verifyBody(
+          canonicalBody: body,
+          signatureBase64: pkt.signature!,
+          publicKeyBase64: pkt.publicKey!,
+        );
+        if (ok) return AuthLevel.strong;
+      } catch (_) {}
+    }
+
+    return MeshCrypto.legacyHmacLevel(
       canonicalBody: body,
       hmacBase64: pkt.hmac ?? '',
       sharedKeyBase64: _sharedKey!,
     );
+  }
+
+  void _handlePacket(MeshPacket pkt, {String? fromEpId}) async {
+    if (_isDisposed || !_hasActiveKey) return;
+    if (pkt.messageId.isEmpty || pkt.senderId == _deviceId) return;
+    if (!_isPacketFreshEnough(pkt)) return;
+
+    final authLevel = await _verifyPacketAuth(pkt);
+    if (_isDisposed) return;
 
     if (authLevel == AuthLevel.none) {
-      _logDebug('Rejected packet with invalid HMAC: ${pkt.messageId}');
+      _logDebug('Rejected packet (no valid auth): ${pkt.messageId}');
       return;
     }
 
@@ -1952,18 +2118,14 @@ class _RadarScreenState extends State<RadarScreen>
       if (pingPlain != 'PING') return;
       final allowed = _isSenderAllowedInCurrentMode(pkt.senderId);
       if (!allowed) return;
-      _updatePeerGeoFromPacket(
-        pkt,
-        fromEpId: fromEpId,
-        allowGeoUpdate: true,
-      );
+      _updatePeerGeoFromPacket(pkt, fromEpId: fromEpId, allowGeoUpdate: true);
       final pt = _isValidLatLng(pkt.lat, pkt.lng)
           ? LatLng(pkt.lat!, pkt.lng!)
           : null;
       _addTrust(
         safeSenderName,
         fromEpId != null ? 'قريب' : 'عالمي',
-        86,
+        authLevel == AuthLevel.strong ? 92 : 86,
         'متصل ونشط',
         pt,
         senderId: pkt.senderId,
@@ -1973,7 +2135,7 @@ class _RadarScreenState extends State<RadarScreen>
           linkedEndpoints.contains(fromEpId) &&
           !_repliedPeerIds.contains(pkt.senderId)) {
         _recordRepliedPeer(pkt.senderId);
-        _sendPresencePing(targetEndpoint: fromEpId, force: true);
+        unawaited(_sendPresencePing(targetEndpoint: fromEpId, force: true));
       }
       return;
     }
@@ -1993,7 +2155,7 @@ class _RadarScreenState extends State<RadarScreen>
         _addTrust(
           safeSenderName,
           fromEpId != null ? 'قريب' : 'عالمي',
-          98,
+          authLevel == AuthLevel.strong ? 100 : 98,
           'أكد الاستلام',
           _isValidLatLng(pkt.lat, pkt.lng)
               ? LatLng(pkt.lat!, pkt.lng!)
@@ -2001,16 +2163,13 @@ class _RadarScreenState extends State<RadarScreen>
           senderId: pkt.senderId,
           authLevel: authLevel,
         );
-        if (_canUpdateUi) {
-          setState(() {});
-        }
+        _scheduleUiUpdate();
       }
       return;
     }
 
     if (!_isSenderAllowedInCurrentMode(pkt.senderId)) {
-      _logDebug(
-          'Rejected relay/packet from unauthorized sender: ${pkt.senderId}');
+      _logDebug('Rejected relay/packet from unauthorized sender');
       return;
     }
 
@@ -2024,30 +2183,26 @@ class _RadarScreenState extends State<RadarScreen>
       final relay = _signPacket(pkt.copyWith(ttl: pkt.ttl - 1));
       _enqueueStoreForward(relay);
       _sendToLocalPeers(relay, skipEpId: fromEpId);
-      if (fromEpId != null) {
-        _sendToOnlineOnce(relay);
-      }
+      if (fromEpId != null) _sendToOnlineOnce(relay);
     }
 
-    final ack = _signPacket(
-      MeshPacket(
-        messageId: pkt.messageId,
-        senderId: _deviceId,
-        senderName: _sanitizeSenderName(_effectiveName),
-        targetId: pkt.senderId,
-        ttl: 1,
-        type: 'ACK',
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
-        lat: _myPosition?.latitude,
-        lng: _myPosition?.longitude,
-      ),
+    final rawAck = MeshPacket(
+      messageId: pkt.messageId,
+      senderId: _deviceId,
+      senderName: _sanitizeSenderName(_effectiveName),
+      targetId: pkt.senderId,
+      ttl: 1,
+      type: 'ACK',
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      encryptedPayload: CryptoHelper.encrypt('ACK', _sharedKey!),
+      lat: _myPosition?.latitude,
+      lng: _myPosition?.longitude,
     );
-    _sendAckToSender(
-      ack,
+    unawaited(_sendAckToSender(
+      rawAck,
       originalMessageId: pkt.messageId,
       incomingEpId: fromEpId,
-    );
+    ));
 
     if (!isFirstTime || _isDisposed) return;
 
@@ -2061,7 +2216,7 @@ class _RadarScreenState extends State<RadarScreen>
     _addTrust(
       safeSenderName,
       fromEpId != null ? 'قريب' : 'عالمي',
-      90,
+      authLevel == AuthLevel.strong ? 95 : 90,
       'أرسل استغاثة',
       pt,
       senderId: pkt.senderId,
@@ -2087,7 +2242,10 @@ class _RadarScreenState extends State<RadarScreen>
       isMine: false,
     );
 
-    if (_canUpdateUi) setState(() => messageLog.insert(0, msg));
+    if (_canUpdateUi) {
+      messageLog.insert(0, msg);
+      _scheduleUiUpdate();
+    }
     unawaited(
       DatabaseHelper.instance.saveMessage({
         'id': msg.id,
@@ -2130,11 +2288,14 @@ class _RadarScreenState extends State<RadarScreen>
             final dist = current['dist'] as double?;
             final bearing = current['bearing'] as double?;
             final pt = current['point'] as LatLng?;
-            
+
             final entry = trustMap.get(targetId);
             final score = entry?.score ?? (connected ? 85 : 70);
-            final status = entry?.status ?? (isOnlinePeer ? 'مقترن عبر البوابة العالمية' : 'مكتشف قريبا');
-            final authLabel = entry?.authLevel == AuthLevel.strong ? 'موثّق (Ed25519)' : 'HMAC قديم — ثقة محدودة';
+            final status = entry?.status ??
+                (isOnlinePeer ? 'مقترن عبر البوابة' : 'مكتشف قريبا');
+            final authLabel = entry?.authLevel == AuthLevel.strong
+                ? 'موثّق (Ed25519)'
+                : 'HMAC قديم — ثقة محدودة';
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
@@ -2176,7 +2337,9 @@ class _RadarScreenState extends State<RadarScreen>
                             Text(
                               authLabel,
                               style: TextStyle(
-                                color: entry?.authLevel == AuthLevel.strong ? Colors.greenAccent : Colors.amber, 
+                                color: entry?.authLevel == AuthLevel.strong
+                                    ? Colors.greenAccent
+                                    : Colors.amber,
                                 fontSize: 10,
                               ),
                             ),
@@ -2195,7 +2358,7 @@ class _RadarScreenState extends State<RadarScreen>
                     child: Text(
                       dist != null
                           ? 'المسافة: ${_fmtDist(dist)}${bearing != null ? ' - الاتجاه: ${_dirName(bearing)} ${bearing.round()} درجة' : ''}'
-                          : 'الإحداثيات الجغرافية غير متوفرة حاليا لهذا الجهاز',
+                          : 'الإحداثيات الجغرافية غير متوفرة حاليا',
                       style:
                           const TextStyle(color: Colors.white70, fontSize: 13),
                     ),
@@ -2251,7 +2414,7 @@ class _RadarScreenState extends State<RadarScreen>
     );
   }
 
-  Future _playSendAlert() async {
+  Future<void> _playSendAlert() async {
     if (_isDisposed) return;
     _sendSoundTimer?.cancel();
     _sendTorchTimer?.cancel();
@@ -2275,11 +2438,11 @@ class _RadarScreenState extends State<RadarScreen>
     } catch (_) {}
   }
 
-  Future _startReceiveAlert() async {
+  Future<void> _startReceiveAlert() async {
     if (_isDisposed) return;
     _receiveRepeatTimer?.cancel();
     _torchTimer?.cancel();
-    Future ringOnce() async {
+    Future<void> ringOnce() async {
       if (!_dialogOpen || !_canUpdateUi) return;
       try {
         HapticFeedback.heavyImpact();
@@ -2313,7 +2476,7 @@ class _RadarScreenState extends State<RadarScreen>
     });
   }
 
-  Future _stopAlerts() async {
+  Future<void> _stopAlerts() async {
     _sendSoundTimer?.cancel();
     _sendTorchTimer?.cancel();
     _receiveRepeatTimer?.cancel();
@@ -2326,7 +2489,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_canUpdateUi) setState(() => _playingVoice = false);
   }
 
-  Future _toggleVoice(String msgId) async {
+  Future<void> _toggleVoice(String msgId) async {
     if (_isDisposed) return;
     if (_playingVoice) {
       await _voicePlayer.stop().catchError((_) {});
@@ -2357,7 +2520,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _closeCurrentAlertDialog(BuildContext ctx) async {
+  Future<void> _closeCurrentAlertDialog(BuildContext ctx) async {
     _dialogOpen = false;
     await _stopAlerts();
     if (ctx.mounted) {
@@ -2365,13 +2528,15 @@ class _RadarScreenState extends State<RadarScreen>
       if (nav.canPop()) nav.pop();
     }
     await Future.delayed(const Duration(milliseconds: 50));
-    if (_canUpdateUi && pendingSos.isNotEmpty) {
-      _showNextAlert();
-    }
+    if (_canUpdateUi && pendingSos.isNotEmpty) _showNextAlert();
   }
 
   void _showNextAlert() {
-    if (_dialogOpen || _isShowingAlert || _isSending || pendingSos.isEmpty || !_canUpdateUi) {
+    if (_dialogOpen ||
+        _isShowingAlert ||
+        _isSending ||
+        pendingSos.isEmpty ||
+        !_canUpdateUi) {
       return;
     }
     _isShowingAlert = true;
@@ -2417,18 +2582,19 @@ class _RadarScreenState extends State<RadarScreen>
                     style: const TextStyle(color: Colors.white70)),
                 const SizedBox(height: 8),
                 Text(infoLine,
-                    style:
-                        const TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+                    style: const TextStyle(
+                        color: Colors.cyanAccent, fontSize: 12)),
                 if (hasVoice) ...[
                   const SizedBox(height: 10),
                   ElevatedButton.icon(
-                    style:
-                        ElevatedButton.styleFrom(backgroundColor: _royalBlue),
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: _royalBlue),
                     onPressed: () async {
                       await _toggleVoice(msg.id);
                       if (ctx.mounted) setLocal(() {});
                     },
-                    icon: Icon(_playingVoice ? Icons.stop : Icons.play_arrow,
+                    icon: Icon(
+                        _playingVoice ? Icons.stop : Icons.play_arrow,
                         color: Colors.white),
                     label: Text(
                       _playingVoice ? 'إيقاف الصوت' : 'تشغيل الصوت',
@@ -2460,8 +2626,8 @@ class _RadarScreenState extends State<RadarScreen>
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
                 onPressed: () => unawaited(_closeCurrentAlertDialog(ctx)),
-                child:
-                    const Text('إغلاق', style: TextStyle(color: Colors.white)),
+                child: const Text('إغلاق',
+                    style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -2478,10 +2644,10 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _sendSos() async {
+  Future<void> _sendSos() async {
     if (_isDisposed || _isSending) return;
     if (!_hasActiveKey) {
-      _showToast('يرجى ضبط مفتاح التشفير المشترك أولا قبل إرسال الاستغاثة');
+      _showToast('يرجى ضبط مفتاح التشفير المشترك أولا قبل الإرسال');
       await _openPairingDialog();
       return;
     }
@@ -2505,7 +2671,7 @@ class _RadarScreenState extends State<RadarScreen>
         barrierDismissible: false,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) {
-            Future toggleRecord() async {
+            Future<void> toggleRecord() async {
               recorder ??= AudioRecorder();
               if (!isRecording) {
                 final ok = await recorder!.hasPermission();
@@ -2532,7 +2698,7 @@ class _RadarScreenState extends State<RadarScreen>
                     if (raw.isNotEmpty) {
                       if (raw.length > _maxVoiceBytes) {
                         _showToast(
-                            'المقطع الصوتي كبير جدا الحد الأقصى ${(_maxVoiceBytes / 1024).toStringAsFixed(0)} كب');
+                            'المقطع كبير جدا الحد الأقصى ${(_maxVoiceBytes / 1024).toStringAsFixed(0)} كب');
                       } else {
                         setLocal(() => voiceBytes = raw);
                       }
@@ -2596,20 +2762,24 @@ class _RadarScreenState extends State<RadarScreen>
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(
-                                color:
-                                    isRecording ? _sosRed : Colors.cyanAccent,
+                                color: isRecording
+                                    ? _sosRed
+                                    : Colors.cyanAccent,
                               ),
                             ),
                             onPressed: () => unawaited(toggleRecord()),
                             icon: Icon(
                               isRecording ? Icons.stop : Icons.mic,
-                              color: isRecording ? _sosRed : Colors.cyanAccent,
+                              color: isRecording
+                                  ? _sosRed
+                                  : Colors.cyanAccent,
                             ),
                             label: Text(
                               isRecording ? 'إيقاف التسجيل' : 'تسجيل صوتي',
                               style: TextStyle(
-                                color:
-                                    isRecording ? _sosRed : Colors.cyanAccent,
+                                color: isRecording
+                                    ? _sosRed
+                                    : Colors.cyanAccent,
                                 fontSize: 12,
                               ),
                             ),
@@ -2621,7 +2791,8 @@ class _RadarScreenState extends State<RadarScreen>
                             tooltip: 'حذف التسجيل',
                             icon: const Icon(Icons.delete_outline,
                                 color: Colors.amberAccent),
-                            onPressed: () => setLocal(() => voiceBytes = null),
+                            onPressed: () =>
+                                setLocal(() => voiceBytes = null),
                           ),
                         ],
                       ],
@@ -2654,8 +2825,9 @@ class _RadarScreenState extends State<RadarScreen>
                   style: ElevatedButton.styleFrom(backgroundColor: _sosRed),
                   onPressed: () async {
                     if (isRecording && recorder != null) {
-                      final path =
-                          await recorder!.stop().catchError((_) => null);
+                      final path = await recorder!
+                          .stop()
+                          .catchError((_) => null);
                       final targetPath = path ?? tempPath;
                       if (targetPath != null) {
                         final f = File(targetPath);
@@ -2664,7 +2836,7 @@ class _RadarScreenState extends State<RadarScreen>
                           if (raw.isNotEmpty) {
                             if (raw.length > _maxVoiceBytes) {
                               _showToast(
-                                  'تم تجاهل المقطع الصوتي لأنه يتجاوز الحد المسموح');
+                                  'تم تجاهل المقطع الصوتي لأنه يتجاوز الحد');
                             } else {
                               voiceBytes = raw;
                             }
@@ -2728,20 +2900,20 @@ class _RadarScreenState extends State<RadarScreen>
       final displayBody =
           cleanText.isNotEmpty ? cleanText : 'رسالة صوتية طارئة';
 
-      final pkt = _signPacket(
-        MeshPacket(
-          messageId: id,
-          senderId: _deviceId,
-          senderName: _sanitizeSenderName(_effectiveName),
-          targetId: 'ALL',
-          ttl: _maxTtl,
-          type: 'SOS',
-          timestampMs: now,
-          encryptedPayload: packed,
-          lat: _myPosition?.latitude,
-          lng: _myPosition?.longitude,
-        ),
+      final rawPkt = MeshPacket(
+        messageId: id,
+        senderId: _deviceId,
+        senderName: _sanitizeSenderName(_effectiveName),
+        targetId: 'ALL',
+        ttl: _maxTtl,
+        type: 'SOS',
+        timestampMs: now,
+        encryptedPayload: packed,
+        lat: _myPosition?.latitude,
+        lng: _myPosition?.longitude,
       );
+      final pkt = await _signPacketAsync(rawPkt);
+      if (_isDisposed) return;
 
       messageLog.insert(
         0,
@@ -2777,7 +2949,7 @@ class _RadarScreenState extends State<RadarScreen>
     return 'بانتظار التأكيد';
   }
 
-  Future _openArchive() async {
+  Future<void> _openArchive() async {
     _pruneOldMessages();
     if (!_canUpdateUi) return;
     await showDialog(
@@ -2840,10 +3012,13 @@ class _RadarScreenState extends State<RadarScreen>
                           if (hasV)
                             IconButton(
                               icon: Icon(
-                                _playingVoice ? Icons.stop : Icons.play_arrow,
+                                _playingVoice
+                                    ? Icons.stop
+                                    : Icons.play_arrow,
                                 color: Colors.cyanAccent,
                               ),
-                              onPressed: () => unawaited(_toggleVoice(m.id)),
+                              onPressed: () =>
+                                  unawaited(_toggleVoice(m.id)),
                             ),
                           if (m.lat != null && m.lng != null)
                             IconButton(
@@ -2868,15 +3043,15 @@ class _RadarScreenState extends State<RadarScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child:
-                const Text('إغلاق', style: TextStyle(color: Colors.cyanAccent)),
+            child: const Text('إغلاق',
+                style: TextStyle(color: Colors.cyanAccent)),
           ),
         ],
       ),
     );
   }
 
-  Future _openSettings() async {
+  Future<void> _openSettings() async {
     await _syncFriendServiceIds(mergeIntoAllowed: false);
     if (!_canUpdateUi) return;
     final nameCtrl = TextEditingController(text: _effectiveName);
@@ -2894,8 +3069,8 @@ class _RadarScreenState extends State<RadarScreen>
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setLocal) => _buildDarkDialogShell(
             context: ctx,
-            title:
-                const Text('الإعدادات', style: TextStyle(color: Colors.white)),
+            title: const Text('الإعدادات',
+                style: TextStyle(color: Colors.white)),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2926,17 +3101,13 @@ class _RadarScreenState extends State<RadarScreen>
                     style: const TextStyle(color: Colors.white),
                     items: const [
                       DropdownMenuItem(
-                        value: 'all',
-                        child: Text('ظاهر للجميع'),
-                      ),
+                          value: 'all', child: Text('ظاهر للجميع')),
                       DropdownMenuItem(
-                        value: 'selected',
-                        child: Text('ظاهر لأصدقاء محددين فقط'),
-                      ),
+                          value: 'selected',
+                          child: Text('ظاهر لأصدقاء محددين فقط')),
                       DropdownMenuItem(
-                        value: 'none',
-                        child: Text('مخفي بالكامل عن الرادار'),
-                      ),
+                          value: 'none',
+                          child: Text('مخفي بالكامل عن الرادار')),
                     ],
                     onChanged: (v) {
                       if (v != null) setLocal(() => visMode = v.toString());
@@ -2946,14 +3117,14 @@ class _RadarScreenState extends State<RadarScreen>
                     const SizedBox(height: 6),
                     TextField(
                       controller: allowedCtrl,
-                      style:
-                          const TextStyle(color: Colors.white, fontSize: 12),
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 12),
                       decoration: const InputDecoration(
                         labelText: 'معرفات الأصدقاء المسموح لهم',
                         hintText: 'مثال: ID1, ID2',
                         hintStyle: TextStyle(color: Colors.white38),
-                        labelStyle:
-                            TextStyle(color: Colors.amberAccent, fontSize: 12),
+                        labelStyle: TextStyle(
+                            color: Colors.amberAccent, fontSize: 12),
                       ),
                     ),
                   ],
@@ -2967,11 +3138,12 @@ class _RadarScreenState extends State<RadarScreen>
                           : Colors.redAccent,
                     ),
                     title: const Text('مفتاح التشفير والمدى العالمي',
-                        style: TextStyle(color: Colors.white, fontSize: 13)),
+                        style:
+                            TextStyle(color: Colors.white, fontSize: 13)),
                     subtitle: Text(
                       _hasActiveKey
                           ? 'مفتاح خاص مفعل - احتفاظ 72 ساعة'
-                          : 'غير مفعل - مطلوب قبل الإرسال أو الفك',
+                          : 'غير مفعل - مطلوب قبل الإرسال',
                       style: TextStyle(
                         color: _hasActiveKey
                             ? Colors.lightGreenAccent
@@ -2993,8 +3165,10 @@ class _RadarScreenState extends State<RadarScreen>
                     dropdownColor: _cardDark,
                     style: const TextStyle(color: Colors.white),
                     items: const [
-                      DropdownMenuItem(value: 12, child: Text('نطاق واسع')),
-                      DropdownMenuItem(value: 20, child: Text('نطاق أقصى')),
+                      DropdownMenuItem(
+                          value: 12, child: Text('نطاق واسع')),
+                      DropdownMenuItem(
+                          value: 20, child: Text('نطاق أقصى')),
                     ],
                     onChanged: (v) {
                       if (v != null) setLocal(() => ttl = v as int);
@@ -3020,8 +3194,9 @@ class _RadarScreenState extends State<RadarScreen>
                     child: const Padding(
                       padding: EdgeInsets.all(10),
                       child: Text(
-                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميا عبر البوابة مشفرة وموقعة بنفس المفتاح المشترك الخاص بك دون مفاتيح عامة مدمجة.',
-                        style: TextStyle(color: Colors.amberAccent, fontSize: 11),
+                        'ملاحظة أمنية: يتم الاحتفاظ بحزم الطوارئ حتى 72 ساعة وتمريرها عالميا عبر البوابة مشفرة وموقعة بمفتاحك المشترك.',
+                        style: TextStyle(
+                            color: Colors.amberAccent, fontSize: 11),
                       ),
                     ),
                   ),
@@ -3031,18 +3206,20 @@ class _RadarScreenState extends State<RadarScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child:
-                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+                child: const Text('إلغاء',
+                    style: TextStyle(color: Colors.white54)),
               ),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
+                style:
+                    ElevatedButton.styleFrom(backgroundColor: _royalBlue),
                 onPressed: () async {
                   final prefs = await SharedPreferences.getInstance();
                   final clean = nameCtrl.text.trim().isEmpty
                       ? 'مستخدم'
                       : nameCtrl.text.trim();
                   final parsedFriendIds = [
-                    for (final e in allowedCtrl.text.split(RegExp(r'[,\s]+')))
+                    for (final e
+                        in allowedCtrl.text.split(RegExp(r'[,\s]+')))
                       if (e.trim().isNotEmpty) e.trim().toUpperCase(),
                   ];
                   await prefs.setString('userName', clean);
@@ -3080,7 +3257,8 @@ class _RadarScreenState extends State<RadarScreen>
                   _showToast(
                       'تم حفظ وضع الظهور: ${_visibilityModeLabel(visMode)}');
                 },
-                child: const Text('حفظ', style: TextStyle(color: Colors.white)),
+                child: const Text('حفظ',
+                    style: TextStyle(color: Colors.white)),
               ),
             ],
           ),
@@ -3092,7 +3270,7 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  Future _openCurrentLocationMap({
+  Future<void> _openCurrentLocationMap({
     LatLng? target,
     String label = 'الهدف',
   }) async {
@@ -3148,7 +3326,8 @@ class _RadarScreenState extends State<RadarScreen>
       child: Material(
         color: _cardDark,
         shape: CircleBorder(
-          side: BorderSide(color: color.withValues(alpha: 0.45), width: 1.2),
+          side:
+              BorderSide(color: color.withValues(alpha: 0.45), width: 1.2),
         ),
         child: IconButton(
           tooltip: tooltip,
@@ -3192,7 +3371,8 @@ class _RadarScreenState extends State<RadarScreen>
                       color: const Color(0xFF262626),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                          color: Colors.cyanAccent.withValues(alpha: 0.45)),
+                          color:
+                              Colors.cyanAccent.withValues(alpha: 0.45)),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.45),
@@ -3237,6 +3417,8 @@ class _RadarScreenState extends State<RadarScreen>
     _dialogOpen = false;
     _isShowingAlert = false;
     _dismissOverlayToast();
+    _uiDebounceTimer?.cancel();
+    _uiDebounceTimer = null;
     _healthTimer?.cancel();
     _healthTimer = null;
     _broadcastPumpTimer?.cancel();
@@ -3298,7 +3480,8 @@ class _RadarScreenState extends State<RadarScreen>
                 decoration: BoxDecoration(
                   color: _royalBlue.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: _royalBlue.withValues(alpha: 0.5)),
+                  border: Border.all(
+                      color: _royalBlue.withValues(alpha: 0.5)),
                 ),
                 child: const Icon(Icons.shield,
                     color: Colors.cyanAccent, size: 19),
@@ -3316,7 +3499,8 @@ class _RadarScreenState extends State<RadarScreen>
               ),
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
                   color: _cardDark,
                   borderRadius: BorderRadius.circular(8),
@@ -3435,8 +3619,8 @@ class _RadarScreenState extends State<RadarScreen>
                   ),
                   child: Container(
                     width: double.infinity,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
                       color: _cardDark,
                       borderRadius: BorderRadius.circular(12),
@@ -3552,7 +3736,8 @@ class _RadarScreenState extends State<RadarScreen>
                             final t = rawTarget as Map;
                             final ang = t['angle'] as double;
                             final rad = t['radius'] as double;
-                            final conn = (t['connected'] as bool?) ?? false;
+                            final conn =
+                                (t['connected'] as bool?) ?? false;
                             final isOnlinePeer =
                                 (t['isOnline'] as bool?) ?? false;
                             final dist = t['dist'] as double?;
@@ -3582,8 +3767,8 @@ class _RadarScreenState extends State<RadarScreen>
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
                                         color: _cardDark,
-                                        border:
-                                            Border.all(color: col, width: 2),
+                                        border: Border.all(
+                                            color: col, width: 2),
                                       ),
                                       child: Icon(
                                         isOnlinePeer
@@ -3603,8 +3788,8 @@ class _RadarScreenState extends State<RadarScreen>
                                     ),
                                     Text(
                                       statusLabel,
-                                      style:
-                                          TextStyle(color: col, fontSize: 10),
+                                      style: TextStyle(
+                                          color: col, fontSize: 10),
                                     ),
                                   ],
                                 ),
@@ -3628,7 +3813,8 @@ class _RadarScreenState extends State<RadarScreen>
                   decoration: BoxDecoration(
                     color: _cardDark,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _sosRed.withValues(alpha: 0.65)),
+                    border: Border.all(
+                        color: _sosRed.withValues(alpha: 0.65)),
                   ),
                   child: Row(
                     children: [
@@ -3659,11 +3845,14 @@ class _RadarScreenState extends State<RadarScreen>
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           icon: Icon(
-                            _playingVoice ? Icons.stop : Icons.volume_up,
+                            _playingVoice
+                                ? Icons.stop
+                                : Icons.volume_up,
                             color: Colors.cyanAccent,
                             size: 20,
                           ),
-                          onPressed: () => unawaited(_toggleVoice(latestMsg.id)),
+                          onPressed: () =>
+                              unawaited(_toggleVoice(latestMsg.id)),
                         ),
                     ],
                   ),
@@ -3721,7 +3910,7 @@ class _RadarScreenState extends State<RadarScreen>
                       if (_onlineEnabled && _hasActiveKey && !_isOnline) {
                         unawaited(_startOnlineChannel(force: true));
                       } else {
-                        _sendPresencePing(force: true);
+                        unawaited(_sendPresencePing(force: true));
                       }
                       await _restartNearby(force: true);
                     },
@@ -3771,7 +3960,7 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
     unawaited(_refreshGps());
   }
 
-  Future _refreshGps() async {
+  Future<void> _refreshGps() async {
     if (_locating || !mounted) return;
     setState(() {
       _locating = true;
@@ -3836,9 +4025,11 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
           height: 58,
           child: Column(
             children: [
-              const Icon(Icons.my_location, color: Colors.cyanAccent, size: 28),
+              const Icon(Icons.my_location,
+                  color: Colors.cyanAccent, size: 28),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: const Color(0xFF121212).withValues(alpha: 0.9),
                   borderRadius: BorderRadius.circular(6),
@@ -3868,7 +4059,8 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
             children: [
               const Icon(Icons.sos, color: Color(0xFFD32F2F), size: 28),
               Text(targetLabelText,
-                  style: const TextStyle(color: Colors.white, fontSize: 10)),
+                  style:
+                      const TextStyle(color: Colors.white, fontSize: 10)),
             ],
           ),
         ),
@@ -3890,13 +4082,15 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
             ),
             if (center != null)
               IconButton(
-                icon: const Icon(Icons.open_in_new, color: Colors.cyanAccent),
+                icon: const Icon(Icons.open_in_new,
+                    color: Colors.cyanAccent),
                 onPressed: () async {
                   final uri = Uri.parse(
                     'https://www.openstreetmap.org/?mlat=${center.latitude}&mlon=${center.longitude}#map=15/${center.latitude}/${center.longitude}',
                   );
                   if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    await launchUrl(uri,
+                        mode: LaunchMode.externalApplication);
                   }
                 },
               ),
@@ -3906,13 +4100,15 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
           children: [
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               color: const Color(0xFF1E1E1E),
               child: Text(
                 targetPoint != null
                     ? 'الطريق إلى $targetLabelText - $trendLineText - $_gpsStatus'
                     : _gpsStatus,
-                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                style:
+                    const TextStyle(color: Colors.cyanAccent, fontSize: 12),
               ),
             ),
             Expanded(
@@ -3937,11 +4133,13 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                             const SizedBox(height: 14),
                             ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1E88E5)),
+                                  backgroundColor:
+                                      const Color(0xFF1E88E5)),
                               onPressed: () => unawaited(_refreshGps()),
                               icon: const Icon(Icons.my_location,
                                   color: Colors.white),
-                              label: const Text('إعادة محاولة تحديد الموقع',
+                              label: const Text(
+                                  'إعادة محاولة تحديد الموقع',
                                   style: TextStyle(color: Colors.white)),
                             ),
                           ],
@@ -3950,8 +4148,8 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                     )
                   : FlutterMap(
                       mapController: _mapController,
-                      options:
-                          MapOptions(initialCenter: center, initialZoom: 15),
+                      options: MapOptions(
+                          initialCenter: center, initialZoom: 15),
                       children: [
                         TileLayer(
                           urlTemplate:
@@ -3963,7 +4161,8 @@ class _CurrentLocationMapScreenState extends State<_CurrentLocationMapScreen> {
                             polylines: [
                               Polyline(
                                 points: [
-                                  LatLng(_livePos!.latitude, _livePos!.longitude),
+                                  LatLng(_livePos!.latitude,
+                                      _livePos!.longitude),
                                   targetPoint,
                                 ],
                                 strokeWidth: 3.5,
@@ -3991,7 +4190,8 @@ class _SweepPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
     final r = size.width / 2;
-    final bg = Paint()..color = const Color(0xFF0E383A).withValues(alpha: 0.68);
+    final bg = Paint()
+      ..color = const Color(0xFF0E383A).withValues(alpha: 0.68);
     canvas.drawCircle(c, r, bg);
 
     final ring = Paint()
