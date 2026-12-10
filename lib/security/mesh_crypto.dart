@@ -6,13 +6,6 @@ import 'package:crypto/crypto.dart' as legacy_crypto;
 import 'package:cryptography/cryptography.dart';
 
 /// مستوى توثيق الرسالة.
-///
-/// يُستخدم لتحديد مقدار الثقة التي يُمنحها المرسل:
-/// - [strong]: توقيع Ed25519 صحيح + المفتاح العام مطابق للمفتاح المعروف
-///   لهذا `senderId`. لا يمكن انتحاله إلا بسرقة المفتاح الخاص.
-/// - [legacy]: HMAC-SHA256 صحيح بالمفتاح المتماثل. يمنح ثقة محدودة فقط
-///   (توافق خلفي أثناء الترقية).
-/// - [none]: لا توثيق — يجب رفض الرسالة.
 enum AuthLevel {
   strong,
   legacy,
@@ -20,14 +13,6 @@ enum AuthLevel {
 }
 
 /// طبقة تشفير الشبكة.
-///
-/// المسؤوليات:
-/// - توليد هوية الجهاز (زوج مفاتيح Ed25519).
-/// - توقيع/التحقق من الحزمة (canonical body).
-/// - توليد مفتاح DH لكل زوج (X25519) — للمرحلة 4.
-/// - التحقق من HMAC القديم (توافق خلفي فقط).
-///
-/// كل الدوال static وقابلة للاختبار، ولا تعتمد على Flutter أو المنصة.
 class MeshCrypto {
   MeshCrypto._();
 
@@ -35,17 +20,9 @@ class MeshCrypto {
   static final X25519 _x25519 = X25519();
   static final Random _rng = Random.secure();
 
-  /// طول بذرة Ed25519 بالبايت.
   static const int seedLength = 32;
 
-  // ═══════════════════════════════════════════════════════════
-  // Ed25519 — التوقيع الرقمي (يمنع انتحال الهوية)
-  // ═══════════════════════════════════════════════════════════
-
   /// يُولّد بذرة عشوائية آمنة (32 بايت) لهوية جديدة.
-  ///
-  /// تُخزَّن في `flutter_secure_storage`، وتُستخدم مع
-  /// [loadIdentity] لإعادة بناء زوج المفاتيح لاحقًا.
   static Uint8List generateSeed() {
     final Uint8List seed = Uint8List(seedLength);
     for (int i = 0; i < seedLength; i++) {
@@ -55,9 +32,6 @@ class MeshCrypto {
   }
 
   /// يستعيد زوج مفاتيح Ed25519 من بذرة محفوظة.
-  ///
-  /// هذه هي الطريقة **الوحيدة** لاستعادة الهوية عبر إعادة تشغيل
-  /// التطبيق. البذرة نفسها = نفس المفتاح = نفس الهوية.
   static Future<SimpleKeyPair> loadIdentity({
     required Uint8List seed,
   }) async {
@@ -70,17 +44,12 @@ class MeshCrypto {
   }
 
   /// يسترجع المفتاح العام (Base64) من زوج المفاتيح.
-  ///
-  /// هذا ما يُنشر للآخرين (عبر QR أو أي وسيلة موثوقة) ليتمكنوا من
-  /// التحقق من توقيعك.
   static Future<String> publicKeyBase64(SimpleKeyPair pair) async {
     final SimplePublicKey pk = await pair.extractPublicKey();
     return base64Encode(pk.bytes);
   }
 
   /// يوقّع `canonicalBody` بمفتاح الجهاز الخاص.
-  ///
-  /// يُرجع التوقيع Base64.
   static Future<String> signBody(
     String canonicalBody,
     SimpleKeyPair pair,
@@ -93,8 +62,6 @@ class MeshCrypto {
   }
 
   /// يتحقق من توقيع `canonicalBody` بمفتاح عام معروف.
-  ///
-  /// يُرجع `true` فقط إذا كان التوقيع صحيحًا.
   static Future<bool> verifyBody({
     required String canonicalBody,
     required String signatureBase64,
@@ -114,21 +81,16 @@ class MeshCrypto {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════
-  // X25519 — تبادل مفتاح لكل زوج (للمرحلة 4)
-  // ═══════════════════════════════════════════════════════════
-
   /// يُولّد زوج مفاتيح DH (X25519) لجلسة تبادل مفاتيح.
   static Future<SimpleKeyPair> generateDh() => _x25519.newKeyPair();
 
   /// يستخرج السر المشترك بين جهازك وجهاز آخر (DH).
-  ///
-  /// يُستخدم لاحقًا لتوليد مفتاح تشفير لكل زوج (forward secrecy).
+  /// تم إصلاح الخطأ هنا بحذف النوع المباشر.
   static Future<Uint8List> sharedSecret({
     required SimpleKeyPair myPair,
     required String peerPublicBase64,
   }) async {
-    final SharedSecretKey shared = await _x25519.sharedSecretKey(
+    final shared = await _x25519.sharedSecretKey(
       keyPair: myPair,
       remotePublicKey: SimplePublicKey(
         base64Decode(peerPublicBase64),
@@ -138,17 +100,7 @@ class MeshCrypto {
     return Uint8List.fromList(await shared.extractBytes());
   }
 
-  // ═══════════════════════════════════════════════════════════
-  // HMAC القديم — توافق خلفي فقط
-  // ═══════════════════════════════════════════════════════════
-
-  /// يتحقق من HMAC-SHA256 القديم.
-  ///
-  /// **لا يمنح ثقة كاملة**: حتى لو نجح، يُرجع [AuthLevel.legacy] فقط.
-  /// السبب: كل من يملك المفتاح المتماثل يستطيع إنتاج HMAC صحيح، فلا
-  /// يمكن التمييز بين مرسل مشروع ومهاجم يملك المفتاح.
-  ///
-  /// آمن ضد هجمات التوقيت (XOR diff، لا مقارنة سلسلة).
+  /// يتحقق من HMAC-SHA256 القديم (توافق خلفي فقط).
   static AuthLevel legacyHmacLevel({
     required String canonicalBody,
     required String hmacBase64,
