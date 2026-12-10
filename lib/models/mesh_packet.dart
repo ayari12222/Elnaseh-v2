@@ -3,7 +3,7 @@ import 'dart:convert';
 class MeshPacket {
   final String messageId;
   final String senderId;
-  final String senderName; // للعرض فقط — لا يدخل في التوقيع
+  final String senderName;
   final String targetId;
   final int ttl;
   final String type;
@@ -11,9 +11,9 @@ class MeshPacket {
   final String encryptedPayload;
   final double? lat;
   final double? lng;
-  final String? hmac;       // للتوافق مع النسخة القديمة
-  final String? signature;  // توقيع Ed25519 (Base64)
-  final String? publicKey;  // المفتاح العام Ed25519 (Base64)
+  final String? hmac;
+  final String? signature;
+  final String? publicKey;
 
   static const int maxRawPacketBytes = 320000;
 
@@ -33,13 +33,14 @@ class MeshPacket {
     this.publicKey,
   });
 
-  /// الحقول التي يتم توقيعها. (الاسم مستبعد لأنه غير موثوق)
+  /// الحقول التي يتم توقيعها.
+  /// ملاحظة: `ttl` مستبعد لأنه حقل توجيه يتغير عند relay.
+  /// `senderName` مستبعد لأنه غير موثوق.
   String canonicalBody() {
     final map = <String, String>{
       'messageId': messageId,
       'senderId': senderId,
       'targetId': targetId,
-      'ttl': ttl.toString(),
       'type': type,
       'timestampMs': timestampMs.toString(),
       'encryptedPayload': encryptedPayload,
@@ -57,6 +58,7 @@ class MeshPacket {
 
   MeshPacket copyWith({
     int? ttl,
+    String? hmac,
     String? signature,
     String? publicKey,
   }) =>
@@ -71,7 +73,7 @@ class MeshPacket {
         encryptedPayload: encryptedPayload,
         lat: lat,
         lng: lng,
-        hmac: hmac,
+        hmac: hmac ?? this.hmac,
         signature: signature ?? this.signature,
         publicKey: publicKey ?? this.publicKey,
       );
