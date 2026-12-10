@@ -377,7 +377,7 @@ class _RadarScreenState extends State<RadarScreen>
       candidate = (amp == -1 ? rest : rest.substring(0, amp)).trim();
     }
     if (!CryptoHelper.isValidKeyLength(candidate)) return '';
-    return base64Encode(sha256.convert(utf8.encode(candidate)).bytes);
+    return base64Encode(crypto.sha256.convert(utf8.encode(candidate)).bytes); //[span_0](start_span)[span_0](end_span)
   }
 
   void _logDebug(String msg) {
