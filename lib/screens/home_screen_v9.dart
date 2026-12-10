@@ -34,7 +34,8 @@ class HomeScreenV9 extends StatefulWidget {
   State<HomeScreenV9> createState() => _HomeScreenV9State();
 }
 
-class _HomeScreenV9State extends State<HomeScreenV9> {
+class _HomeScreenV9State extends State<HomeScreenV9>
+    with SingleTickerProviderStateMixin {
   static const String _sosSoundAsset = 'war-alarm-sound-long.mp3';
   static const String _radioFreqsKey = 'elnaseh_user_radio_freqs_v1';
   static const String _radioUrlsKey = 'elnaseh_user_radio_urls_v1';
@@ -67,9 +68,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const Duration _unusedControllerTtl = Duration(minutes: 1);
   static const Duration _fbTimeout = Duration(seconds: 8);
 
-  static const Color _bgDark = Color(0xFF0C0F14);
-  static const Color _surfaceDark = Color(0xFF151A22);
-  static const Color _cardDark = Color(0xFF1D2430);
+  static const Color _bgDark = Color(0xFF121212);
+  static const Color _surfaceDark = Color(0xFF181818);
+  static const Color _cardDark = Color(0xFF1E1E1E);
   static const Color _accentBlue = Color(0xFF1E88E5);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
@@ -95,6 +96,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     'https://radio.mosaiquefm.net/mosalive',
   ];
 
+  late final AnimationController _hudSweepController;
+
   int _currentIndex = 0;
   int _activeRadioIndex = 0;
   int _playToken = 0;
@@ -108,6 +111,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   bool _skipAdminDeleteConfirm = false;
   Uint8List? _avatarBytes;
   DateTime? _lastCommentSentAt;
+
+  String _sessionSecretPinDisplay = '';
+  bool _hasAccountPinConfigured = false;
 
   String _radarVisibilityMode = 'all';
   List<String> _friendsList = [];
@@ -146,12 +152,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _firebaseAuth = FirebaseAuth.instance;
 
-  // تم إصلاح الخطأ هنا: إضافة مسافة بين الأقواس
-  late final Stream<List<Map<String, dynamic>>> _postsStream;
+  late final Stream<List>> _postsStream;
 
   @override
   void initState() {
     super.initState();
+    _hudSweepController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 7),
+    )..repeat();
     PaintingBinding.instance.imageCache.maximumSizeBytes = _maxImageCacheBytes;
     _postsStream = _firestore
         .collection('announcements')
@@ -159,7 +168,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         .limit(_postsPageLimit)
         .snapshots()
         .map((snap) {
-          final list = <Map<String, dynamic>>[];
+          final list = >[];
           for (final doc in snap.docs) {
             final map = <String, dynamic>{};
             doc.data().forEach((k, v) => map[k.toString()] = v);
@@ -229,6 +238,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   void dispose() {
     _isDisposed = true;
     _playToken++;
+    _hudSweepController.dispose();
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
     for (final t in _controllerCleanupTimers.values) t.cancel();
@@ -479,7 +489,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         if (n.isNotEmpty) openNormSet.add(n);
       }
 
-      final items = <Map<String, dynamic>>[];
+      final items = >[];
       for (final rawFriend in friends) {
         final fName = rawFriend.trim();
         if (fName.isEmpty) continue;
@@ -628,6 +638,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           ? savedVis
           : 'all';
 
+      final accountHash = await _readSecurePinHash(_secAccountPinHashKey);
+
       await _syncHomeWithFriendService(
         accountId: resolvedId,
         accountName: resolvedName,
@@ -648,6 +660,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           _allowMessages = allowMsg;
           _messagesFriendsOnly = friendsOnly;
           _blockedUsers = cleanedBlocked;
+          _hasAccountPinConfigured = accountHash != null;
         });
       }
     } catch (e, st) {
@@ -682,7 +695,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     final nameCtrl = TextEditingController(text: _userName);
     final friendInputCtrl = TextEditingController();
     final blockInputCtrl = TextEditingController();
-    final pinCtrl = TextEditingController();
+    final pinCtrl = TextEditingController(text: _sessionSecretPinDisplay);
 
     Uint8List? tempAvatar = _avatarBytes;
     String tempVis = _radarVisibilityMode;
@@ -691,7 +704,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     bool tempAllowMsg = _allowMessages;
     bool tempFriendsOnly = _messagesFriendsOnly;
     List<String> tempBlocked = _cleanList(_blockedUsers);
-    bool obscurePin = true;
+    bool obscurePin = false;
     bool isSaving = false;
 
     Navigator.push(
@@ -837,6 +850,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     _allowMessages = tempAllowMsg;
                     _messagesFriendsOnly = tempFriendsOnly;
                     _blockedUsers = cleanBlocked;
+                    if (enteredPin.isNotEmpty) {
+                      _sessionSecretPinDisplay = enteredPin;
+                      _hasAccountPinConfigured = true;
+                    }
                   });
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -845,6 +862,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 if (!_isDisposed && mounted) setScreenState(() => isSaving = false);
               }
             }
+
+            final activePinPreview = pinCtrl.text.trim().isNotEmpty
+                ? pinCtrl.text.trim()
+                : _sessionSecretPinDisplay;
 
             return Directionality(
               textDirection: TextDirection.rtl,
@@ -940,9 +961,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                           TextField(
                             controller: pinCtrl,
                             obscureText: obscurePin,
+                            onChanged: (_) => setScreenState(() {}),
                             style: const TextStyle(color: Colors.white, fontSize: 15),
                             decoration: InputDecoration(
-                              labelText: 'رمز سري للحساب (اختياري - 4 رموز على الاقل)',
+                              labelText: 'الرمز السري للحساب (4 رموز على الاقل)',
                               labelStyle: const TextStyle(color: _accentCyan, fontSize: 13),
                               enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
                               focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _accentCyan)),
@@ -954,6 +976,32 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 ),
                                 onPressed: () => setScreenState(() => obscurePin = !obscurePin),
                               ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: _bgDark,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: _accentCyan.withValues(alpha: 0.25)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.lock_outline, color: _accentCyan, size: 16),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    activePinPreview.isNotEmpty
+                                        ? 'الرمز السري: $activePinPreview'
+                                        : (_hasAccountPinConfigured
+                                            ? 'الرمز السري: مفعّل ومشفر (ادخله لعرضه او تحديثه)'
+                                            : 'الرمز السري: غير معين حاليا'),
+                                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -1198,7 +1246,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 return Chip(
                                   key: ValueKey('blocked_$label'),
                                   backgroundColor: _bgDark,
-                                  side: BorderSide(color: _sosRed.withOpacity(0.6)),
+                                  side: BorderSide(color: _sosRed.withValues(alpha: 0.6)),
                                   label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
                                   deleteIcon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
                                   onDeleted: () {
@@ -2171,14 +2219,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         decoration: BoxDecoration(
           color: _cardDark,
           shape: BoxShape.circle,
-          border: Border.all(color: color.withOpacity(0.5)),
+          border: Border.all(color: color.withValues(alpha: 0.5)),
         ),
         child: Icon(icon, color: color, size: 20),
       ),
     );
   }
 
-  Widget _buildPostImage(Map<String, dynamic> post, {required int cacheWidth}) {
+  Widget _buildRadarMediaLayer(Map<String, dynamic> post, {required int cacheWidth}) {
     final rawB64 = post['image'];
     final decodedBytes = _decodeBase64Image(rawB64);
     if (decodedBytes != null && decodedBytes.isNotEmpty) {
@@ -2186,6 +2234,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         decodedBytes,
         fit: BoxFit.cover,
         width: double.infinity,
+        height: double.infinity,
         cacheWidth: cacheWidth > 0 ? cacheWidth : null,
       );
     }
@@ -2195,14 +2244,72 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         imageUrl,
         fit: BoxFit.cover,
         width: double.infinity,
+        height: double.infinity,
         cacheWidth: cacheWidth > 0 ? cacheWidth : null,
-        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        errorBuilder: (_, __, ___) => Container(color: _cardDark),
       );
     }
-    return const SizedBox.shrink();
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment.center,
+          radius: 1.1,
+          colors: [Color(0xFF0E383A), _cardDark, _bgDark],
+        ),
+      ),
+    );
   }
 
-  Widget _buildPost(Map<String, dynamic> post, {Key? key, required int cacheWidth}) {
+  Widget _buildRadarSideAction({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    required Color glowColor,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _cardDark.withValues(alpha: 0.88),
+              border: Border.all(color: glowColor.withValues(alpha: 0.65), width: 1.4),
+              boxShadow: [
+                BoxShadow(
+                  color: glowColor.withValues(alpha: 0.24),
+                  blurRadius: 12,
+                ),
+              ],
+            ),
+            child: Icon(icon, color: glowColor, size: 22),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: _bgDark.withValues(alpha: 0.85),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRadarTikTokPost(Map<String, dynamic> post, {Key? key, required int cacheWidth}) {
     final title = (post['title'] ?? '').toString().trim();
     final content = (post['content'] ?? '').toString().trim();
     final tag = (post['tag'] ?? '').toString().trim();
@@ -2218,89 +2325,152 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     return Container(
       key: key,
       color: _bgDark,
-      padding: const EdgeInsets.fromLTRB(16, 56, 16, 20),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: _cardDark,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _buildRadarMediaLayer(post, cacheWidth: cacheWidth),
+          // طبقة رادارية تكتيكية خفيفة تعطي نفس طابع الرادار دون إخفاء الصورة
+          AnimatedBuilder(
+            animation: _hudSweepController,
+            builder: (_, __) => IgnorePointer(
+              child: CustomPaint(
+                painter: _RadarFeedHudPainter(_hudSweepController.value * 2 * pi),
+              ),
+            ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black.withValues(alpha: 0.55),
+                  Colors.transparent,
+                  Colors.black.withValues(alpha: 0.78),
+                  Colors.black.withValues(alpha: 0.96),
+                ],
+                stops: const [0.0, 0.34, 0.72, 1.0],
+              ),
+            ),
+          ),
+          // عمود التفاعل الجانبي المستوحى من الرادار
+          Positioned(
+            left: 14,
+            bottom: 28,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                if (tag.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _accentBlue.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: _accentBlue.withOpacity(0.5)),
-                    ),
-                    child: Text(tag, style: const TextStyle(color: _accentCyan, fontSize: 11, fontWeight: FontWeight.bold)),
+                _buildRadarSideAction(
+                  icon: Icons.thumb_up_alt_rounded,
+                  glowColor: _accentCyan,
+                  label: '$likes',
+                  onTap: () => _toggleLike(post),
+                ),
+                const SizedBox(height: 14),
+                _buildRadarSideAction(
+                  icon: Icons.comment_rounded,
+                  glowColor: Colors.white,
+                  label: '$commentsCount',
+                  onTap: () => _showComments(post),
+                ),
+                const SizedBox(height: 14),
+                _buildRadarSideAction(
+                  icon: Icons.share_rounded,
+                  glowColor: _accentBlue,
+                  label: 'مشاركة',
+                  onTap: () => _sharePost(post),
+                ),
+                if (canDelete) ...[
+                  const SizedBox(height: 14),
+                  _buildRadarSideAction(
+                    icon: Icons.delete_outline,
+                    glowColor: Colors.redAccent,
+                    label: 'حذف',
+                    onTap: () => _deletePost(post),
                   ),
-                const Spacer(),
-                if (canDelete)
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                    onPressed: () => _deletePost(post),
-                  ),
+                ],
               ],
             ),
-            if (title.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(title, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            ],
-            if (content.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+          ),
+          // بطاقة معلومات المنشور السفلية بأسلوب لوحة الرادار
+          Positioned(
+            right: 14,
+            left: 80,
+            bottom: 24,
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: _cardDark.withValues(alpha: 0.86),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: _accentCyan.withValues(alpha: 0.28)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
                     children: [
-                      Text(content, style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.5)),
-                      const SizedBox(height: 12),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: _buildPostImage(post, cacheWidth: cacheWidth),
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _accentCyan,
+                        ),
                       ),
+                      const SizedBox(width: 6),
+                      if (tag.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: _accentBlue.withValues(alpha: 0.24),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: _accentCyan.withValues(alpha: 0.5)),
+                          ),
+                          child: Text(
+                            '#$tag',
+                            style: const TextStyle(color: _accentCyan, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
                     ],
                   ),
-                ),
+                  if (title.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                  if (content.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 105),
+                      child: SingleChildScrollView(
+                        child: Text(
+                          content,
+                          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.45),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ] else ...[
-              const SizedBox(height: 8),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: _buildPostImage(post, cacheWidth: cacheWidth),
-                ),
-              ),
-            ],
-            const Divider(color: Colors.white12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                TextButton.icon(
-                  onPressed: () => _toggleLike(post),
-                  icon: const Icon(Icons.thumb_up_alt_outlined, color: _accentCyan, size: 18),
-                  label: Text('$likes', style: const TextStyle(color: Colors.white)),
-                ),
-                TextButton.icon(
-                  onPressed: () => _showComments(post),
-                  icon: const Icon(Icons.comment_outlined, color: _accentCyan, size: 18),
-                  label: Text('$commentsCount', style: const TextStyle(color: Colors.white)),
-                ),
-                IconButton(
-                  onPressed: () => _sharePost(post),
-                  icon: const Icon(Icons.share, color: _accentCyan, size: 18),
-                ),
-              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -2391,7 +2561,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: Stack(
           children: [
-            StreamBuilder<List<Map<String, dynamic>>>(
+            StreamBuilder<List>>(
               stream: _postsStream,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
@@ -2413,48 +2583,61 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   scrollDirection: Axis.vertical,
                   itemCount: filteredPosts.length,
                   itemBuilder: (context, index) {
-                    return _buildPost(filteredPosts[index], key: ValueKey('post_${filteredPosts[index]['id']}'), cacheWidth: targetCacheWidth);
+                    return _buildRadarTikTokPost(
+                      filteredPosts[index],
+                      key: ValueKey('post_${filteredPosts[index]['id']}'),
+                      cacheWidth: targetCacheWidth,
+                    );
                   },
                 );
               },
             ),
+            // شارة هوية المستخدم العلوية بأسلوب الرادار
             Positioned(
-              top: 10,
-              right: 12,
+              top: 12,
+              right: 14,
               child: GestureDetector(
                 onTap: _openFullScreenAccount,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    color: _surfaceDark.withOpacity(0.92),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: _accentCyan.withOpacity(0.25)),
+                    color: _cardDark.withValues(alpha: 0.9),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: _accentCyan.withValues(alpha: 0.45)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: _accentCyan.withValues(alpha: 0.14),
+                        blurRadius: 10,
+                      ),
+                    ],
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       _avatarBytes != null
                           ? CircleAvatar(radius: 10, backgroundImage: MemoryImage(_avatarBytes!))
                           : const Icon(Icons.person, color: _accentCyan, size: 15),
                       if (_userName.isNotEmpty) ...[
                         const SizedBox(width: 6),
-                        Text(_userName, style: const TextStyle(color: Colors.white, fontSize: 11)),
+                        Text(_userName, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
                       ],
                     ],
                   ),
                 ),
               ),
             ),
+            // شريط الإذاعة النشطة
             if (_isRadioActive)
               Positioned(
-                top: 10,
-                left: 86,
-                right: 120,
+                top: 12,
+                left: 14,
+                right: 132,
                 child: GestureDetector(
                   onTap: _openRadioModal,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
-                      color: _cardDark.withOpacity(0.95),
+                      color: _cardDark.withValues(alpha: 0.94),
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(color: _accentBlue),
                     ),
@@ -2482,62 +2665,56 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   ),
                 ),
               ),
+            // أزرار الراديو وSOS في زاوية علوية آمنة
             Positioned(
               left: 14,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FloatingActionButton(
-                      heroTag: 'sos_btn',
-                      onPressed: _toggleSos,
-                      backgroundColor: _isSosActive ? Colors.green : _sosRed,
-                      child: Container(
-                        width: 70,
-                        height: 70,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: RadialGradient(
-                            colors: _isSosActive ? [Colors.greenAccent, Colors.green] : [Colors.redAccent, const Color(0xFFB71C1C)],
+              top: _isRadioActive ? 56 : 14,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: _openRadioModal,
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isRadioActive ? _accentBlue : _cardDark.withValues(alpha: 0.9),
+                        border: Border.all(color: _isRadioActive ? _accentCyan : _accentBlue.withValues(alpha: 0.5)),
+                      ),
+                      child: const Icon(Icons.radio, color: Colors.white, size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _toggleSos,
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isSosActive ? Colors.green : _sosRed.withValues(alpha: 0.94),
+                        border: Border.all(color: Colors.white30),
+                        boxShadow: [
+                          BoxShadow(
+                            color: (_isSosActive ? Colors.green : _sosRed).withValues(alpha: 0.35),
+                            blurRadius: 10,
                           ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            _isSosActive ? 'ايقاف' : 'SOS',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 19),
+                        ],
+                      ),
+                      child: Center(
+                        child: Text(
+                          _isSosActive ? 'إيقاف' : 'SOS',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                            fontSize: 12,
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    GestureDetector(
-                      onTap: _openRadioModal,
-                      child: Container(
-                        width: 58,
-                        height: 58,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _isRadioActive ? _accentBlue : _cardDark,
-                          border: Border.all(color: _isRadioActive ? _accentCyan : Colors.white24),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.radio, color: Colors.white, size: 20),
-                            Text(
-                              _isRadioActive ? activeStation : 'راديو',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 9),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -2545,4 +2722,40 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       ),
     );
   }
+}
+
+class _RadarFeedHudPainter extends CustomPainter {
+  final double angle;
+  const _RadarFeedHudPainter(this.angle);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height * 0.44);
+    final maxR = min(size.width, size.height) * 0.44;
+
+    final ringPaint = Paint()
+      ..color = const Color(0xFF00E5FF).withValues(alpha: 0.08)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+
+    canvas.drawCircle(center, maxR * 0.45, ringPaint);
+    canvas.drawCircle(center, maxR * 0.85, ringPaint);
+
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        center: Alignment.center,
+        endAngle: pi / 3,
+        colors: [
+          Colors.transparent,
+          const Color(0xFF1E88E5).withValues(alpha: 0.11),
+        ],
+        transform: GradientRotation(angle),
+      ).createShader(Rect.fromCircle(center: center, radius: maxR));
+
+    canvas.drawCircle(center, maxR, sweepPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarFeedHudPainter oldDelegate) =>
+      oldDelegate.angle != angle;
 }
