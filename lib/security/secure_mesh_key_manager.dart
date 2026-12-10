@@ -120,7 +120,8 @@ class SecureMeshKeyManager {
       final expected = _copiedValue;
       _clipTimer = null;
       if (expected == null) return;
-      final cur = (await Clipboard.getData(Clipboard.textPlain))?.text;
+      // ✅ التعديل: kTextPlain بدلاً من textPlain
+      final cur = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       if (cur == expected) {
         await Clipboard.setData(const ClipboardData(text: ''));
         _copiedValue = null;
