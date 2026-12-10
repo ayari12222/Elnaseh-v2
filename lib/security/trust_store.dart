@@ -1,11 +1,10 @@
 import 'mesh_crypto.dart';
 
-/// يمثل سجل ثقة لجهاز معين.
 class TrustEntry {
   final String senderId;
   final String displayName;
   final AuthLevel authLevel;
-  final int score; // 0..100
+  final int score;
   final String status;
   final int lastSeenMs;
 
@@ -19,23 +18,16 @@ class TrustEntry {
   });
 }
 
-/// مخزن الثقة.
-///
-/// الإصلاح الأمني الأهم هنا: الثقة مربوطة بـ `senderId` وليس `displayName`.
-/// هذا يمنع أي مهاجم من انتحال اسم جهاز آخر، لأنه لا يملك الـ ID الخاص به.
 class TrustStore {
   static const int maxEntries = 400;
 
-  /// إذا كان `strictMode == true`، سيتم رفض رسائل HMAC القديمة تماماً.
   bool strictMode;
-
   final Map<String, TrustEntry> _bySenderId = {};
 
   TrustStore({this.strictMode = false});
 
   TrustEntry? get(String senderId) => _bySenderId[senderId];
 
-  /// يعيد false إذا رُفض الدخول (مثلاً رسالة قديمة في وضع strictMode).
   bool record({
     required String senderId,
     required String displayName,
@@ -46,17 +38,19 @@ class TrustStore {
     if (authLevel == AuthLevel.none) return false;
     if (strictMode && authLevel == AuthLevel.legacy) return false;
 
-    // وضع سقف للثقة إذا كانت الرسالة من النوع القديم (legacy)
     final capped = authLevel == AuthLevel.strong
         ? score.clamp(0, 100)
         : score.clamp(0, 60);
 
     final prev = _bySenderId[senderId];
-    final finalScore = prev == null
-        ? capped
-        : (prev.authLevel == AuthLevel.strong
-            ? capped
-            : (prev.score + capped) ~/ 2);
+    final int finalScore;
+    if (prev == null) {
+      finalScore = capped;
+    } else if (prev.authLevel == AuthLevel.strong) {
+      finalScore = prev.score > capped ? prev.score : capped;
+    } else {
+      finalScore = (prev.score + capped) ~/ 2;
+    }
 
     if (_bySenderId.length >= maxEntries && prev == null) {
       _evictOldest();
@@ -85,8 +79,6 @@ class TrustStore {
     if (oldestId != null) _bySenderId.remove(oldestId);
   }
 
-  /// للعرض فقط: اجمع كل المرسلين الذين يزعمون نفس الاسم.
-  /// إذا كان العدد > 1، فهناك محاولة انتحال.
   List<TrustEntry> entriesClaimingName(String displayName) =>
       _bySenderId.values.where((e) => e.displayName == displayName).toList();
 }
