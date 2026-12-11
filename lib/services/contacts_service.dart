@@ -13,14 +13,16 @@ class ContactsService {
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
-  final Map<String, List<TrustedContact>> _cache = {};
-  Map<String, Map<String, dynamic>>? _knownUsersCache;
+  final Map _cache = {};
+  var _knownUsersCache;
 
-  String _keyForOwner(String ownerUserId) => '$_contactsPrefix$ownerUserId';
+  String _keyForOwner(String ownerUserId) {
+    return '$_contactsPrefix$ownerUserId';
+  }
 
-  Future<List<TrustedContact>> loadContacts(String ownerUserId) async {
+  Future loadContacts(String ownerUserId) async {
     if (_cache.containsKey(ownerUserId)) {
-      return List.unmodifiable(_cache[ownerUserId]!);
+      return List.unmodifiable(_cache[ownerUserId]);
     }
 
     final raw = await _storage.read(key: _keyForOwner(ownerUserId));
@@ -29,92 +31,80 @@ class ContactsService {
       return const [];
     }
 
-    final List<dynamic> decoded = jsonDecode(raw) as List<dynamic>;
-    final list = decoded
-        .map((item) => TrustedContact.fromMap(item as Map<String, dynamic>))
-        .toList();
+    final decoded = jsonDecode(raw);
+    final list = [];
+    for (final item in decoded) {
+      list.add(TrustedContact.fromMap(item));
+    }
 
     _cache[ownerUserId] = list;
     return List.unmodifiable(list);
   }
 
-  Future>> _loadKnownUsers() async {
-    if (_knownUsersCache != null) return _knownUsersCache!;
+  Future _loadKnownUsers() async {
+    if (_knownUsersCache != null) return _knownUsersCache;
     final raw = await _storage.read(key: _knownUsersKey);
     if (raw == null || raw.trim().isEmpty) {
       _knownUsersCache = {};
-      return _knownUsersCache!;
+      return _knownUsersCache;
     }
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
-    _knownUsersCache = decoded.map(
-      (k, v) => MapEntry(k.toUpperCase(), Map<String, dynamic>.from(v as Map)),
-    );
-    return _knownUsersCache!;
+    _knownUsersCache = jsonDecode(raw);
+    return _knownUsersCache;
   }
 
-  Future<void> _saveKnownUser(String key, Map<String, dynamic> userData) async {
+  Future _saveKnownUser(String key, Map userData) async {
     final map = await _loadKnownUsers();
     map[key.toUpperCase()] = userData;
     await _storage.write(key: _knownUsersKey, value: jsonEncode(map));
   }
 
-  /// يبحث عن المستخدم في Firestore (elnaseh_usernames)
-  /// يرجع null إذا لم يُعثر عليه، أو يرمي استثناءً إذا تعذّر الاتصال بالشبكة
-  Future?> _queryRemoteUser(String query) async {
+  Future _queryRemoteUser(String query) async {
     final cleaned = query.trim();
     if (cleaned.isEmpty) return null;
 
     final upper = cleaned.toUpperCase();
+    final col = _firestore.collection('elnaseh_usernames');
 
-    final directUpper = await _firestore
-        .collection('elnaseh_usernames')
-        .doc(upper)
-        .get()
-        .timeout(const Duration(seconds: 6));
+    final directUpper = await col.doc(upper).get().timeout(const Duration(seconds: 6));
     if (directUpper.exists && directUpper.data() != null) {
-      return {'id': directUpper.id, ...directUpper.data()!};
+      final data = directUpper.data();
+      return {'id': directUpper.id, ...?data};
     }
 
-    final directRaw = await _firestore
-        .collection('elnaseh_usernames')
-        .doc(cleaned)
-        .get()
-        .timeout(const Duration(seconds: 6));
+    final directRaw = await col.doc(cleaned).get().timeout(const Duration(seconds: 6));
     if (directRaw.exists && directRaw.data() != null) {
-      return {'id': directRaw.id, ...directRaw.data()!};
+      final data = directRaw.data();
+      return {'id': directRaw.id, ...?data};
     }
 
-    final queries = <Query>>[
-      _firestore
-          .collection('elnaseh_usernames')
-          .where('code', isEqualTo: upper)
-          .limit(1),
-      _firestore
-          .collection('elnaseh_usernames')
-          .where('accountId', isEqualTo: upper)
-          .limit(1),
-      _firestore
-          .collection('elnaseh_usernames')
-          .where('username', isEqualTo: cleaned)
-          .limit(1),
-      _firestore
-          .collection('elnaseh_usernames')
-          .where('uid', isEqualTo: cleaned)
-          .limit(1),
-    ];
+    final snapCode = await col.where('code', isEqualTo: upper).limit(1).get().timeout(const Duration(seconds: 6));
+    if (snapCode.docs.isNotEmpty) {
+      final doc = snapCode.docs.first;
+      return {'id': doc.id, ...doc.data()};
+    }
 
-    for (final q in queries) {
-      final snap = await q.get().timeout(const Duration(seconds: 6));
-      if (snap.docs.isNotEmpty) {
-        final doc = snap.docs.first;
-        return {'id': doc.id, ...doc.data()};
-      }
+    final snapAccount = await col.where('accountId', isEqualTo: upper).limit(1).get().timeout(const Duration(seconds: 6));
+    if (snapAccount.docs.isNotEmpty) {
+      final doc = snapAccount.docs.first;
+      return {'id': doc.id, ...doc.data()};
+    }
+
+    final snapUsername = await col.where('username', isEqualTo: cleaned).limit(1).get().timeout(const Duration(seconds: 6));
+    if (snapUsername.docs.isNotEmpty) {
+      final doc = snapUsername.docs.first;
+      return {'id': doc.id, ...doc.data()};
+    }
+
+    final snapUid = await col.where('uid', isEqualTo: cleaned).limit(1).get().timeout(const Duration(seconds: 6));
+    if (snapUid.docs.isNotEmpty) {
+      final doc = snapUid.docs.first;
+      return {'id': doc.id, ...doc.data()};
     }
 
     return null;
   }
 
-  Future<List<TrustedContact>> addOrUpdateContact({
+  Future addOrUpdateContact({
     required String ownerUserId,
     required String friendId,
     required String displayName,
@@ -125,10 +115,9 @@ class ContactsService {
       throw ArgumentError('معرّف الصديق مطلوب');
     }
 
-    final currentList = List<TrustedContact>.from(await loadContacts(ownerUserId));
+    final currentList = List.from(await loadContacts(ownerUserId));
 
     try {
-      // 1) التحقق عبر الإنترنت من elnaseh_usernames
       final remoteUser = await _queryRemoteUser(cleanedFriendId);
 
       if (remoteUser == null) {
@@ -173,13 +162,10 @@ class ContactsService {
       await _saveList(ownerUserId, currentList);
       return List.unmodifiable(currentList);
     } on StateError {
-      // المستخدم غير موجود فعلاً في قاعدة البيانات -> نرفض الإضافة
       rethrow;
     } on ArgumentError {
       rethrow;
     } catch (_) {
-      // 2) في حال انقطاع الإنترنت أو تعذّر الوصول لـ Firestore:
-      // نتحقق أولاً من الكاش المحلي، وإلا نحفظه محلياً ليُراجع تلقائياً عند عودة النت
       final knownUsers = await _loadKnownUsers();
       final cachedUser = knownUsers[cleanedFriendId];
 
@@ -201,19 +187,17 @@ class ContactsService {
     }
   }
 
-  /// يراجع الأصدقاء المضافين محلياً عند عودة الإنترنت للتحقق من وجودهم في elnaseh_usernames
-  Future<List<TrustedContact>> syncPendingContacts(String ownerUserId) async {
-    final currentList = List<TrustedContact>.from(await loadContacts(ownerUserId));
+  Future syncPendingContacts(String ownerUserId) async {
+    final currentList = List.from(await loadContacts(ownerUserId));
     if (currentList.isEmpty) return const [];
 
-    bool changed = false;
-    final updatedList = <TrustedContact>[];
+    var changed = false;
+    final updatedList = [];
 
     for (final contact in currentList) {
       try {
         final remoteUser = await _queryRemoteUser(contact.friendId);
         if (remoteUser == null) {
-          // لم يُعثر عليه في قاعدة البيانات بعد عودة النت -> إزالته كحساب غير مسجل
           changed = true;
           continue;
         }
@@ -238,7 +222,6 @@ class ContactsService {
           updatedList.add(contact);
         }
       } catch (_) {
-        // إذا انقطع النت أثناء المزامنة نُبقي النسخة المحلية كما هي دون خسارة
         updatedList.add(contact);
       }
     }
@@ -250,7 +233,7 @@ class ContactsService {
   }
 
   void _upsertLocalContact({
-    required List<TrustedContact> list,
+    required List list,
     required String ownerUserId,
     required String friendId,
     required String displayName,
@@ -275,14 +258,14 @@ class ContactsService {
     }
   }
 
-  Future<List<TrustedContact>> updateRadarSighting({
+  Future updateRadarSighting({
     required String ownerUserId,
     required String friendId,
     required double distanceMeters,
     DateTime? seenAt,
   }) async {
     final cleanedFriendId = friendId.trim().toUpperCase();
-    final currentList = List<TrustedContact>.from(await loadContacts(ownerUserId));
+    final currentList = List.from(await loadContacts(ownerUserId));
     final index = currentList.indexWhere((c) => c.friendId == cleanedFriendId);
 
     if (index >= 0) {
@@ -296,21 +279,21 @@ class ContactsService {
     return List.unmodifiable(currentList);
   }
 
-  Future<List<TrustedContact>> removeContact({
+  Future removeContact({
     required String ownerUserId,
     required String friendId,
   }) async {
     final cleanedFriendId = friendId.trim().toUpperCase();
-    final currentList = List<TrustedContact>.from(await loadContacts(ownerUserId))
+    final currentList = List.from(await loadContacts(ownerUserId))
       ..removeWhere((c) => c.friendId == cleanedFriendId);
 
     await _saveList(ownerUserId, currentList);
     return List.unmodifiable(currentList);
   }
 
-  Future<void> _saveList(
+  Future _saveList(
     String ownerUserId,
-    List<TrustedContact> contacts,
+    List contacts,
   ) async {
     final encoded = jsonEncode(contacts.map((c) => c.toMap()).toList());
     await _storage.write(key: _keyForOwner(ownerUserId), value: encoded);
