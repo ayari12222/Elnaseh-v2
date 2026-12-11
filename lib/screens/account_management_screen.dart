@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -22,12 +23,15 @@ class AccountManagementScreen extends StatefulWidget {
 
 class _AccountManagementScreenState extends State<AccountManagementScreen> {
   static const Color _bgDark = Color(0xFF121212);
+  static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
   static const Color _royalBlue = Color(0xFF1E88E5);
+  static const Color _cyanAccent = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
 
   final ImagePicker _picker = ImagePicker();
   final TextEditingController _searchFriendsCtrl = TextEditingController();
+  final Random _secureRandom = Random.secure();
 
   Map _identityData = {};
   String _displayName = '';
@@ -109,6 +113,11 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         .replaceAll('ئ', 'ي');
   }
 
+  String _generateSecureSalt() {
+    final bytes = List<int>.generate(16, (_) => _secureRandom.nextInt(256));
+    return base64UrlEncode(bytes);
+  }
+
   String _hashPin(String pin, String salt) {
     return sha256.convert(utf8.encode('$salt:$pin')).toString();
   }
@@ -164,6 +173,17 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return result;
   }
 
+  String _radarModeLabel() {
+    switch (_radarVisibilityMode) {
+      case 'selected':
+        return 'أصدقاء محددون';
+      case 'none':
+        return 'مخفي';
+      default:
+        return 'ظاهر للجميع';
+    }
+  }
+
   Future<void> _syncWithFriendService() async {
     try {
       final syncSvc = FriendSyncService();
@@ -205,7 +225,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _loadAccountAndFriends() async {
-    setState(() => _loading = true);
+    if (mounted) setState(() => _loading = true);
     try {
       final f = await _identityFile();
       if (await f.exists()) {
@@ -291,28 +311,30 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _saveIdentityLocal() async {
-    final f = await _identityFile();
-    final allowedIds = _allowedRadarFriendIds;
-    final bool isVisible = _radarVisibilityMode == 'all' ||
-        (_radarVisibilityMode == 'selected' && allowedIds.isNotEmpty);
+    try {
+      final f = await _identityFile();
+      final allowedIds = _allowedRadarFriendIds;
+      final bool isVisible = _radarVisibilityMode == 'all' ||
+          (_radarVisibilityMode == 'selected' && allowedIds.isNotEmpty);
 
-    final updated = {
-      ..._identityData,
-      'userId': _userId,
-      'displayName': _displayName,
-      'normalizedName': _normalizedName.isNotEmpty
-          ? _normalizedName
-          : _normalizeName(_displayName),
-      'pinHash': _pinHash,
-      'pinSalt': _pinSalt,
-      'avatarBase64': _avatarBase64,
-      'radarVisible': isVisible,
-      'radarVisibilityMode': _radarVisibilityMode,
-      'allowedRadarFriendIds': allowedIds,
-      'updatedAt': DateTime.now().toIso8601String(),
-    };
-    _identityData = updated;
-    await f.writeAsString(jsonEncode(updated), flush: true);
+      final updated = {
+        ..._identityData,
+        'userId': _userId,
+        'displayName': _displayName,
+        'normalizedName': _normalizedName.isNotEmpty
+            ? _normalizedName
+            : _normalizeName(_displayName),
+        'pinHash': _pinHash,
+        'pinSalt': _pinSalt,
+        'avatarBase64': _avatarBase64,
+        'radarVisible': isVisible,
+        'radarVisibilityMode': _radarVisibilityMode,
+        'allowedRadarFriendIds': allowedIds,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+      _identityData = updated;
+      await f.writeAsString(jsonEncode(updated), flush: true);
+    } catch (_) {}
   }
 
   Future<void> _syncCloudIdentity(Map fields) async {
@@ -333,8 +355,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   Future<void> _saveFriendsLocal() async {
     _sortFriends();
-    final ff = await _friendsFile();
-    await ff.writeAsString(jsonEncode(_friends), flush: true);
+    try {
+      final ff = await _friendsFile();
+      await ff.writeAsString(jsonEncode(_friends), flush: true);
+    } catch (_) {}
     await _saveIdentityLocal();
     await _syncWithFriendService();
     await _syncCloudIdentity({
@@ -445,6 +469,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           textDirection: TextDirection.rtl,
           child: AlertDialog(
             backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
             title: const Text(
               'تغيير اسم الحساب',
               style: TextStyle(color: Colors.white, fontSize: 16),
@@ -458,15 +485,17 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   style: const TextStyle(color: Colors.white),
                   decoration: const InputDecoration(
                     labelText: 'الاسم الجديد (غير مكرر)',
-                    labelStyle: TextStyle(color: Colors.cyanAccent),
+                    labelStyle: TextStyle(color: _cyanAccent),
                   ),
                 ),
                 if (err != null) ...[
                   const SizedBox(height: 8),
                   Text(
                     err!,
-                    style:
-                        const TextStyle(color: Colors.redAccent, fontSize: 12),
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ],
@@ -474,8 +503,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             actions: [
               TextButton(
                 onPressed: savingName ? null : () => Navigator.pop(ctx),
-                child:
-                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  'إلغاء',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
@@ -543,8 +574,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text('حفظ الاسم',
-                        style: TextStyle(color: Colors.white)),
+                    : const Text(
+                        'حفظ الاسم',
+                        style: TextStyle(color: Colors.white),
+                      ),
               ),
             ],
           ),
@@ -571,6 +604,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           textDirection: TextDirection.rtl,
           child: AlertDialog(
             backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
             title: const Text(
               'تغيير الرمز السري',
               style: TextStyle(color: Colors.white, fontSize: 16),
@@ -603,7 +639,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
                       labelText: 'الرمز السري الجديد (حروف + أرقام، 6+)',
-                      labelStyle: const TextStyle(color: Colors.cyanAccent),
+                      labelStyle: const TextStyle(color: _cyanAccent),
                       suffixIcon: IconButton(
                         icon: Icon(
                           hideNew ? Icons.visibility_off : Icons.visibility,
@@ -648,8 +684,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child:
-                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  'إلغاء',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: _royalBlue),
@@ -661,7 +699,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   if (_pinHash.isNotEmpty && _pinSalt.isNotEmpty) {
                     if (_hashPin(cur, _pinSalt) != _pinHash) {
                       setLocal(
-                          () => dialogError = 'الرمز السري الحالي غير صحيح');
+                        () => dialogError = 'الرمز السري الحالي غير صحيح',
+                      );
                       return;
                     }
                   }
@@ -673,11 +712,13 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   }
 
                   if (nextPin != conf) {
-                    setLocal(() => dialogError = 'تأكيد الرمز السري غير متطابق');
+                    setLocal(
+                      () => dialogError = 'تأكيد الرمز السري غير متطابق',
+                    );
                     return;
                   }
 
-                  final newSalt = DateTime.now().microsecondsSinceEpoch.toString();
+                  final newSalt = _generateSecureSalt();
                   final newHash = _hashPin(nextPin, newSalt);
 
                   setState(() {
@@ -694,8 +735,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   if (ctx.mounted) Navigator.pop(ctx);
                   _setFeedback('تم تغيير الرمز السري بنجاح');
                 },
-                child: const Text('حفظ الرمز',
-                    style: TextStyle(color: Colors.white)),
+                child: const Text(
+                  'حفظ الرمز',
+                  style: TextStyle(color: Colors.white),
+                ),
               ),
             ],
           ),
@@ -721,6 +764,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           textDirection: TextDirection.rtl,
           child: AlertDialog(
             backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
             title: const Text(
               'إضافة صديق',
               style: TextStyle(color: Colors.white, fontSize: 16),
@@ -734,7 +780,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   style: const TextStyle(color: Colors.white),
                   decoration: const InputDecoration(
                     labelText: 'اسم الصديق',
-                    labelStyle: TextStyle(color: Colors.cyanAccent),
+                    labelStyle: TextStyle(color: _cyanAccent),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -750,7 +796,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   value: allowRadar,
-                  activeColor: Colors.cyanAccent,
+                  activeColor: _cyanAccent,
                   title: const Text(
                     'السماح له برؤيتي على الرادار',
                     style: TextStyle(color: Colors.white, fontSize: 13),
@@ -761,8 +807,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   const SizedBox(height: 6),
                   Text(
                     err!,
-                    style:
-                        const TextStyle(color: Colors.redAccent, fontSize: 12),
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ],
@@ -770,8 +818,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child:
-                    const Text('إلغاء', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  'إلغاء',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
@@ -781,9 +831,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     setLocal(() => err = 'اكتب اسم الصديق أولاً');
                     return;
                   }
+                  final suffix = _secureRandom.nextInt(9000) + 1000;
                   final friendId = idCtrl.text.trim().isNotEmpty
                       ? idCtrl.text.trim().toUpperCase()
-                      : 'FR-${DateTime.now().millisecondsSinceEpoch % 10000}';
+                      : 'FR-$suffix';
 
                   setState(() {
                     _friends.add({
@@ -799,8 +850,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   if (ctx.mounted) Navigator.pop(ctx);
                   _setFeedback('تمت إضافة $n إلى قائمة الأصدقاء');
                 },
-                child:
-                    const Text('إضافة', style: TextStyle(color: Colors.white)),
+                child: const Text(
+                  'إضافة',
+                  style: TextStyle(color: Colors.white),
+                ),
               ),
             ],
           ),
@@ -821,9 +874,11 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       _sortFriends();
     });
     await _saveFriendsLocal();
-    _setFeedback(!isPinned
-        ? 'تم تثبيت ${cur['name']} في الأعلى'
-        : 'تم إلغاء تثبيت ${cur['name']}');
+    _setFeedback(
+      !isPinned
+          ? 'تم تثبيت ${cur['name']} في الأعلى'
+          : 'تم إلغاء تثبيت ${cur['name']}',
+    );
   }
 
   Future<void> _toggleFriendBlock(int index) async {
@@ -838,9 +893,11 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       _sortFriends();
     });
     await _saveFriendsLocal();
-    _setFeedback(!isBlocked
-        ? 'تم حظر ${cur['name']} وإخفاء ظهورك عنه'
-        : 'تم رفع الحظر عن ${cur['name']}');
+    _setFeedback(
+      !isBlocked
+          ? 'تم حظر ${cur['name']} وإخفاء ظهورك عنه'
+          : 'تم رفع الحظر عن ${cur['name']}',
+    );
   }
 
   Future<void> _removeFriend(int index) async {
@@ -867,21 +924,58 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return result;
   }
 
+  Widget _buildStatPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: _bgDark,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 15),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final visibleFriends = _filteredFriends;
     final allowedCount = _allowedRadarFriendIds.length;
+    final radarColor = _radarVisibilityMode == 'none'
+        ? Colors.amberAccent
+        : _cyanAccent;
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: _bgDark,
         appBar: AppBar(
-          backgroundColor: _cardDark,
+          backgroundColor: _surfaceDark,
+          elevation: 0,
           title: const Text(
             'إدارة الحساب والصلاحيات',
             style: TextStyle(
-                color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
         body: _loading
@@ -890,80 +984,163 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                 padding: const EdgeInsets.all(16),
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
-                      color: _cardDark,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: Row(
-                      children: [
-                        GestureDetector(
-                          onTap: _changeAvatar,
-                          child: Stack(
-                            children: [
-                              CircleAvatar(
-                                radius: 36,
-                                backgroundColor: _bgDark,
-                                backgroundImage: _avatarBytes != null
-                                    ? MemoryImage(_avatarBytes!)
-                                    : null,
-                                child: _avatarBytes == null
-                                    ? const Icon(Icons.person,
-                                        color: Colors.white70, size: 36)
-                                    : null,
-                              ),
-                              Positioned(
-                                bottom: 0,
-                                left: 0,
-                                child: Container(
-                                  width: 24,
-                                  height: 24,
-                                  decoration: const BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: _royalBlue,
-                                  ),
-                                  child: const Icon(Icons.camera_alt,
-                                      color: Colors.white, size: 13),
-                                ),
-                              ),
-                            ],
-                          ),
+                      gradient: LinearGradient(
+                        begin: Alignment.topRight,
+                        end: Alignment.bottomLeft,
+                        colors: [
+                          _royalBlue.withValues(alpha: 0.16),
+                          _cardDark,
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: _cyanAccent.withValues(alpha: 0.3),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _displayName.isNotEmpty
-                                    ? _displayName
-                                    : 'صاحب الحساب',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              if (_userId.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                GestureDetector(
-                                  onTap: () {
-                                    Clipboard.setData(
-                                        ClipboardData(text: _userId));
-                                    _setFeedback('تم نسخ المعرّف: $_userId');
-                                  },
-                                  child: Text(
-                                    'المعرّف: $_userId (اضغط للنسخ)',
-                                    style: const TextStyle(
-                                      color: Colors.cyanAccent,
-                                      fontSize: 12,
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            GestureDetector(
+                              onTap: _changeAvatar,
+                              child: Stack(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(2.5),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: _cyanAccent,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: CircleAvatar(
+                                      radius: 36,
+                                      backgroundColor: _bgDark,
+                                      backgroundImage: _avatarBytes != null
+                                          ? MemoryImage(_avatarBytes!)
+                                          : null,
+                                      child: _avatarBytes == null
+                                          ? const Icon(
+                                              Icons.person,
+                                              color: _cyanAccent,
+                                              size: 36,
+                                            )
+                                          : null,
                                     ),
                                   ),
-                                ),
-                              ],
-                            ],
-                          ),
+                                  Positioned(
+                                    bottom: 0,
+                                    left: 0,
+                                    child: Container(
+                                      width: 25,
+                                      height: 25,
+                                      decoration: const BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: _royalBlue,
+                                      ),
+                                      child: const Icon(
+                                        Icons.camera_alt,
+                                        color: Colors.white,
+                                        size: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _displayName.isNotEmpty
+                                        ? _displayName
+                                        : 'صاحب الحساب',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  if (_userId.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    GestureDetector(
+                                      onTap: () {
+                                        Clipboard.setData(
+                                          ClipboardData(text: _userId),
+                                        );
+                                        _setFeedback('تم نسخ المعرّف: $_userId');
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _bgDark,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          border: Border.all(
+                                            color: Colors.white12,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                              Icons.copy_rounded,
+                                              color: _cyanAccent,
+                                              size: 13,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              _userId,
+                                              style: const TextStyle(
+                                                color: _cyanAccent,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            _buildStatPill(
+                              icon: Icons.radar,
+                              label: 'الرادار: ${_radarModeLabel()}',
+                              color: radarColor,
+                            ),
+                            _buildStatPill(
+                              icon: Icons.people_alt_outlined,
+                              label:
+                                  'الأصدقاء: $allowedCount/${_friends.length}',
+                              color: Colors.lightGreenAccent,
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -972,11 +1149,13 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
                       decoration: BoxDecoration(
                         color: (_statusIsError ? Colors.redAccent : Colors.green)
                             .withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(14),
                         border: Border.all(
                           color: (_statusIsError
                                   ? Colors.redAccent
@@ -984,41 +1163,70 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               .withValues(alpha: 0.45),
                         ),
                       ),
-                      child: Text(
-                        _statusMessage!,
-                        style: TextStyle(
-                          color: _statusIsError
-                              ? Colors.redAccent
-                              : Colors.lightGreenAccent,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _statusIsError
+                                ? Icons.error_outline
+                                : Icons.check_circle_outline,
+                            color: _statusIsError
+                                ? Colors.redAccent
+                                : Colors.lightGreenAccent,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _statusMessage!,
+                              style: TextStyle(
+                                color: _statusIsError
+                                    ? Colors.redAccent
+                                    : Colors.lightGreenAccent,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 18),
                   const Text(
                     'الظهور على الرادار والخصوصية',
                     style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold),
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const SizedBox(height: 8),
-                  Card(
-                    color: _cardDark,
+                  Container(
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white12),
+                    ),
                     child: Column(
                       children: [
                         RadioListTile<String>(
                           value: 'all',
                           groupValue: _radarVisibilityMode,
-                          activeColor: Colors.cyanAccent,
-                          title: const Text('ظاهر للجميع',
-                              style: TextStyle(color: Colors.white)),
+                          activeColor: _cyanAccent,
+                          title: const Text(
+                            'ظاهر للجميع',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                           subtitle: const Text(
-                              'كل المستخدمين القريبين أو المقترنين يرونك',
-                              style: TextStyle(
-                                  color: Colors.white54, fontSize: 12)),
+                            'كل المستخدمين القريبين أو المقترنين يرونك',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
                           onChanged: (val) {
                             if (val != null) {
                               unawaited(_setRadarVisibilityMode(val));
@@ -1029,15 +1237,21 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                         RadioListTile<String>(
                           value: 'selected',
                           groupValue: _radarVisibilityMode,
-                          activeColor: Colors.cyanAccent,
+                          activeColor: _cyanAccent,
                           title: Text(
                             'أصدقاء محددون فقط ($allowedCount من ${_friends.length})',
-                            style: const TextStyle(color: Colors.white),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                           subtitle: const Text(
-                              'يراك فقط الأصدقاء المفعّلة لهم أيقونة العين بالأسفل',
-                              style: TextStyle(
-                                  color: Colors.cyanAccent, fontSize: 12)),
+                            'يراك فقط الأصدقاء المفعّلة لهم أيقونة العين بالأسفل',
+                            style: TextStyle(
+                              color: _cyanAccent,
+                              fontSize: 12,
+                            ),
+                          ),
                           onChanged: (val) {
                             if (val != null) {
                               unawaited(_setRadarVisibilityMode(val));
@@ -1049,12 +1263,20 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           value: 'none',
                           groupValue: _radarVisibilityMode,
                           activeColor: Colors.amberAccent,
-                          title: const Text('مخفي عن الجميع',
-                              style: TextStyle(color: Colors.white)),
+                          title: const Text(
+                            'مخفي عن الجميع',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                           subtitle: const Text(
-                              'لا يظهر اسمك أو وجودك لأي شخص على الرادار',
-                              style: TextStyle(
-                                  color: Colors.amberAccent, fontSize: 12)),
+                            'لا يظهر اسمك أو وجودك لأي شخص على الرادار',
+                            style: TextStyle(
+                              color: Colors.amberAccent,
+                              fontSize: 12,
+                            ),
+                          ),
                           onChanged: (val) {
                             if (val != null) {
                               unawaited(_setRadarVisibilityMode(val));
@@ -1064,58 +1286,90 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 18),
                   const Text(
                     'صلاحيات الحساب والأمان',
                     style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold),
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const SizedBox(height: 8),
-                  Card(
-                    color: _cardDark,
+                  Container(
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white12),
+                    ),
                     child: Column(
                       children: [
                         ListTile(
-                          leading: const Icon(Icons.photo_camera_outlined,
-                              color: Colors.cyanAccent),
-                          title: const Text('تغيير صورة الملف الشخصي',
-                              style: TextStyle(color: Colors.white)),
+                          leading: const Icon(
+                            Icons.photo_camera_outlined,
+                            color: _cyanAccent,
+                          ),
+                          title: const Text(
+                            'تغيير صورة الملف الشخصي',
+                            style: TextStyle(color: Colors.white),
+                          ),
                           subtitle: const Text(
-                              'اختيار صورة جديدة من الهاتف وتحديثها',
-                              style: TextStyle(
-                                  color: Colors.white54, fontSize: 12)),
-                          trailing: const Icon(Icons.chevron_left,
-                              color: Colors.white54),
+                            'اختيار صورة جديدة من الهاتف وتحديثها',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_left,
+                            color: Colors.white54,
+                          ),
                           onTap: _busy ? null : _changeAvatar,
                         ),
                         const Divider(color: Colors.white12, height: 1),
                         ListTile(
-                          leading: const Icon(Icons.badge_outlined,
-                              color: Colors.lightGreenAccent),
-                          title: const Text('تغيير اسم الحساب',
-                              style: TextStyle(color: Colors.white)),
+                          leading: const Icon(
+                            Icons.badge_outlined,
+                            color: Colors.lightGreenAccent,
+                          ),
+                          title: const Text(
+                            'تغيير اسم الحساب',
+                            style: TextStyle(color: Colors.white),
+                          ),
                           subtitle: const Text(
-                              'تحديث الاسم الفريد وحجزه بدلاً من السابق',
-                              style: TextStyle(
-                                  color: Colors.white54, fontSize: 12)),
-                          trailing: const Icon(Icons.chevron_left,
-                              color: Colors.white54),
+                            'تحديث الاسم الفريد وحجزه بدلاً من السابق',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_left,
+                            color: Colors.white54,
+                          ),
                           onTap: _busy ? null : _openChangeNameDialog,
                         ),
                         const Divider(color: Colors.white12, height: 1),
                         ListTile(
-                          leading: const Icon(Icons.lock_reset,
-                              color: Colors.amberAccent),
-                          title: const Text('تغيير الرمز السري',
-                              style: TextStyle(color: Colors.white)),
+                          leading: const Icon(
+                            Icons.lock_reset,
+                            color: Colors.amberAccent,
+                          ),
+                          title: const Text(
+                            'تغيير الرمز السري',
+                            style: TextStyle(color: Colors.white),
+                          ),
                           subtitle: const Text(
-                              'تحديث الرمز السري القوي وحفظ التشفير',
-                              style: TextStyle(
-                                  color: Colors.white54, fontSize: 12)),
-                          trailing: const Icon(Icons.chevron_left,
-                              color: Colors.white54),
+                            'تحديث الرمز السري القوي وحفظ التشفير',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_left,
+                            color: Colors.white54,
+                          ),
                           onTap: _busy ? null : _openChangePinDialog,
                         ),
                       ],
@@ -1126,7 +1380,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: _cardDark,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(18),
                       border: Border.all(color: Colors.white12),
                     ),
                     child: Column(
@@ -1139,19 +1393,26 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               child: Text(
                                 'قائمة الأصدقاء ($allowedCount ظاهر من ${_friends.length})',
                                 style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold),
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                             TextButton.icon(
                               onPressed: _openAddFriendDialog,
-                              icon: const Icon(Icons.person_add,
-                                  color: _accentRed, size: 18),
-                              label: const Text('إضافة صديق',
-                                  style: TextStyle(
-                                      color: _accentRed,
-                                      fontWeight: FontWeight.bold)),
+                              icon: const Icon(
+                                Icons.person_add,
+                                color: _accentRed,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'إضافة صديق',
+                                style: TextStyle(
+                                  color: _accentRed,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -1160,18 +1421,25 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           TextField(
                             controller: _searchFriendsCtrl,
                             style: const TextStyle(
-                                color: Colors.white, fontSize: 13),
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
                             onChanged: (val) =>
                                 setState(() => _friendSearchQuery = val),
                             decoration: InputDecoration(
                               hintText: 'ابحث باسم الصديق أو المعرّف...',
                               hintStyle: const TextStyle(color: Colors.white38),
-                              prefixIcon: const Icon(Icons.search,
-                                  color: Colors.white54, size: 20),
+                              prefixIcon: const Icon(
+                                Icons.search,
+                                color: Colors.white54,
+                                size: 20,
+                              ),
                               filled: true,
                               fillColor: _bgDark,
                               contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 10),
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(12),
                                 borderSide: BorderSide.none,
@@ -1194,7 +1462,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                     ? 'لا يوجد أصدقاء مضافون بعد، اضغط "إضافة صديق" للبدء'
                                     : 'لا توجد نتائج مطابقة للبحث',
                                 style: const TextStyle(
-                                    color: Colors.white54, fontSize: 13),
+                                  color: Colors.white54,
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
                           )
@@ -1209,31 +1479,43 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             final canSeeMe = !blocked &&
                                 ((f['canSeeMeOnRadar'] as bool?) ?? false);
 
-                            return Card(
-                              color: _bgDark,
+                            return Container(
                               margin: const EdgeInsets.only(bottom: 8),
+                              decoration: BoxDecoration(
+                                color: _bgDark,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: pinned
+                                      ? Colors.amberAccent.withValues(
+                                          alpha: 0.4,
+                                        )
+                                      : Colors.white10,
+                                ),
+                              ),
                               child: ListTile(
                                 leading: CircleAvatar(
                                   backgroundColor: blocked
                                       ? Colors.redAccent.withValues(alpha: 0.2)
                                       : (canSeeMe
-                                          ? Colors.cyanAccent
-                                              .withValues(alpha: 0.2)
+                                          ? _cyanAccent.withValues(alpha: 0.2)
                                           : Colors.white10),
                                   child: Icon(
                                     blocked ? Icons.block : Icons.person,
                                     color: blocked
                                         ? Colors.redAccent
                                         : (canSeeMe
-                                            ? Colors.cyanAccent
+                                            ? _cyanAccent
                                             : Colors.white54),
                                   ),
                                 ),
                                 title: Row(
                                   children: [
                                     if (pinned) ...[
-                                      const Icon(Icons.push_pin,
-                                          color: Colors.amberAccent, size: 14),
+                                      const Icon(
+                                        Icons.push_pin,
+                                        color: Colors.amberAccent,
+                                        size: 14,
+                                      ),
                                       const SizedBox(width: 4),
                                     ],
                                     Expanded(
@@ -1282,7 +1564,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                       ),
                                       onPressed: actualIndex >= 0
                                           ? () => _toggleFriendRadarVisibility(
-                                              actualIndex)
+                                              actualIndex,
+                                            )
                                           : null,
                                     ),
                                     IconButton(
@@ -1292,7 +1575,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                         pinned
                                             ? Icons.push_pin
                                             : Icons.push_pin_outlined,
-                                        color: Colors.cyanAccent,
+                                        color: _cyanAccent,
                                       ),
                                       onPressed: actualIndex >= 0
                                           ? () => _toggleFriendPin(actualIndex)
@@ -1311,8 +1594,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                     ),
                                     IconButton(
                                       tooltip: 'إزالة',
-                                      icon: const Icon(Icons.delete_outline,
-                                          color: Colors.redAccent),
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        color: Colors.redAccent,
+                                      ),
                                       onPressed: actualIndex >= 0
                                           ? () => _removeFriend(actualIndex)
                                           : null,
