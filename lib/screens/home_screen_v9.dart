@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
@@ -54,8 +55,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   static const _secretPinKey = 'elnaseh_secret_pin_v1';
   static const _userNameKey = 'elnaseh_user_name_v1';
   static const _likedPostsKey = 'elnaseh_liked_posts_v1';
+  static const _accountCreatedKey = 'elnaseh_account_created_v1';
 
   static const _secAccountPinHashKey = 'elnaseh_sec_account_pin_hash_v1';
+  static const _secAccountPinValueKey = 'elnaseh_sec_account_pin_value_v1';
   static const _secAdminPinHashKey = 'elnaseh_sec_admin_pin_hash_v1';
   static const _secAdminSessionKey = 'elnaseh_sec_admin_session_v1';
   static const _secAdminSessionExpiryKey = 'elnaseh_sec_admin_session_exp_v1';
@@ -133,6 +136,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _isDialogOpen = false;
   var _skipAdminDeleteConfirm = false;
   var _missingCriticalPermission = false;
+  var _checkingAccountGate = true;
+  var _requiresAccountCreation = false;
   Uint8List? _avatarBytes;
   DateTime? _lastCommentSentAt;
 
@@ -265,7 +270,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       _logError('initializeAppState.purgePrefs', e, st);
     }
     if (_isDisposed || !mounted) return;
-    if (_authUid.isNotEmpty) {
+    if (!_requiresAccountCreation && _authUid.isNotEmpty) {
       await _restoreAdminSession();
     }
     if (_isDisposed || !mounted) return;
@@ -416,6 +421,59 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       await _secureStorage.write(key: key, value: _hashPinValue(pin));
     } catch (e, st) {
       _logError('writeSecurePinHash', e, st);
+    }
+  }
+
+  String _accountPinStorageKey(String userId) {
+    final cleanId = userId.trim().toUpperCase();
+    return cleanId.isNotEmpty
+        ? '${_secAccountPinValueKey}_$cleanId'
+        : _secAccountPinValueKey;
+  }
+
+  Future<String> _readAccountSecretPin(String userId, Map rawMap) async {
+    try {
+      final scopedKey = _accountPinStorageKey(userId);
+      final fromScoped = await _secureStorage.read(key: scopedKey);
+      if (fromScoped != null && fromScoped.trim().isNotEmpty) {
+        return fromScoped.trim();
+      }
+      final fromGeneric = await _secureStorage.read(key: _secAccountPinValueKey);
+      if (fromGeneric != null && fromGeneric.trim().isNotEmpty) {
+        if (userId.trim().isNotEmpty) {
+          await _secureStorage.write(key: scopedKey, value: fromGeneric.trim());
+        }
+        return fromGeneric.trim();
+      }
+      final fromMap =
+          '${rawMap['secretPin'] ?? rawMap['pin'] ?? ''}'.trim();
+      if (fromMap.isNotEmpty) {
+        await _writeAccountSecretPin(userId, fromMap);
+        return fromMap;
+      }
+    } catch (e, st) {
+      _logError('readAccountSecretPin', e, st);
+    }
+    return '';
+  }
+
+  Future<void> _writeAccountSecretPin(String userId, String pin) async {
+    final cleanPin = pin.trim();
+    if (cleanPin.isEmpty) return;
+    try {
+      await _writeSecurePinHash(_secAccountPinHashKey, cleanPin);
+      await _secureStorage.write(
+        key: _secAccountPinValueKey,
+        value: cleanPin,
+      );
+      if (userId.trim().isNotEmpty) {
+        await _secureStorage.write(
+          key: _accountPinStorageKey(userId),
+          value: cleanPin,
+        );
+      }
+    } catch (e, st) {
+      _logError('writeAccountSecretPin', e, st);
     }
   }
 
@@ -711,15 +769,15 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       final rawMap = rawIdentity is Map ? rawIdentity : {};
       final prefs = await SharedPreferences.getInstance();
 
-      var resolvedName = '${rawMap['displayName'] ?? account.displayName}'.trim();
-      if (resolvedName.isEmpty) {
-        resolvedName =
-            (prefs.getString(_userNameKey) ?? prefs.getString('userName') ?? '')
-                .trim();
-      }
-      if (resolvedName.isEmpty) resolvedName = 'مستخدم';
-
+      final explicitlyCreated = prefs.getBool(_accountCreatedKey) ?? false;
+      final rawSavedName =
+          '${rawMap['displayName'] ?? prefs.getString(_userNameKey) ?? prefs.getString('userName') ?? ''}'
+              .trim();
       final resolvedId = '${rawMap['userId'] ?? account.userId}'.trim();
+      final loadedPin = await _readAccountSecretPin(resolvedId, rawMap);
+      if (loadedPin.isNotEmpty) {
+        await _writeAccountSecretPin(resolvedId, loadedPin);
+      }
 
       final rawAvatarFromFile = '${rawMap['avatarBase64'] ?? ''}'.trim();
       final rawAvatarFromPrefs = (prefs.getString(_avatarKey) ?? '').trim();
@@ -727,19 +785,31 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           _decodeBase64Image(rawAvatarFromPrefs) ??
           _avatarBytes;
 
-      final encodedAvatar = (resolvedAvatar != null && resolvedAvatar.isNotEmpty)
-          ? base64Encode(resolvedAvatar)
-          : '';
+      final accountHash = await _readSecurePinHash(_secAccountPinHashKey);
+      final hasPinNow = accountHash != null || loadedPin.isNotEmpty;
+      final hasAvatarNow = resolvedAvatar != null && resolvedAvatar.isNotEmpty;
+      final hasValidNameNow =
+          rawSavedName.length >= 2 && rawSavedName != 'مستخدم';
 
-      await GuestIdentityService.instance.saveIdentityDetails(
-        displayName: resolvedName,
-        avatarBase64: encodedAvatar,
-        secretPin: '',
-      );
-      await prefs.setString(_userNameKey, resolvedName);
-      await prefs.setString('userName', resolvedName);
-      if (encodedAvatar.isNotEmpty) {
-        await prefs.setString(_avatarKey, encodedAvatar);
+      final accountIsComplete =
+          (explicitlyCreated || hasPinNow) && hasAvatarNow && hasValidNameNow;
+
+      final resolvedName = hasValidNameNow ? rawSavedName : '';
+      final encodedAvatar =
+          hasAvatarNow ? base64Encode(resolvedAvatar!) : '';
+
+      if (accountIsComplete) {
+        await prefs.setBool(_accountCreatedKey, true);
+        await GuestIdentityService.instance.saveIdentityDetails(
+          displayName: resolvedName,
+          avatarBase64: encodedAvatar,
+          secretPin: loadedPin,
+        );
+        await prefs.setString(_userNameKey, resolvedName);
+        await prefs.setString('userName', resolvedName);
+        if (encodedAvatar.isNotEmpty) {
+          await prefs.setString(_avatarKey, encodedAvatar);
+        }
       }
 
       final savedVis = (prefs.getString('radarVisibilityMode') ?? 'all').trim();
@@ -757,16 +827,16 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               ? savedVis
               : 'all';
 
-      final accountHash = await _readSecurePinHash(_secAccountPinHashKey);
-
-      await _syncHomeWithFriendService(
-        accountId: resolvedId,
-        accountName: resolvedName,
-        visibilityMode: resolvedVisMode,
-        friends: cleanedFriends,
-        openRadarFriends: cleanedOpenRadar,
-        blockedUsers: cleanedBlocked,
-      );
+      if (accountIsComplete) {
+        await _syncHomeWithFriendService(
+          accountId: resolvedId,
+          accountName: resolvedName,
+          visibilityMode: resolvedVisMode,
+          friends: cleanedFriends,
+          openRadarFriends: cleanedOpenRadar,
+          blockedUsers: cleanedBlocked,
+        );
+      }
 
       if (!_isDisposed && mounted) {
         setState(() {
@@ -779,12 +849,92 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           _allowMessages = allowMsg;
           _messagesFriendsOnly = friendsOnly;
           _blockedUsers = cleanedBlocked;
-          _hasAccountPinConfigured = accountHash != null;
+          if (loadedPin.isNotEmpty) {
+            _sessionSecretPinDisplay = loadedPin;
+          }
+          _hasAccountPinConfigured = hasPinNow;
+          _requiresAccountCreation = !accountIsComplete;
+          _checkingAccountGate = false;
         });
       }
     } catch (e, st) {
       _logError('loadAccountSettings', e, st);
+      if (!_isDisposed && mounted) {
+        setState(() {
+          _checkingAccountGate = false;
+        });
+      }
     }
+  }
+
+  Future<bool> _completeMandatoryAccountCreation({
+    required String name,
+    required String pin,
+    required Uint8List avatarBytes,
+  }) async {
+    final sessionReady = await _ensureFirebaseSession();
+    if (!sessionReady || _authUid.trim().isEmpty) {
+      _showSnack(
+        'تعذر تهيئة جلسة المصادقة، تحقق من الاتصال وحاول مرة أخرى',
+        backgroundColor: _sosRed,
+      );
+      return false;
+    }
+
+    final cleanName = name.trim();
+    final cleanPin = pin.trim();
+    final encodedAvatar = base64Encode(avatarBytes);
+    final activeId = _userId.trim().isNotEmpty
+        ? _userId.trim().toUpperCase()
+        : 'NS-${_secureRandom.nextInt(9000) + 1000}';
+
+    final claimed = await _claimAccountNameInCloud(
+      displayName: cleanName,
+      userId: activeId,
+      avatarBase64: encodedAvatar,
+    );
+    if (!claimed) {
+      _showSnack(
+        'هذا الاسم محجوز مسبقاً أو تعذر حجزه، اختر اسماً آخر',
+        backgroundColor: _sosRed,
+      );
+      return false;
+    }
+
+    await _writeAccountSecretPin(activeId, cleanPin);
+    await GuestIdentityService.instance.saveIdentityDetails(
+      displayName: cleanName,
+      avatarBase64: encodedAvatar,
+      secretPin: cleanPin,
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_accountCreatedKey, true);
+    await prefs.setString(_userNameKey, cleanName);
+    await prefs.setString('userName', cleanName);
+    await prefs.setString(_avatarKey, encodedAvatar);
+
+    await _syncHomeWithFriendService(
+      accountId: activeId,
+      accountName: cleanName,
+      visibilityMode: _radarVisibilityMode,
+      friends: _friendsList,
+      openRadarFriends: _radarOpenFriends,
+      blockedUsers: _blockedUsers,
+    );
+
+    if (!_isDisposed && mounted) {
+      setState(() {
+        _userId = activeId;
+        _userName = cleanName;
+        _avatarBytes = avatarBytes;
+        _sessionSecretPinDisplay = cleanPin;
+        _hasAccountPinConfigured = true;
+        _requiresAccountCreation = false;
+      });
+    }
+    _showSnack('تم إنشاء حسابك بنجاح، أهلاً بك يا $cleanName');
+    return true;
   }
 
   Future<Uint8List?> _pickAvatarBytes() async {
@@ -911,7 +1061,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   return;
                 }
                 final enteredPin = pinCtrl.text.trim();
-                if (enteredPin.isNotEmpty && enteredPin.length < 4) {
+                final effectivePin = enteredPin.isNotEmpty
+                    ? enteredPin
+                    : _sessionSecretPinDisplay.trim();
+                if (effectivePin.length < 4) {
                   _showSnack(
                     'الرمز السري يجب ان يكون 4 رموز على الاقل',
                     backgroundColor: _sosRed,
@@ -953,17 +1106,16 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   return;
                 }
 
-                if (enteredPin.isNotEmpty) {
-                  await _writeSecurePinHash(_secAccountPinHashKey, enteredPin);
-                }
+                await _writeAccountSecretPin(_userId, effectivePin);
 
                 await GuestIdentityService.instance.saveIdentityDetails(
                   displayName: cleanName,
                   avatarBase64: encodedAvatar,
-                  secretPin: '',
+                  secretPin: effectivePin,
                 );
 
                 final prefs = await SharedPreferences.getInstance();
+                await prefs.setBool(_accountCreatedKey, true);
                 await prefs.setString(_userNameKey, cleanName);
                 await prefs.setString('userName', cleanName);
                 if (encodedAvatar.isNotEmpty) {
@@ -1005,14 +1157,12 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     _allowMessages = tempAllowMsg;
                     _messagesFriendsOnly = tempFriendsOnly;
                     _blockedUsers = cleanBlocked;
-                    if (enteredPin.isNotEmpty) {
-                      _sessionSecretPinDisplay = enteredPin;
-                      _hasAccountPinConfigured = true;
-                    }
+                    _sessionSecretPinDisplay = effectivePin;
+                    _hasAccountPinConfigured = true;
                   });
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
-                _showSnack('تم حفظ اعدادات الحساب');
+                _showSnack('تم حفظ اعدادات الحساب والرقم السري');
               } finally {
                 if (!_isDisposed && mounted) {
                   setScreenState(() => isSaving = false);
@@ -1022,7 +1172,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
             final activePinPreview = pinCtrl.text.trim().isNotEmpty
                 ? pinCtrl.text.trim()
-                : _sessionSecretPinDisplay;
+                : _sessionSecretPinDisplay.trim();
 
             return Directionality(
               textDirection: TextDirection.rtl,
@@ -1160,7 +1310,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                             ),
                             decoration: InputDecoration(
                               labelText:
-                                  'الرمز السري للحساب (4 رموز على الاقل)',
+                                  'الرمز السري للحساب (يمكنك تغييره وحفظه)',
                               labelStyle: const TextStyle(
                                 color: _accentCyan,
                                 fontSize: 13,
@@ -1209,9 +1359,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                 Expanded(
                                   child: Text(
                                     activePinPreview.isNotEmpty
-                                        ? 'الرمز السري: $activePinPreview'
+                                        ? 'الرمز السري للحساب: $activePinPreview'
                                         : (_hasAccountPinConfigured
-                                            ? 'الرمز السري: مفعّل ومشفر (ادخله لعرضه او تحديثه)'
+                                            ? 'الرمز السري للحساب محفوظ مسبقا'
                                             : 'الرمز السري: غير معين حاليا'),
                                     style: const TextStyle(
                                       color: Colors.white70,
@@ -1219,6 +1369,20 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                     ),
                                   ),
                                 ),
+                                if (activePinPreview.isNotEmpty)
+                                  GestureDetector(
+                                    onTap: () {
+                                      Clipboard.setData(
+                                        ClipboardData(text: activePinPreview),
+                                      );
+                                      _showSnack('تم نسخ الرمز السري');
+                                    },
+                                    child: const Icon(
+                                      Icons.copy_rounded,
+                                      color: _accentCyan,
+                                      size: 16,
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
@@ -1360,6 +1524,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                   setScreenState(() {
                                     if (_userName.isNotEmpty) {
                                       nameCtrl.text = _userName;
+                                    }
+                                    if (_sessionSecretPinDisplay.isNotEmpty &&
+                                        pinCtrl.text.trim().isEmpty) {
+                                      pinCtrl.text = _sessionSecretPinDisplay;
                                     }
                                     if (_avatarBytes != null) {
                                       tempAvatar = _avatarBytes;
@@ -3667,6 +3835,28 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
   @override
   Widget build(BuildContext context) {
+    if (_checkingAccountGate) {
+      return Directionality(
+        textDirection: TextDirection.rtl,
+        child: const Scaffold(
+          backgroundColor: _bgDark,
+          body: Center(
+            child: CircularProgressIndicator(color: _accentCyan),
+          ),
+        ),
+      );
+    }
+
+    if (_requiresAccountCreation) {
+      return _AccountCreationGateScreen(
+        initialAvatar: _avatarBytes,
+        initialName: _userName,
+        initialPin: _sessionSecretPinDisplay,
+        pickAvatar: _pickAvatarBytes,
+        onSubmit: _completeMandatoryAccountCreation,
+      );
+    }
+
     final activeStation = _currentStationName();
     final targetCacheWidth =
         (MediaQuery.of(context).size.width *
@@ -4120,6 +4310,287 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AccountCreationGateScreen extends StatefulWidget {
+  final Uint8List? initialAvatar;
+  final String initialName;
+  final String initialPin;
+  final Future<Uint8List?> Function() pickAvatar;
+  final Future<bool> Function({
+    required String name,
+    required String pin,
+    required Uint8List avatarBytes,
+  }) onSubmit;
+
+  const _AccountCreationGateScreen({
+    required this.initialAvatar,
+    required this.initialName,
+    required this.initialPin,
+    required this.pickAvatar,
+    required this.onSubmit,
+  });
+
+  @override
+  State<_AccountCreationGateScreen> createState() =>
+      _AccountCreationGateScreenState();
+}
+
+class _AccountCreationGateScreenState
+    extends State<_AccountCreationGateScreen> {
+  static const _bgDark = Color(0xFF121212);
+  static const _surfaceDark = Color(0xFF181818);
+  static const _cardDark = Color(0xFF1E1E1E);
+  static const _accentBlue = Color(0xFF1E88E5);
+  static const _accentCyan = Color(0xFF00E5FF);
+  static const _sosRed = Color(0xFFD32F2F);
+
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _pinCtrl;
+  Uint8List? _avatarBytes;
+  bool _obscurePin = false;
+  bool _submitting = false;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+    _pinCtrl = TextEditingController(text: widget.initialPin);
+    _avatarBytes = widget.initialAvatar;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleSelectAvatar() async {
+    if (_submitting) return;
+    final picked = await widget.pickAvatar();
+    if (picked != null && picked.isNotEmpty && mounted) {
+      setState(() {
+        _avatarBytes = picked;
+        _errorText = null;
+      });
+    }
+  }
+
+  Future<void> _handleCreate() async {
+    if (_submitting) return;
+    final name = _nameCtrl.text.trim();
+    final pin = _pinCtrl.text.trim();
+
+    if (_avatarBytes == null || _avatarBytes!.isEmpty) {
+      setState(() => _errorText = 'اختيار صورة للحساب مطلوب للمتابعة');
+      return;
+    }
+    if (name.length < 2) {
+      setState(() => _errorText = 'اكتب اسماً لا يقل عن حرفين');
+      return;
+    }
+    if (pin.length < 4) {
+      setState(() => _errorText = 'الرمز السري يجب أن يكون 4 رموز على الأقل');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+
+    final ok = await widget.onSubmit(
+      name: name,
+      pin: pin,
+      avatarBytes: _avatarBytes!,
+    );
+
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    if (!ok) {
+      setState(
+        () => _errorText = 'تعذر إتمام إنشاء الحساب، تحقق من الاسم والاتصال',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          centerTitle: true,
+          title: const Text(
+            'إنشاء حساب جديد',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: _cardDark,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: _accentCyan.withValues(alpha: 0.3)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'أكمل بيانات حسابك للدخول إلى التطبيق',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  GestureDetector(
+                    onTap: _handleSelectAvatar,
+                    child: Stack(
+                      alignment: Alignment.bottomLeft,
+                      children: [
+                        CircleAvatar(
+                          radius: 48,
+                          backgroundColor: _bgDark,
+                          backgroundImage: _avatarBytes != null
+                              ? MemoryImage(_avatarBytes!)
+                              : null,
+                          child: _avatarBytes == null
+                              ? const Icon(
+                                  Icons.person_add_alt_1,
+                                  color: _accentCyan,
+                                  size: 40,
+                                )
+                              : null,
+                        ),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: _accentBlue,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.camera_alt,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: _handleSelectAvatar,
+                    child: Text(
+                      _avatarBytes != null ? 'تغيير الصورة' : 'اختر صورة للحساب',
+                      style: const TextStyle(
+                        color: _accentCyan,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _nameCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'اسم الحساب',
+                      labelStyle: TextStyle(color: _accentCyan),
+                      enabledBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: Colors.white24),
+                      ),
+                      focusedBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: _accentCyan),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: _pinCtrl,
+                    obscureText: _obscurePin,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: 'الرمز السري (4 رموز على الأقل)',
+                      labelStyle: const TextStyle(color: _accentCyan),
+                      enabledBorder: const UnderlineInputBorder(
+                        borderSide: BorderSide(color: Colors.white24),
+                      ),
+                      focusedBorder: const UnderlineInputBorder(
+                        borderSide: BorderSide(color: _accentCyan),
+                      ),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePin ? Icons.visibility_off : Icons.visibility,
+                          color: _accentCyan,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscurePin = !_obscurePin),
+                      ),
+                    ),
+                  ),
+                  if (_errorText != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _errorText!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: _sosRed,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _accentBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: _submitting ? null : _handleCreate,
+                      child: _submitting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'إنشاء الحساب والدخول',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
