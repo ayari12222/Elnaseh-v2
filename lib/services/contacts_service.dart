@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/trusted_contact.dart';
 
@@ -8,6 +9,7 @@ class ContactsService {
 
   static const String _contactsPrefix = 'elnaseh_trusted_contacts_v1_';
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final Map<String, List<TrustedContact>> _cache = {};
 
   String _keyForOwner(String ownerUserId) => '$_contactsPrefix$ownerUserId';
@@ -32,6 +34,59 @@ class ContactsService {
     return List.unmodifiable(list);
   }
 
+  /// يتحقق من أن المستخدم موجود فعلاً في مجموعة elnaseh_usernames في Firestore
+  Future?> _findRegisteredUser(String query) async {
+    final cleaned = query.trim();
+    if (cleaned.isEmpty) return null;
+
+    // 1) البحث المباشر بمعرف المستند (مطابق أو بأحرف كبيرة)
+    final directDoc = await _firestore
+        .collection('elnaseh_usernames')
+        .doc(cleaned.toUpperCase())
+        .get();
+    if (directDoc.exists && directDoc.data() != null) {
+      return {'id': directDoc.id, ...directDoc.data()!};
+    }
+
+    final rawDoc = await _firestore
+        .collection('elnaseh_usernames')
+        .doc(cleaned)
+        .get();
+    if (rawDoc.exists && rawDoc.data() != null) {
+      return {'id': rawDoc.id, ...rawDoc.data()!};
+    }
+
+    // 2) البحث عبر الحقول الشائعة (code / accountId / username / uid)
+    final candidateQueries = <Query>>[
+      _firestore
+          .collection('elnaseh_usernames')
+          .where('code', isEqualTo: cleaned.toUpperCase())
+          .limit(1),
+      _firestore
+          .collection('elnaseh_usernames')
+          .where('accountId', isEqualTo: cleaned.toUpperCase())
+          .limit(1),
+      _firestore
+          .collection('elnaseh_usernames')
+          .where('username', isEqualTo: cleaned)
+          .limit(1),
+      _firestore
+          .collection('elnaseh_usernames')
+          .where('uid', isEqualTo: cleaned)
+          .limit(1),
+    ];
+
+    for (final q in candidateQueries) {
+      final snap = await q.get();
+      if (snap.docs.isNotEmpty) {
+        final doc = snap.docs.first;
+        return {'id': doc.id, ...doc.data()};
+      }
+    }
+
+    return null;
+  }
+
   Future<List<TrustedContact>> addOrUpdateContact({
     required String ownerUserId,
     required String friendId,
@@ -39,29 +94,51 @@ class ContactsService {
     bool isTrusted = true,
   }) async {
     final cleanedFriendId = friendId.trim().toUpperCase();
-    final cleanedName = displayName.trim();
-
     if (cleanedFriendId.isEmpty) {
       throw ArgumentError('معرّف الصديق مطلوب');
     }
-    if (cleanedName.isEmpty) {
-      throw ArgumentError('اسم الصديق مطلوب');
+
+    // التحقق الإلزامي من وجود المستخدم في قاعدة البيانات قبل الإضافة
+    final registeredUser = await _findRegisteredUser(cleanedFriendId);
+    if (registeredUser == null) {
+      throw StateError(
+        'هذا الحساب غير مسجل في التطبيق بعد. لا يمكن إضافة مستخدم غير موجود.',
+      );
+    }
+
+    final verifiedId = (registeredUser['code'] ??
+            registeredUser['accountId'] ??
+            registeredUser['id'] ??
+            cleanedFriendId)
+        .toString()
+        .trim()
+        .toUpperCase();
+
+    final verifiedName = (registeredUser['displayName'] ??
+            registeredUser['name'] ??
+            registeredUser['username'] ??
+            displayName)
+        .toString()
+        .trim();
+
+    if (verifiedName.isEmpty) {
+      throw ArgumentError('اسم الصديق غير متوفر في الحساب المسجل');
     }
 
     final currentList = List<TrustedContact>.from(await loadContacts(ownerUserId));
-    final index = currentList.indexWhere((c) => c.friendId == cleanedFriendId);
+    final index = currentList.indexWhere((c) => c.friendId == verifiedId);
 
     if (index >= 0) {
       currentList[index] = currentList[index].copyWith(
-        displayName: cleanedName,
+        displayName: verifiedName,
         isTrusted: isTrusted,
       );
     } else {
       currentList.add(
         TrustedContact(
-          friendId: cleanedFriendId,
+          friendId: verifiedId,
           ownerUserId: ownerUserId,
-          displayName: cleanedName,
+          displayName: verifiedName,
           isTrusted: isTrusted,
           addedAt: DateTime.now(),
         ),
