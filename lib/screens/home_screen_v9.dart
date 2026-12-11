@@ -33,6 +33,160 @@ class RadioPreset {
   const RadioPreset({required this.name, required this.url});
 }
 
+class RadarGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.cyanAccent.withValues(alpha: 0.15)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width / 2;
+
+    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), paint);
+    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), paint);
+    canvas.drawLine(Offset(0, 0), Offset(size.width, size.height), paint);
+    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), paint);
+    canvas.drawCircle(center, radius, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class HelpScreen extends StatelessWidget {
+  final VoidCallback? onFinished;
+
+  const HelpScreen({super.key, this.onFinished});
+
+  Future<void> _completeHelp(BuildContext context) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('showInstructions', false);
+    } catch (_) {}
+
+    if (onFinished != null) {
+      onFinished!();
+    } else if (context.mounted) {
+      Navigator.pop(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0A0E17),
+        appBar: AppBar(
+          title: const Text(
+            'كيف يعمل التطبيق؟',
+            style: TextStyle(color: Colors.cyanAccent),
+          ),
+          backgroundColor: Colors.transparent,
+          iconTheme: const IconThemeData(color: Colors.cyanAccent),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            const Icon(Icons.shield_moon, color: Colors.cyanAccent, size: 80),
+            const SizedBox(height: 20),
+            const Text(
+              'مرحباً بك في تطبيق الناصح',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 30),
+            _buildHelpItem(
+              '1️⃣',
+              'تشغيل الأجهزة',
+              'تأكد من تشغيل البلوتوث وخدمة الموقع (GPS) في هاتفك.',
+            ),
+            _buildHelpItem(
+              '2️⃣',
+              'الرادار',
+              'سيقوم التطبيق بالبحث تلقائياً عن المستخدمين الآخرين القريبين منك وعرضهم على الشاشة.',
+            ),
+            _buildHelpItem(
+              '3️⃣',
+              'إرسال الاستغاثة',
+              'عند وقوع خطر، اضغط على الزر الأحمر "إرسال استغاثة SOS" واكتب رسالتك.',
+            ),
+            _buildHelpItem(
+              '4️⃣',
+              'شبكة الطوارئ (Mesh)',
+              'حتى لو كنت بعيداً عن الشخص، سيقوم التطبيق بتمرير الرسالة من هاتف إلى هاتف حتى تصل إليه.',
+            ),
+            _buildHelpItem(
+              '5️⃣',
+              'بدون إنترنت',
+              'التطبيق لا يحتاج إلى شبكة إنترنت أو أبراج اتصال ليعمل إطلاقاً.',
+            ),
+            const SizedBox(height: 40),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.cyanAccent,
+                padding: const EdgeInsets.symmetric(vertical: 15),
+              ),
+              onPressed: () => _completeHelp(context),
+              child: const Text(
+                'فهمت، المتابعة',
+                style: TextStyle(
+                  color: Colors.black,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHelpItem(String number, String title, String description) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(number, style: const TextStyle(fontSize: 24)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.cyanAccent,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  description,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 14,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class HomeScreenV9 extends StatefulWidget {
   const HomeScreenV9({super.key});
   @override
@@ -56,6 +210,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   static const _userNameKey = 'elnaseh_user_name_v1';
   static const _likedPostsKey = 'elnaseh_liked_posts_v1';
   static const _accountCreatedKey = 'elnaseh_account_created_v1';
+  static const _showInstructionsKey = 'showInstructions';
 
   static const _secAccountPinHashKey = 'elnaseh_sec_account_pin_hash_v1';
   static const _secAccountPinValueKey = 'elnaseh_sec_account_pin_value_v1';
@@ -138,6 +293,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _missingCriticalPermission = false;
   var _checkingAccountGate = true;
   var _requiresAccountCreation = false;
+  var _checkingOnboarding = true;
+  var _showHelpGuide = false;
   Uint8List? _avatarBytes;
   DateTime? _lastCommentSentAt;
 
@@ -151,6 +308,12 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _allowMessages = true;
   var _messagesFriendsOnly = false;
   var _blockedUsers = [];
+
+  var _unreadMessagesCount = 0;
+  final Map<String, int> _unreadByFriendId = {};
+  String? _latestIncomingSenderName;
+  String? _latestIncomingPreview;
+  StreamSubscription? _incomingMessagesSub;
 
   final _categoryControllers = {};
   final _controllerCleanupTimers = {};
@@ -254,17 +417,146 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
   }
 
+  void _listenToIncomingChatNotifications() {
+    _incomingMessagesSub?.cancel();
+    final ownerKey =
+        _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
+    try {
+      _incomingMessagesSub = _firestore
+          .collection('friend_messages')
+          .where('receiverId', isEqualTo: ownerKey)
+          .snapshots()
+          .listen(
+        (snap) {
+          if (_isDisposed || !mounted) return;
+          final Map<String, int> perFriend = {};
+          var totalUnread = 0;
+          String? latestSender;
+          String? latestText;
+          int latestMs = -1;
+
+          for (final doc in snap.docs) {
+            final data = doc.data();
+            final senderId =
+                '${data['senderId'] ?? data['fromId'] ?? ''}'.trim().toUpperCase();
+            final senderName =
+                '${data['senderName'] ?? data['fromName'] ?? 'صديق'}'.trim();
+            final text = '${data['text'] ?? data['message'] ?? ''}'.trim();
+            final isRead = data['isRead'] == true || data['read'] == true;
+
+            if (!isRead && senderId.isNotEmpty) {
+              perFriend[senderId] = (perFriend[senderId] ?? 0) + 1;
+              totalUnread++;
+              final ts = data['createdAt'];
+              final ms = ts is Timestamp
+                  ? ts.millisecondsSinceEpoch
+                  : int.tryParse('${data['createdAtMs'] ?? 0}') ?? 0;
+              if (ms >= latestMs) {
+                latestMs = ms;
+                latestSender = senderName;
+                latestText = text.isNotEmpty ? text : 'رسالة جديدة';
+              }
+            }
+          }
+
+          final previousTotal = _unreadMessagesCount;
+          if (!_isDisposed && mounted) {
+            setState(() {
+              _unreadByFriendId
+                ..clear()
+                ..addAll(perFriend);
+              _unreadMessagesCount = totalUnread;
+              if (totalUnread > 0 && latestSender != null) {
+                _latestIncomingSenderName = latestSender;
+                _latestIncomingPreview = latestText;
+              } else if (totalUnread == 0) {
+                _latestIncomingSenderName = null;
+                _latestIncomingPreview = null;
+              }
+            });
+          }
+
+          if (totalUnread > previousTotal && latestSender != null) {
+            _showSnack(
+              'رسالة جديدة من $latestSender${latestText != null && latestText.isNotEmpty ? ": $latestText" : ""}',
+              backgroundColor: _accentBlue,
+            );
+          }
+        },
+        onError: (e, st) => _logError('listenIncomingMessages', e, st),
+      );
+    } catch (e, st) {
+      _logError('setupIncomingMessagesListener', e, st);
+    }
+  }
+
+  Future<void> _markFriendMessagesRead(String friendId) async {
+    final cleanFriendId = friendId.trim().toUpperCase();
+    final ownerKey =
+        _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
+    if (cleanFriendId.isEmpty) return;
+
+    if (!_isDisposed && mounted) {
+      setState(() {
+        final removed = _unreadByFriendId.remove(cleanFriendId) ?? 0;
+        _unreadMessagesCount = max(0, _unreadMessagesCount - removed);
+        if (_unreadMessagesCount == 0) {
+          _latestIncomingSenderName = null;
+          _latestIncomingPreview = null;
+        }
+      });
+    }
+
+    try {
+      final snap = await _firestore
+          .collection('friend_messages')
+          .where('receiverId', isEqualTo: ownerKey)
+          .where('senderId', isEqualTo: cleanFriendId)
+          .get();
+      final batch = _firestore.batch();
+      var hasUpdates = false;
+      for (final d in snap.docs) {
+        if (d.data()['isRead'] != true) {
+          batch.update(d.reference, {'isRead': true});
+          hasUpdates = true;
+        }
+      }
+      if (hasUpdates) {
+        await batch.commit();
+      }
+    } catch (e, st) {
+      _logError('markFriendMessagesRead', e, st);
+    }
+  }
+
   Future<void> _initializeAppState() async {
-    await _requestStartupPermissions();
     if (_isDisposed || !mounted) return;
     await _ensureFirebaseSession();
     if (_isDisposed || !mounted) return;
     await _loadAccountSettings();
     if (_isDisposed || !mounted) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final shouldShowHelp = prefs.getBool(_showInstructionsKey) ?? true;
+
+    if (!_isDisposed && mounted) {
+      setState(() {
+        _showHelpGuide = !_requiresAccountCreation && shouldShowHelp;
+        _checkingOnboarding = false;
+      });
+    }
+
+    if (!_requiresAccountCreation && !shouldShowHelp) {
+      await _requestStartupPermissions();
+    }
+
+    if (_isDisposed || !mounted) return;
+    if (!_requiresAccountCreation) {
+      _listenToIncomingChatNotifications();
+    }
     await _loadLikedPosts();
     if (_isDisposed || !mounted) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
       await _purgePlainPinFromPrefs(prefs);
     } catch (e, st) {
       _logError('initializeAppState.purgePrefs', e, st);
@@ -285,6 +577,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   void dispose() {
     _isDisposed = true;
     _playToken++;
+    _incomingMessagesSub?.cancel();
     _hudSweepController.dispose();
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
@@ -923,6 +1216,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       blockedUsers: _blockedUsers,
     );
 
+    final shouldShowHelp = prefs.getBool(_showInstructionsKey) ?? true;
+
     if (!_isDisposed && mounted) {
       setState(() {
         _userId = activeId;
@@ -931,8 +1226,14 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         _sessionSecretPinDisplay = cleanPin;
         _hasAccountPinConfigured = true;
         _requiresAccountCreation = false;
+        _showHelpGuide = shouldShowHelp;
+        _checkingOnboarding = false;
       });
     }
+    if (!shouldShowHelp) {
+      await _requestStartupPermissions();
+    }
+    _listenToIncomingChatNotifications();
     _showSnack('تم إنشاء حسابك بنجاح، أهلاً بك يا $cleanName');
     return true;
   }
@@ -1822,6 +2123,58 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     });
   }
 
+  Future<void> _openFullScreenConversation({
+    required String ownerKey,
+    required TrustedContact friend,
+  }) async {
+    if (_isDisposed || !mounted) return;
+    await _markFriendMessagesRead(friend.friendId);
+    if (_isDisposed || !mounted) return;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => _FullScreenConversationWrapper(
+          ownerUserId: ownerKey,
+          ownerName: _userName,
+          friend: friend,
+          allowMessages: _allowMessages,
+          messagesFromFriendsOnly: _messagesFriendsOnly,
+          blockedUsers: _blockedUsers.map((e) => '$e').toList(),
+          onBlockFriend: () async {
+            final norm = _normalizeForSort(friend.displayName);
+            if (norm.isEmpty) return;
+            final updatedBlocked = _cleanList([
+              ..._blockedUsers,
+              friend.displayName,
+            ]);
+            final updatedFriends = _friendsList
+                .where((f) => _normalizeForSort(f) != norm)
+                .toList();
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setStringList(
+              _blockedUsersKey,
+              updatedBlocked.map((e) => '$e').toList(),
+            );
+            await prefs.setStringList(
+              _friendsListKey,
+              updatedFriends.map((e) => '$e').toList(),
+            );
+            if (!_isDisposed && mounted) {
+              setState(() {
+                _blockedUsers = updatedBlocked;
+                _friendsList = updatedFriends;
+              });
+            }
+            _showSnack('تم حظر ${friend.displayName}');
+          },
+        ),
+      ),
+    );
+    await _markFriendMessagesRead(friend.friendId);
+  }
+
   Future<void> _openFriendsInboxModal() async {
     if (_isDisposed || !mounted) return;
     final ownerKey = _userId.trim().isNotEmpty
@@ -1864,14 +2217,14 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Row(
+                          Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.chat_bubble_outline,
                                 color: _accentCyan,
                               ),
-                              SizedBox(width: 8),
-                              Text(
+                              const SizedBox(width: 8),
+                              const Text(
                                 'رسائل الاصدقاء',
                                 style: TextStyle(
                                   color: Colors.white,
@@ -1879,6 +2232,27 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
+                              if (_unreadMessagesCount > 0) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _sosRed,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '$_unreadMessagesCount جديد',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           Text(
@@ -1964,13 +2338,45 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                 const Divider(color: Colors.white10),
                             itemBuilder: (_, idx) {
                               final TrustedContact c = filteredContacts[idx];
+                              final friendUnread =
+                                  _unreadByFriendId[c.friendId.trim().toUpperCase()] ??
+                                      0;
                               return ListTile(
-                                leading: const CircleAvatar(
-                                  backgroundColor: _bgDark,
-                                  child: Icon(
-                                    Icons.person,
-                                    color: _accentCyan,
-                                  ),
+                                leading: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    const CircleAvatar(
+                                      backgroundColor: _bgDark,
+                                      child: Icon(
+                                        Icons.person,
+                                        color: _accentCyan,
+                                      ),
+                                    ),
+                                    if (friendUnread > 0)
+                                      Positioned(
+                                        top: -3,
+                                        left: -3,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical: 1,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _sosRed,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                          child: Text(
+                                            '$friendUnread',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                                 title: Text(
                                   c.displayName,
@@ -1980,10 +2386,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                   ),
                                 ),
                                 subtitle: Text(
-                                  c.friendId,
-                                  style: const TextStyle(
-                                    color: Colors.white54,
+                                  friendUnread > 0
+                                      ? '$friendUnread رسالة جديدة • ${c.friendId}'
+                                      : c.friendId,
+                                  style: TextStyle(
+                                    color: friendUnread > 0
+                                        ? _accentCyan
+                                        : Colors.white54,
                                     fontSize: 11,
+                                    fontWeight: friendUnread > 0
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
                                   ),
                                 ),
                                 trailing: const Icon(
@@ -1993,21 +2406,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                 ),
                                 onTap: () {
                                   Navigator.pop(ctx);
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => FriendsChatScreen(
-                                        ownerUserId: ownerKey,
-                                        ownerName: _userName,
-                                        friend: c,
-                                        allowMessages: _allowMessages,
-                                        messagesFromFriendsOnly:
-                                            _messagesFriendsOnly,
-                                        blockedUsers: _blockedUsers
-                                            .map((e) => '$e')
-                                            .toList(),
-                                      ),
-                                    ),
+                                  _openFullScreenConversation(
+                                    ownerKey: ownerKey,
+                                    friend: c,
                                   );
                                 },
                               );
@@ -3835,7 +4236,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
   @override
   Widget build(BuildContext context) {
-    if (_checkingAccountGate) {
+    if (_checkingAccountGate || _checkingOnboarding) {
       return Directionality(
         textDirection: TextDirection.rtl,
         child: const Scaffold(
@@ -3854,6 +4255,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         initialPin: _sessionSecretPinDisplay,
         pickAvatar: _pickAvatarBytes,
         onSubmit: _completeMandatoryAccountCreation,
+      );
+    }
+
+    if (_showHelpGuide) {
+      return HelpScreen(
+        onFinished: () async {
+          if (!_isDisposed && mounted) {
+            setState(() => _showHelpGuide = false);
+          }
+          await _requestStartupPermissions();
+        },
       );
     }
 
@@ -3968,11 +4380,45 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               label: 'المنشورات',
             ),
             BottomNavigationBarItem(
-              icon: Icon(
-                Icons.chat,
-                color: _friendsList.isNotEmpty ? _accentCyan : null,
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    Icons.chat,
+                    color: (_unreadMessagesCount > 0 || _friendsList.isNotEmpty)
+                        ? _accentCyan
+                        : null,
+                  ),
+                  if (_unreadMessagesCount > 0)
+                    Positioned(
+                      top: -5,
+                      left: -7,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _sosRed,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _unreadMessagesCount > 99
+                              ? '99+'
+                              : '$_unreadMessagesCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
-              label: 'الدردشة',
+              label: _unreadMessagesCount > 0
+                  ? 'الدردشة ($_unreadMessagesCount)'
+                  : 'الدردشة',
             ),
             BottomNavigationBarItem(
               icon: Icon(
@@ -4222,6 +4668,73 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 ),
               ),
             ),
+            if (_unreadMessagesCount > 0 && _latestIncomingSenderName != null)
+              Positioned(
+                top: _isSosActive ? 142 : 94,
+                right: 14,
+                left: 14,
+                child: GestureDetector(
+                  onTap: _openFriendsInboxModal,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _cardDark.withValues(alpha: 0.96),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: _accentCyan),
+                      boxShadow: [
+                        BoxShadow(
+                          color: _accentCyan.withValues(alpha: 0.2),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.mark_chat_unread_rounded,
+                          color: _accentCyan,
+                          size: 19,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'رسالة جديدة من $_latestIncomingSenderName${_latestIncomingPreview != null && _latestIncomingPreview!.isNotEmpty ? ": $_latestIncomingPreview" : ""}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _sosRed,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '$_unreadMessagesCount',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             if (_missingCriticalPermission)
               Positioned(
                 bottom: 18,
@@ -4310,6 +4823,125 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FullScreenConversationWrapper extends StatelessWidget {
+  final String ownerUserId;
+  final String ownerName;
+  final TrustedContact friend;
+  final bool allowMessages;
+  final bool messagesFromFriendsOnly;
+  final List<String> blockedUsers;
+  final Future<void> Function() onBlockFriend;
+
+  const _FullScreenConversationWrapper({
+    required this.ownerUserId,
+    required this.ownerName,
+    required this.friend,
+    required this.allowMessages,
+    required this.messagesFromFriendsOnly,
+    required this.blockedUsers,
+    required this.onBlockFriend,
+  });
+
+  static const _bgDark = Color(0xFF121212);
+  static const _surfaceDark = Color(0xFF181818);
+  static const _cardDark = Color(0xFF1E1E1E);
+  static const _accentCyan = Color(0xFF00E5FF);
+  static const _sosRed = Color(0xFFD32F2F);
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_forward_ios, color: Colors.white),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Row(
+            children: [
+              const CircleAvatar(
+                radius: 17,
+                backgroundColor: _cardDark,
+                child: Icon(Icons.person, color: _accentCyan, size: 19),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      friend.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      friend.friendId,
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert, color: Colors.white),
+              color: _cardDark,
+              onSelected: (value) async {
+                if (value == 'copy_id') {
+                  Clipboard.setData(ClipboardData(text: friend.friendId));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('تم نسخ معرف الصديق')),
+                  );
+                } else if (value == 'block') {
+                  await onBlockFriend();
+                  if (context.mounted) Navigator.pop(context);
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem<String>(
+                  value: 'copy_id',
+                  child: Text(
+                    'نسخ معرف الصديق',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  value: 'block',
+                  child: Text(
+                    'حظر هذا المستخدم',
+                    style: TextStyle(color: _sosRed),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        body: FriendsChatScreen(
+          ownerUserId: ownerUserId,
+          ownerName: ownerName,
+          friend: friend,
+          allowMessages: allowMessages,
+          messagesFromFriendsOnly: messagesFromFriendsOnly,
+          blockedUsers: blockedUsers,
         ),
       ),
     );
