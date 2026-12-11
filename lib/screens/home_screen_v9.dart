@@ -144,6 +144,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _requiresAccountCreation = false;
   var _checkingOnboarding = true;
   var _showHelpGuide = false;
+  var _showHeartBurst = false;
+  Timer? _heartBurstTimer;
   Uint8List? _avatarBytes;
   DateTime? _lastCommentSentAt;
 
@@ -439,6 +441,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   void dispose() {
     _isDisposed = true;
     _playToken++;
+    _heartBurstTimer?.cancel();
     _incomingMessagesSub?.cancel();
     _hudSweepController.dispose();
     _flashTimer?.cancel();
@@ -2043,249 +2046,94 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ? _userId.trim().toUpperCase()
         : 'NS-6844';
     final contacts = await ContactsService.instance.loadContacts(ownerKey);
-    final searchCtrl = TextEditingController();
-    var queryText = '';
+    if (_isDisposed || !mounted) return;
 
-    if (!mounted) {
-      searchCtrl.dispose();
+    if (contacts.isNotEmpty) {
+      await _openFullScreenConversation(
+        ownerKey: ownerKey,
+        friend: contacts.first,
+      );
       return;
     }
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: _cardDark,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final filteredContacts = contacts.where((item) {
-              final TrustedContact c = item;
-              if (queryText.trim().isEmpty) return true;
-              final q = _normalizeForSort(queryText);
-              return _normalizeForSort(c.displayName).contains(q) ||
-                  _normalizeForSort(c.friendId).contains(q);
-            }).toList();
 
-            return Directionality(
-              textDirection: TextDirection.rtl,
-              child: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.chat_bubble_outline,
-                                color: _accentCyan,
-                              ),
-                              const SizedBox(width: 8),
-                              const Text(
-                                'رسائل الاصدقاء',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              if (_unreadMessagesCount > 0) ...[
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: _sosRed,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    '$_unreadMessagesCount جديد',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          Text(
-                            '${contacts.length}',
-                            style: const TextStyle(
-                              color: _accentCyan,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: searchCtrl,
-                        onChanged: (val) =>
-                            setModalState(() => queryText = val),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          prefixIcon: const Icon(
-                            Icons.search,
-                            color: _accentCyan,
-                            size: 18,
-                          ),
-                          hintText: 'بحث عن صديق...',
-                          hintStyle: const TextStyle(color: Colors.white38),
-                          filled: true,
-                          fillColor: _bgDark,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      if (filteredContacts.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 18),
-                          child: Center(
-                            child: Column(
-                              children: [
-                                const Text(
-                                  'لا يوجد اصدقاء مطابقون او مضافون بعد',
-                                  style: TextStyle(
-                                    color: Colors.white54,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    side: const BorderSide(color: _accentCyan),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.people_alt,
-                                    color: _accentCyan,
-                                    size: 18,
-                                  ),
-                                  label: const Text(
-                                    'ادارة الاصدقاء',
-                                    style: TextStyle(color: _accentCyan),
-                                  ),
-                                  onPressed: () {
-                                    Navigator.pop(ctx);
-                                    _openFullScreenAccount();
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      else
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: MediaQuery.of(context).size.height * 0.42,
-                          ),
-                          child: ListView.separated(
-                            shrinkWrap: true,
-                            itemCount: filteredContacts.length,
-                            separatorBuilder: (_, __) =>
-                                const Divider(color: Colors.white10),
-                            itemBuilder: (_, idx) {
-                              final TrustedContact c = filteredContacts[idx];
-                              final friendUnread =
-                                  _unreadByFriendId[c.friendId.trim().toUpperCase()] ??
-                                      0;
-                              return ListTile(
-                                leading: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    const CircleAvatar(
-                                      backgroundColor: _bgDark,
-                                      child: Icon(
-                                        Icons.person,
-                                        color: _accentCyan,
-                                      ),
-                                    ),
-                                    if (friendUnread > 0)
-                                      Positioned(
-                                        top: -3,
-                                        left: -3,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: _sosRed,
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                          child: Text(
-                                            '$friendUnread',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                title: Text(
-                                  c.displayName,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  friendUnread > 0
-                                      ? '$friendUnread رسالة جديدة • ${c.friendId}'
-                                      : c.friendId,
-                                  style: TextStyle(
-                                    color: friendUnread > 0
-                                        ? _accentCyan
-                                        : Colors.white54,
-                                    fontSize: 11,
-                                    fontWeight: friendUnread > 0
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                  ),
-                                ),
-                                trailing: const Icon(
-                                  Icons.arrow_back_ios_new,
-                                  color: _accentCyan,
-                                  size: 16,
-                                ),
-                                onTap: () {
-                                  Navigator.pop(ctx);
-                                  _openFullScreenConversation(
-                                    ownerKey: ownerKey,
-                                    friend: c,
-                                  );
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: _bgDark,
+            appBar: AppBar(
+              backgroundColor: _surfaceDark,
+              elevation: 0,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_forward_ios, color: Colors.white),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+              title: const Text(
+                'الرسائل والأصدقاء',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            );
-          },
-        );
-      },
-    ).whenComplete(() => searchCtrl.dispose());
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.people_alt, color: _accentCyan),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _openFullScreenAccount();
+                  },
+                ),
+              ],
+            ),
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.chat_bubble_outline,
+                      color: _accentCyan,
+                      size: 52,
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'لا يوجد أصدقاء مضافون بعد لبدء محادثة',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 14),
+                    ),
+                    const SizedBox(height: 18),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _accentBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 12,
+                        ),
+                      ),
+                      icon: const Icon(Icons.person_add),
+                      label: const Text(
+                        'إدارة الأصدقاء والرادار',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _openFullScreenAccount();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _openDevicesStatusSheet() {
@@ -3930,9 +3778,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               children: [
                 _buildRadarSideAction(
                   icon: isLiked
-                      ? Icons.thumb_up_rounded
-                      : Icons.thumb_up_alt_outlined,
-                  glowColor: isLiked ? Colors.lightGreenAccent : _accentCyan,
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  glowColor: isLiked ? Colors.redAccent : _accentCyan,
                   label: '$likes',
                   onTap: () => _toggleLike(post),
                 ),
@@ -4061,9 +3909,19 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     final postId = '${post['id'] ?? ''}'.trim();
     if (postId.isEmpty) return;
 
+    _heartBurstTimer?.cancel();
+    if (!_isDisposed && mounted) {
+      setState(() => _showHeartBurst = true);
+    }
+    _heartBurstTimer = Timer(const Duration(milliseconds: 750), () {
+      if (!_isDisposed && mounted) {
+        setState(() => _showHeartBurst = false);
+      }
+    });
+
     if (_likedPostIds.contains(postId)) {
       _showSnack(
-        'لقد سجلت اعجابك بهذا المنشور مسبقا',
+        'إعجابك مسجل مسبقاً ❤️',
         backgroundColor: _cardDark,
       );
       return;
@@ -4346,6 +4204,27 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 );
               },
             ),
+            if (_showHeartBurst)
+              Center(
+                child: IgnorePointer(
+                  child: AnimatedScale(
+                    scale: _showHeartBurst ? 1.15 : 0.4,
+                    duration: const Duration(milliseconds: 220),
+                    child: Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.favorite,
+                        color: Colors.redAccent,
+                        size: 74,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: 12,
               right: 14,
