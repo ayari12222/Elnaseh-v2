@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
+import 'package:cloud_firestore/firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/trusted_contact.dart';
@@ -14,6 +13,7 @@ class FriendDirectMessage {
   final String text;
   final DateTime sentAt;
   final bool isOutgoing;
+  final bool isLiked;
 
   const FriendDirectMessage({
     required this.id,
@@ -23,7 +23,21 @@ class FriendDirectMessage {
     required this.text,
     required this.sentAt,
     required this.isOutgoing,
+    this.isLiked = false,
   });
+
+  FriendDirectMessage copyWith({bool? isLiked}) {
+    return FriendDirectMessage(
+      id: id,
+      senderId: senderId,
+      senderName: senderName,
+      receiverId: receiverId,
+      text: text,
+      sentAt: sentAt,
+      isOutgoing: isOutgoing,
+      isLiked: isLiked ?? this.isLiked,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -32,6 +46,7 @@ class FriendDirectMessage {
         'receiverId': receiverId,
         'text': text,
         'sentAt': sentAt.toIso8601String(),
+        'isLiked': isLiked,
       };
 
   factory FriendDirectMessage.fromMap(
@@ -52,6 +67,7 @@ class FriendDirectMessage {
       text: (map['text'] ?? '').toString(),
       sentAt: parsedDate,
       isOutgoing: sender == me,
+      isLiked: map['isLiked'] == true,
     );
   }
 }
@@ -91,7 +107,7 @@ class FriendsChatService {
       final list = decoded
           .whereType()
           .map((item) => FriendDirectMessage.fromMap(
-                item.cast<String, dynamic>(),
+                item.map((k, v) => MapEntry('$k', v)),
                 currentUserId: ownerUserId,
               ))
           .toList()
@@ -122,35 +138,56 @@ class FriendsChatService {
     required String ownerUserId,
     required String friendUserId,
   }) {
-    final threadId = buildThreadId(ownerUserId, friendUserId);
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+    final threadId = buildThreadId(me, peer);
+
     return _firestore
         .collection('friend_messages')
         .where('threadId', isEqualTo: threadId)
-        .orderBy('sentAtMs', descending: false)
-        .limit(100)
+        .limit(120)
         .snapshots()
         .map((snap) {
       final list = <FriendDirectMessage>[];
       for (final doc in snap.docs) {
         final data = doc.data();
-        final msg = FriendDirectMessage.fromMap(
-          {
-            'id': data['id'] ?? doc.id,
-            'senderId': data['senderId'],
-            'senderName': data['senderName'],
-            'receiverId': data['receiverId'],
-            'text': data['text'],
-            'sentAt': data['sentAtIso'] ?? DateTime.now().toIso8601String(),
-          },
-          currentUserId: ownerUserId,
+        final sId = (data['senderId'] ?? '').toString().trim().toUpperCase();
+        final rId = (data['receiverId'] ?? '').toString().trim().toUpperCase();
+        final isBetweenUs =
+            (sId == me && rId == peer) || (sId == peer && rId == me);
+        if (!isBetweenUs) continue;
+
+        final ms = data['sentAtMs'] is int
+            ? data['sentAtMs'] as int
+            : int.tryParse('${data['sentAtMs'] ?? 0}') ?? 0;
+        final sentDate = ms > 0
+            ? DateTime.fromMillisecondsSinceEpoch(ms)
+            : (DateTime.tryParse((data['sentAtIso'] ?? '').toString()) ??
+                DateTime.now());
+
+        list.add(
+          FriendDirectMessage.fromMap(
+            {
+              'id': data['id'] ?? doc.id,
+              'senderId': sId,
+              'senderName': data['senderName'],
+              'receiverId': rId,
+              'text': data['text'],
+              'sentAt': sentDate.toIso8601String(),
+              'isLiked': data['isLiked'] == true,
+            },
+            currentUserId: me,
+          ),
         );
-        list.add(msg);
       }
+
+      list.sort((a, b) => a.sentAt.compareTo(b.sentAt));
+
       if (list.isNotEmpty) {
         unawaited(
           _saveLocalMessages(
-            ownerUserId: ownerUserId,
-            friendUserId: friendUserId,
+            ownerUserId: me,
+            friendUserId: peer,
             messages: list,
           ),
         );
@@ -170,7 +207,6 @@ class FriendsChatService {
   }) async {
     final cleanText = text.trim();
     if (cleanText.isEmpty) return false;
-
     if (!allowMessages) return false;
 
     final normalizedFriendId = friend.friendId.trim().toUpperCase();
@@ -202,11 +238,14 @@ class FriendsChatService {
       text: cleanText,
       sentAt: now,
       isOutgoing: true,
+      isLiked: false,
     );
 
     final existing = List<FriendDirectMessage>.from(
       await loadLocalMessages(
-          ownerUserId: cleanOwnerId, friendUserId: normalizedFriendId),
+        ownerUserId: cleanOwnerId,
+        friendUserId: normalizedFriendId,
+      ),
     )..add(localMsg);
 
     await _saveLocalMessages(
@@ -225,6 +264,8 @@ class FriendsChatService {
         'receiverId': normalizedFriendId,
         'receiverName': friend.displayName,
         'text': cleanText,
+        'isRead': false,
+        'isLiked': false,
         'sentAtMs': now.millisecondsSinceEpoch,
         'sentAtIso': now.toUtc().toIso8601String(),
         'createdAt': FieldValue.serverTimestamp(),
@@ -234,6 +275,37 @@ class FriendsChatService {
     }
 
     return true;
+  }
+
+  Future<void> toggleMessageLike({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required bool nextLiked,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map((m) => m.id == messageId ? m.copyWith(isLiked: nextLiked) : m)
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore
+          .collection('friend_messages')
+          .doc(messageId)
+          .set({'isLiked': nextLiked}, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('⚠️ FriendsChatService toggleMessageLike error: $e');
+    }
   }
 }
 
@@ -402,46 +474,91 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                         alignment: outgoing
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.76,
-                          ),
-                          decoration: BoxDecoration(
-                            color: outgoing
-                                ? _accentBlue.withValues(alpha: 0.28)
-                                : _cardDark,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: outgoing
-                                  ? _accentCyan.withValues(alpha: 0.5)
-                                  : Colors.white12,
-                            ),
-                          ),
+                        child: GestureDetector(
+                          onDoubleTap: () {
+                            FriendsChatService.instance.toggleMessageLike(
+                              ownerUserId: widget.ownerUserId,
+                              friendUserId: widget.friend.friendId,
+                              messageId: m.id,
+                              nextLiked: !m.isLiked,
+                            );
+                          },
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment: outgoing
+                                ? CrossAxisAlignment.start
+                                : CrossAxisAlignment.end,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                m.text,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14,
-                                  height: 1.4,
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.of(context).size.width * 0.76,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: outgoing
+                                      ? _accentBlue.withValues(alpha: 0.28)
+                                      : _cardDark,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: outgoing
+                                        ? _accentCyan.withValues(alpha: 0.5)
+                                        : Colors.white12,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      m.text,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${m.sentAt.hour.toString().padLeft(2, '0')}:${m.sentAt.minute.toString().padLeft(2, '0')}',
+                                      style: const TextStyle(
+                                        color: Colors.white54,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${m.sentAt.hour.toString().padLeft(2, '0')}:${m.sentAt.minute.toString().padLeft(2, '0')}',
-                                style: const TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 10,
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  GestureDetector(
+                                    onTap: () {
+                                      FriendsChatService.instance
+                                          .toggleMessageLike(
+                                        ownerUserId: widget.ownerUserId,
+                                        friendUserId: widget.friend.friendId,
+                                        messageId: m.id,
+                                        nextLiked: !m.isLiked,
+                                      );
+                                    },
+                                    child: Icon(
+                                      m.isLiked
+                                          ? Icons.favorite
+                                          : Icons.favorite_border,
+                                      size: 16,
+                                      color: m.isLiked
+                                          ? Colors.redAccent
+                                          : Colors.white38,
+                                    ),
+                                  ),
+                                ],
                               ),
+                              const SizedBox(height: 8),
                             ],
                           ),
                         ),
