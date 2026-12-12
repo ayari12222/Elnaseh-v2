@@ -70,10 +70,9 @@
             </intent-filter>
         </activity>
 
-        <!-- الخدمة الأمامية مع حل تعارض exported -->
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="location|dataSync"
             tools:replace="android:foregroundServiceType,android:exported" />
 
