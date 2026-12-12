@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -11,128 +12,207 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class DmsPrefsKeys {
   static const String enabled = 'dms_is_enabled';
-  static const String timeoutSec = 'dms_timeout_seconds';
   static const String deadlineMs = 'dms_cycle_deadline_ms';
-  static const String broadcastSent = 'dms_cycle_broadcast_sent';
+  static const String timeoutMinutes = 'dms_timeout_minutes';
   static const String broadcastCount = 'dms_broadcast_count';
+  static const String lastBroadcastAt = 'dms_last_broadcast_at';
   static const String lastLat = 'dms_last_lat';
   static const String lastLng = 'dms_last_lng';
-  static const String lastAcc = 'dms_last_acc';
-  static const String lastTs = 'dms_last_ts';
-  static const String lastPlace = 'dms_last_place';
-  static const String lastSuccess = 'dms_last_sos_success';
-  static const String lastTriggerMs = 'dms_last_trigger_ms';
-  static const String enableSound = 'dms_enable_sound';
-  static const String enableVibration = 'dms_enable_vibration';
-  static const String enableFlash = 'dms_enable_flash';
-  static const String authToken = 'dms_auth_token';
-  static const String sosEndpoint = 'dms_sos_endpoint';
-  static const String logs = 'dms_logs';
+  static const String lastAddress = 'dms_last_address';
+  static const String lastError = 'dms_last_error';
   static const String pendingMeshQueue = 'dms_pending_mesh_queue';
+  static const String lastTrace = 'dms_last_trace_v1';
 }
 
-const String _dmsChannelId = 'elnaseh_dms_channel';
-const String _dmsChannelName = 'مراقبة عدم التفاعل';
-const String _dmsChannelDescription = 'اشعار خدمة مراقبة عدم التفاعل في الخلفية';
-const int _dmsNotificationId = 8841;
-const int _dmsAlarmId = 8842;
+class DmsStatusSnapshot {
+  final bool enabled;
+  final int timeoutMinutes;
+  final int? deadlineMs;
+  final int broadcastCount;
+  final String? lastBroadcastAt;
+  final double? lastLat;
+  final double? lastLng;
+  final String? lastAddress;
+  final String? lastError;
+  final String? lastTrace;
+  final int pendingMeshCount;
+
+  const DmsStatusSnapshot({
+    required this.enabled,
+    required this.timeoutMinutes,
+    required this.deadlineMs,
+    required this.broadcastCount,
+    required this.lastBroadcastAt,
+    required this.lastLat,
+    required this.lastLng,
+    required this.lastAddress,
+    required this.lastError,
+    required this.lastTrace,
+    required this.pendingMeshCount,
+  });
+
+  int get remainingSeconds {
+    if (!enabled || deadlineMs == null) return 0;
+    final diffMs = deadlineMs! - DateTime.now().millisecondsSinceEpoch;
+    if (diffMs <= 0) return 0;
+    return (diffMs / 1000).ceil();
+  }
+
+  factory DmsStatusSnapshot.fromPrefs(SharedPreferences prefs) {
+    final queueRaw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
+    int pendingCount = 0;
+    if (queueRaw != null && queueRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(queueRaw);
+        if (decoded is List) {
+          pendingCount = decoded.length;
+        }
+      } catch (_) {}
+    }
+
+    return DmsStatusSnapshot(
+      enabled: prefs.getBool(DmsPrefsKeys.enabled) ?? false,
+      timeoutMinutes: prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15,
+      deadlineMs: prefs.getInt(DmsPrefsKeys.deadlineMs),
+      broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
+      lastBroadcastAt: prefs.getString(DmsPrefsKeys.lastBroadcastAt),
+      lastLat: prefs.getDouble(DmsPrefsKeys.lastLat),
+      lastLng: prefs.getDouble(DmsPrefsKeys.lastLng),
+      lastAddress: prefs.getString(DmsPrefsKeys.lastAddress),
+      lastError: prefs.getString(DmsPrefsKeys.lastError),
+      lastTrace: prefs.getString(DmsPrefsKeys.lastTrace),
+      pendingMeshCount: pendingCount,
+    );
+  }
+}
+
+const String _kDmsNotificationChannelId = 'elnaseh_dms_channel';
+const String _kDmsNotificationChannelName = 'مراقبة عدم التفاعل (DMS)';
+const int _kDmsForegroundNotificationId = 8841;
+const int _kDmsAlertNotificationId = 8842;
+const int _kDmsExactAlarmId = 9041;
+const Duration _kWatchdogTickInterval = Duration(seconds: 5);
+
+final FlutterLocalNotificationsPlugin _dmsLocalNotifications =
+    FlutterLocalNotificationsPlugin();
+
+bool _dmsInitialized = false;
+
+Future<void> _recordDmsTrace(String step) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final nowIso = DateTime.now().toIso8601String();
+    await prefs.setString(DmsPrefsKeys.lastTrace, '$nowIso | $step');
+    debugPrint('[DMS TRACE] $nowIso | $step');
+  } catch (_) {}
+}
 
 Future<void> _ensureDmsNotificationChannel() async {
+  if (!Platform.isAndroid) return;
   try {
-    final plugin = FlutterLocalNotificationsPlugin();
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidInit);
-    await plugin.initialize(initSettings);
+    const androidSettings =
+        AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initSettings = InitializationSettings(android: androidSettings);
+    await _dmsLocalNotifications.initialize(initSettings);
 
-    const channel = AndroidNotificationChannel(
-      _dmsChannelId,
-      _dmsChannelName,
-      description: _dmsChannelDescription,
-      importance: Importance.high,
-      playSound: false,
-      enableVibration: false,
-    );
-
-    final androidPlugin = plugin
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await androidPlugin?.createNotificationChannel(channel);
-    await androidPlugin?.requestNotificationsPermission();
+    final androidPlugin =
+        _dmsLocalNotifications.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      const channel = AndroidNotificationChannel(
+        _kDmsNotificationChannelId,
+        _kDmsNotificationChannelName,
+        description:
+            'خدمة مراقبة عدم التفاعل وإطلاق نداء الطوارئ عند انتهاء المهلة',
+        importance: Importance.high,
+        playSound: true,
+        enableVibration: true,
+      );
+      await androidPlugin.createNotificationChannel(channel);
+    }
   } catch (e) {
     debugPrint('[DMS] notification channel error: $e');
   }
 }
 
-Future<void> _updateCachedCoordsIfPossible(SharedPreferences prefs) async {
+Future<void> _showDmsAlertNotification({
+  required String title,
+  required String body,
+}) async {
+  if (!Platform.isAndroid) return;
   try {
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    final permission = await Geolocator.checkPermission();
-    final allowed = permission == LocationPermission.always ||
-        permission == LocationPermission.whileInUse;
-
-    if (serviceEnabled && allowed) {
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 8),
-      );
-      await prefs.setDouble(DmsPrefsKeys.lastLat, pos.latitude);
-      await prefs.setDouble(DmsPrefsKeys.lastLng, pos.longitude);
-      await prefs.setDouble(DmsPrefsKeys.lastAcc, pos.accuracy);
-      await prefs.setString(
-        DmsPrefsKeys.lastTs,
-        DateTime.now().toIso8601String(),
-      );
-    }
+    await _ensureDmsNotificationChannel();
+    const androidDetails = AndroidNotificationDetails(
+      _kDmsNotificationChannelId,
+      _kDmsNotificationChannelName,
+      channelDescription:
+          'خدمة مراقبة عدم التفاعل وإطلاق نداء الطوارئ عند انتهاء المهلة',
+      importance: Importance.max,
+      priority: Priority.high,
+      playSound: true,
+      enableVibration: true,
+      category: AndroidNotificationCategory.alarm,
+      visibility: NotificationVisibility.public,
+    );
+    const details = NotificationDetails(android: androidDetails);
+    await _dmsLocalNotifications.show(
+      _kDmsAlertNotificationId,
+      title,
+      body,
+      details,
+    );
   } catch (e) {
-    debugPrint('[DMS] live position fallback to cached: $e');
+    debugPrint('[DMS] alert notification error: $e');
   }
 }
 
-Future<void> _queuePendingSos(
-  SharedPreferences prefs,
-  Map<String, dynamic> item,
-) async {
+Future<void> _reviveBackgroundServiceIfStopped() async {
+  if (!Platform.isAndroid) return;
   try {
-    final raw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
-    final items = <dynamic>[];
-    if (raw != null && raw.trim().isNotEmpty) {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        items.addAll(decoded);
-      }
+    final service = FlutterBackgroundService();
+    final isRunning = await service.isRunning();
+    if (!isRunning) {
+      await _recordDmsTrace('revive_background_service');
+      await service.startService();
     }
-    items.add(item);
-    await prefs.setString(DmsPrefsKeys.pendingMeshQueue, jsonEncode(items));
   } catch (e) {
-    debugPrint('[DMS] queue pending sos error: $e');
+    debugPrint('[DMS] revive background service error: $e');
   }
 }
 
 Future<void> scheduleDeadMansSwitchSystemAlarm() async {
+  if (!Platform.isAndroid) return;
   try {
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
     final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
-    await AndroidAlarmManager.cancel(_dmsAlarmId);
+    await AndroidAlarmManager.cancel(_kDmsExactAlarmId);
 
-    if (enabled && deadlineMs != null) {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final triggerTime = deadlineMs > nowMs
-          ? DateTime.fromMillisecondsSinceEpoch(deadlineMs)
-          : DateTime.now().add(const Duration(seconds: 1));
-
-      await AndroidAlarmManager.oneShotAt(
-        triggerTime,
-        _dmsAlarmId,
-        onDeadMansSwitchExactAlarmCallback,
-        exact: true,
-        wakeup: true,
-        rescheduleOnReboot: true,
-        alarmClock: true,
-      );
+    if (!enabled || deadlineMs == null) {
+      await _recordDmsTrace('alarm_cancelled_or_disabled');
+      return;
     }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final targetMs = deadlineMs <= nowMs
+        ? nowMs + const Duration(seconds: 2).inMilliseconds
+        : deadlineMs;
+    final scheduledAt = DateTime.fromMillisecondsSinceEpoch(targetMs);
+
+    await AndroidAlarmManager.oneShotAt(
+      scheduledAt,
+      _kDmsExactAlarmId,
+      onDeadMansSwitchExactAlarmCallback,
+      exact: true,
+      wakeup: true,
+      alarmClock: true,
+      rescheduleOnReboot: true,
+    );
+    await _recordDmsTrace('alarm_scheduled_for_${scheduledAt.toIso8601String()}');
   } catch (e) {
     debugPrint('[DMS] schedule exact alarm error: $e');
+    await _recordDmsTrace('alarm_schedule_error:$e');
   }
 }
 
@@ -141,17 +221,26 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
   DartPluginRegistrant.ensureInitialized();
   try {
     await _ensureDmsNotificationChannel();
+    await _recordDmsTrace('exact_alarm_fired');
+
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
     final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
-    if (!enabled || deadlineMs == null) return;
+    if (!enabled || deadlineMs == null) {
+      await _recordDmsTrace('alarm_ignored_not_enabled');
+      return;
+    }
+
+    await _reviveBackgroundServiceIfStopped();
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (nowMs < deadlineMs) {
+      await _recordDmsTrace('alarm_early_reschedule');
       await scheduleDeadMansSwitchSystemAlarm();
       return;
     }
 
+    await _recordDmsTrace('executing_deadline_sos_from_alarm');
     final client = http.Client();
     try {
       await _executeDeadlineSos(prefs, client, null);
@@ -161,151 +250,158 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
     await scheduleDeadMansSwitchSystemAlarm();
   } catch (e) {
     debugPrint('[DMS] exact alarm callback error: $e');
+    await _recordDmsTrace('exact_alarm_error:$e');
   }
 }
 
 Future<void> initializeDeadMansSwitchService() async {
-  try {
-    await _ensureDmsNotificationChannel();
-    await AndroidAlarmManager.initialize();
+  if (_dmsInitialized) return;
+  _dmsInitialized = true;
 
-    final service = FlutterBackgroundService();
-    await service.configure(
-      androidConfiguration: AndroidConfiguration(
-        onStart: onDeadMansSwitchBackgroundStart,
-        autoStart: true,
-        autoStartOnBoot: true,
-        isForegroundMode: true,
-        notificationChannelId: _dmsChannelId,
-        initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
-        initialNotificationContent: 'الخدمة نشطة وتعمل حتى والشاشة مغلقة',
-        foregroundServiceNotificationId: _dmsNotificationId,
-        foregroundServiceTypes: [
-          AndroidForegroundType.location,
-          AndroidForegroundType.dataSync,
-        ],
-      ),
-      iosConfiguration: IosConfiguration(
-        autoStart: true,
-        onForeground: onDeadMansSwitchBackgroundStart,
-        onBackground: onIosBackgroundFetch,
-      ),
-    );
+  await _ensureDmsNotificationChannel();
+  await _recordDmsTrace('service_init_start');
 
-    final isRunning = await service.isRunning();
-    if (!isRunning) {
-      await service.startService();
+  if (Platform.isAndroid) {
+    try {
+      await AndroidAlarmManager.initialize();
+    } catch (e) {
+      debugPrint('[DMS] AndroidAlarmManager initialize error: $e');
     }
-    await scheduleDeadMansSwitchSystemAlarm();
-  } catch (e) {
-    debugPrint('[DMS] initialize error: $e');
   }
+
+  final service = FlutterBackgroundService();
+
+  await service.configure(
+    androidConfiguration: AndroidConfiguration(
+      onStart: onDeadMansSwitchServiceStart,
+      autoStart: true,
+      autoStartOnBoot: true,
+      isForegroundMode: true,
+      stopWithTask: false,
+      foregroundServiceTypes: [
+        AndroidForegroundType.location,
+        AndroidForegroundType.dataSync,
+      ],
+      notificationChannelId: _kDmsNotificationChannelId,
+      initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
+      initialNotificationContent: 'الخدمة تعمل في الخلفية لمتابعة المؤقت',
+      foregroundServiceNotificationId: _kDmsForegroundNotificationId,
+    ),
+    iosConfiguration: IosConfiguration(
+      autoStart: true,
+      onForeground: onDeadMansSwitchServiceStart,
+      onBackground: onIosBackgroundFetch,
+    ),
+  );
+
+  await _reviveBackgroundServiceIfStopped();
+  await scheduleDeadMansSwitchSystemAlarm();
+  await _recordDmsTrace('service_init_complete');
 }
 
 @pragma('vm:entry-point')
 Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
+  WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
   return true;
 }
 
 @pragma('vm:entry-point')
-void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
+void onDeadMansSwitchServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
   await _ensureDmsNotificationChannel();
-  await AndroidAlarmManager.initialize();
+  await _recordDmsTrace('foreground_service_started');
 
-  bool isProcessing = false;
-  Timer? deadlineTimer;
   final httpClient = http.Client();
+  Timer? watchdogTimer;
 
-  if (service is AndroidServiceInstance) {
-    try {
-      await service.setAsForegroundService();
-      await service.setForegroundNotificationInfo(
-        title: 'الناصح - مراقبة عدم التفاعل',
-        content: 'الخدمة نشطة وتعمل حتى والشاشة مغلقة',
-      );
-    } catch (e) {
-      debugPrint('[DMS] setForegroundNotificationInfo init error: $e');
-    }
-  }
+  service.on('stopService').listen((event) async {
+    await _recordDmsTrace('explicit_stop_requested');
+    watchdogTimer?.cancel();
+    httpClient.close();
+    await service.stopSelf();
+  });
 
-  Future<void> scheduleNextCheck() async {
-    deadlineTimer?.cancel();
+  service.on('updateConfig').listen((event) async {
+    await _recordDmsTrace('update_config_received');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await scheduleDeadMansSwitchSystemAlarm();
+    await _updateForegroundNotification(service, prefs);
+  });
+
+  service.on('confirmAlive').listen((event) async {
+    await _recordDmsTrace('confirm_alive_received');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await scheduleDeadMansSwitchSystemAlarm();
+    await _updateForegroundNotification(service, prefs);
+  });
+
+  Future<void> tick() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+
       final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
       final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
-      if (!enabled || deadlineMs == null) {
-        await AndroidAlarmManager.cancel(_dmsAlarmId);
-        if (service is AndroidServiceInstance) {
-          try {
-            await service.setForegroundNotificationInfo(
-              title: 'الناصح - مراقبة عدم التفاعل',
-              content: 'الخدمة في وضع الانتظار وتعمل في الخلفية',
-            );
-          } catch (_) {}
-        }
-        deadlineTimer = Timer(const Duration(seconds: 20), () {
-          unawaited(scheduleNextCheck());
-        });
-      } else {
-        await scheduleDeadMansSwitchSystemAlarm();
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        final remainingMs = deadlineMs - nowMs;
+      await _updateForegroundNotification(service, prefs);
 
-        if (remainingMs <= 0) {
-          if (!isProcessing) {
-            isProcessing = true;
-            try {
-              final prefs2 = await SharedPreferences.getInstance();
-              await _executeDeadlineSos(prefs2, httpClient, service);
-            } finally {
-              isProcessing = false;
-            }
-          }
-          deadlineTimer = Timer(const Duration(seconds: 3), () {
-            unawaited(scheduleNextCheck());
-          });
-        } else {
-          final stepMs = remainingMs > 30000 ? 30000 : remainingMs;
-          deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
-            unawaited(scheduleNextCheck());
-          });
-        }
+      if (!enabled || deadlineMs == null) {
+        return;
+      }
+
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (nowMs >= deadlineMs) {
+        await _recordDmsTrace('watchdog_deadline_reached');
+        await _executeDeadlineSos(prefs, httpClient, service);
+        await scheduleDeadMansSwitchSystemAlarm();
       }
     } catch (e) {
-      debugPrint('[DMS] scheduleNextCheck error: $e');
-      deadlineTimer = Timer(const Duration(seconds: 20), () {
-        unawaited(scheduleNextCheck());
-      });
+      debugPrint('[DMS] watchdog tick error: $e');
+      await _recordDmsTrace('watchdog_tick_error:$e');
     }
   }
 
-  // لا يتم إيقاف الخدمة إلا عند طلب المستخدم الصريح عبر stopService
-  service.on('stopService').listen((event) async {
-    try {
-      deadlineTimer?.cancel();
-      await AndroidAlarmManager.cancel(_dmsAlarmId);
-      httpClient.close();
-      await service.stopSelf();
-    } catch (_) {}
+  await tick();
+  watchdogTimer = Timer.periodic(_kWatchdogTickInterval, (_) async {
+    await tick();
   });
+}
 
-  service.on('updateConfig').listen((_) {
-    unawaited(scheduleNextCheck());
-  });
+Future<void> _updateForegroundNotification(
+  ServiceInstance service,
+  SharedPreferences prefs,
+) async {
+  if (service is! AndroidServiceInstance) return;
+  try {
+    final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+    final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+    final count = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
 
-  service.on('imOkay').listen((_) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
-      await scheduleNextCheck();
-    } catch (_) {}
-  });
+    String content;
+    if (!enabled || deadlineMs == null) {
+      content = 'الخدمة في وضع الانتظار وتعمل في الخلفية';
+    } else {
+      final remSec =
+          ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil();
+      if (remSec > 0) {
+        final mins = remSec ~/ 60;
+        final secs = remSec % 60;
+        final formatted =
+            '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+        content = 'المراقبة نشطة • المتبقي: $formatted • البث: $count';
+      } else {
+        content = 'جاري تنفيذ نداء الطوارئ • البث: $count';
+      }
+    }
 
-  await scheduleNextCheck();
+    await service.setForegroundNotificationInfo(
+      title: 'الناصح - مراقبة عدم التفاعل',
+      content: content,
+    );
+  } catch (_) {}
 }
 
 Future<void> _executeDeadlineSos(
@@ -313,118 +409,177 @@ Future<void> _executeDeadlineSos(
   http.Client client,
   ServiceInstance? service,
 ) async {
+  await prefs.reload();
+
+  final timeoutMinutes = prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15;
+  final safeMinutes = timeoutMinutes < 1 ? 1 : timeoutMinutes;
+  final now = DateTime.now();
+  final nowMs = now.millisecondsSinceEpoch;
+  final nextDeadlineMs =
+      nowMs + Duration(minutes: safeMinutes).inMilliseconds;
+
+  // نحدّث الموعد القادم فوراً حتى لا يتكرر نفس النداء في نفس الثانية أثناء التنفيذ
+  await prefs.setInt(DmsPrefsKeys.deadlineMs, nextDeadlineMs);
+
+  double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
+  double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+  String address = prefs.getString(DmsPrefsKeys.lastAddress) ?? '';
+
   try {
-    final alreadySent = prefs.getBool(DmsPrefsKeys.broadcastSent) ?? false;
-    if (!alreadySent) {
-      await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
-      final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
-      await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
-      final now = DateTime.now();
-      await prefs.setInt(
-        DmsPrefsKeys.lastTriggerMs,
-        now.millisecondsSinceEpoch,
+    final permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse) {
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.medium,
+        timeLimit: const Duration(seconds: 6),
       );
-
-      await _updateCachedCoordsIfPossible(prefs);
-      final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
-      final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
-      final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
-
-      final mapLink = (lat != null && lng != null)
-          ? 'https://maps.google.com/?q=$lat,$lng'
-          : 'غير متوفر';
-
-      final payload = 'نداء استغاثة تلقائي\n'
-          'المكان: $place\n'
-          'الوقت: $now\n'
-          'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
-          'الرابط: $mapLink\n'
-          'رقم المحاولة: $count';
-
-      bool success = false;
-      final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
-      if (endpoint != null && endpoint.isNotEmpty) {
-        try {
-          final res = await client
-              .post(
-                Uri.parse(endpoint),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'message': payload,
-                  'lat': lat,
-                  'lng': lng,
-                  'place': place,
-                  'attempt': count,
-                  'sentAtIso': now.toUtc().toIso8601String(),
-                }),
-              )
-              .timeout(const Duration(seconds: 15));
-          success = res.statusCode >= 200 && res.statusCode < 300;
-        } catch (e) {
-          debugPrint('[DMS] SOS HTTP error: $e');
-        }
-      }
-
-      await _queuePendingSos(prefs, {
-        'message': payload,
-        'lat': lat,
-        'lng': lng,
-        'place': place,
-        'attempt': count,
-        'sentAtIso': now.toUtc().toIso8601String(),
-        'httpSent': success,
-      });
-
-      await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
-
-      try {
-        final plugin = FlutterLocalNotificationsPlugin();
-        const androidDetails = AndroidNotificationDetails(
-          _dmsChannelId,
-          _dmsChannelName,
-          channelDescription: _dmsChannelDescription,
-          importance: Importance.max,
-          priority: Priority.high,
-        );
-        await plugin.show(
-          _dmsNotificationId + 10,
-          success
-              ? 'تم بث نداء الاستغاثة رقم $count'
-              : 'تنبيه بث نداء الاستغاثة رقم $count',
-          'تم تشغيل النداء في الموعد المحدد حتى والشاشة مغلقة',
-          const NotificationDetails(android: androidDetails),
-        );
-      } catch (_) {}
-
-      if (service is AndroidServiceInstance) {
-        try {
-          await service.setForegroundNotificationInfo(
-            title: success
-                ? 'تم بث نداء الاستغاثة رقم $count'
-                : 'تنبيه بث نداء الاستغاثة رقم $count',
-            content: 'الخدمة مستمرة وتعمل حتى والشاشة مغلقة',
-          );
-        } catch (_) {}
-      }
-
-      if (service != null) {
-        try {
-          service.invoke('deadlineReached', {
-            'broadcastCount': count,
-            'success': success,
-            'payload': payload,
-          });
-        } catch (_) {}
-      }
-
-      final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
-      await prefs.setInt(
-        DmsPrefsKeys.deadlineMs,
-        DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
-      );
-      await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
+      lat = pos.latitude;
+      lng = pos.longitude;
+      await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
+      await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
     }
   } catch (e) {
-    debugPrint('[DMS] _executeDeadlineSos error: $e');
+    debugPrint('[DMS] location fallback used: $e');
   }
+
+  final payload = <String, dynamic>{
+    'type': 'DEAD_MANS_SWITCH_SOS',
+    'triggeredAt': now.toIso8601String(),
+    'lat': lat,
+    'lng': lng,
+    'address': address,
+  };
+
+  final existingRaw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
+  final List<dynamic> queue = [];
+  if (existingRaw != null && existingRaw.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(existingRaw);
+      if (decoded is List) {
+        queue.addAll(decoded);
+      }
+    } catch (_) {}
+  }
+  queue.add(payload);
+  await prefs.setString(DmsPrefsKeys.pendingMeshQueue, jsonEncode(queue));
+
+  final prevCount = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
+  final newCount = prevCount + 1;
+  await prefs.setInt(DmsPrefsKeys.broadcastCount, newCount);
+  await prefs.setString(DmsPrefsKeys.lastBroadcastAt, now.toIso8601String());
+  await prefs.remove(DmsPrefsKeys.lastError);
+
+  await _recordDmsTrace('sos_executed_count_$newCount');
+
+  await _showDmsAlertNotification(
+    title: 'نداء استغاثة DMS (#$newCount)',
+    body: lat != null && lng != null
+        ? 'تم تسجيل النداء وإحداثيات الموقع ($lat, $lng)'
+        : 'تم تسجيل النداء في قائمة البث دون إنترنت',
+  );
+
+  if (service != null) {
+    await _updateForegroundNotification(service, prefs);
+    service.invoke('dmsBroadcastTriggered', {
+      'broadcastCount': newCount,
+      'triggeredAt': now.toIso8601String(),
+      'lat': lat,
+      'lng': lng,
+    });
+  }
+}
+
+Future<DmsStatusSnapshot> enableDeadMansSwitch({
+  required int timeoutMinutes,
+  double? currentLat,
+  double? currentLng,
+  String? currentAddress,
+}) async {
+  await initializeDeadMansSwitchService();
+  final prefs = await SharedPreferences.getInstance();
+  final safeMinutes = timeoutMinutes < 1 ? 1 : timeoutMinutes;
+  final deadlineMs = DateTime.now().millisecondsSinceEpoch +
+      Duration(minutes: safeMinutes).inMilliseconds;
+
+  await prefs.setBool(DmsPrefsKeys.enabled, true);
+  await prefs.setInt(DmsPrefsKeys.timeoutMinutes, safeMinutes);
+  await prefs.setInt(DmsPrefsKeys.deadlineMs, deadlineMs);
+  await prefs.remove(DmsPrefsKeys.lastError);
+
+  if (currentLat != null) await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
+  if (currentLng != null) await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
+  if (currentAddress != null && currentAddress.trim().isNotEmpty) {
+    await prefs.setString(DmsPrefsKeys.lastAddress, currentAddress.trim());
+  }
+
+  await _recordDmsTrace('enabled_${safeMinutes}m');
+  await _reviveBackgroundServiceIfStopped();
+  await scheduleDeadMansSwitchSystemAlarm();
+
+  final service = FlutterBackgroundService();
+  if (await service.isRunning()) {
+    service.invoke('updateConfig');
+  }
+
+  await prefs.reload();
+  return DmsStatusSnapshot.fromPrefs(prefs);
+}
+
+Future<DmsStatusSnapshot> confirmAliveAndResetDeadMansSwitch({
+  double? currentLat,
+  double? currentLng,
+  String? currentAddress,
+}) async {
+  await initializeDeadMansSwitchService();
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+
+  final safeMinutes = (prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15) < 1
+      ? 1
+      : (prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15);
+  final deadlineMs = DateTime.now().millisecondsSinceEpoch +
+      Duration(minutes: safeMinutes).inMilliseconds;
+
+  await prefs.setBool(DmsPrefsKeys.enabled, true);
+  await prefs.setInt(DmsPrefsKeys.deadlineMs, deadlineMs);
+
+  if (currentLat != null) await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
+  if (currentLng != null) await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
+  if (currentAddress != null && currentAddress.trim().isNotEmpty) {
+    await prefs.setString(DmsPrefsKeys.lastAddress, currentAddress.trim());
+  }
+
+  await _recordDmsTrace('confirmed_alive_reset');
+  await _reviveBackgroundServiceIfStopped();
+  await scheduleDeadMansSwitchSystemAlarm();
+
+  final service = FlutterBackgroundService();
+  if (await service.isRunning()) {
+    service.invoke('confirmAlive');
+  }
+
+  await prefs.reload();
+  return DmsStatusSnapshot.fromPrefs(prefs);
+}
+
+Future<DmsStatusSnapshot> disableDeadMansSwitch() async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setBool(DmsPrefsKeys.enabled, false);
+  await prefs.remove(DmsPrefsKeys.deadlineMs);
+  await _recordDmsTrace('disabled_by_user');
+  await AndroidAlarmManager.cancel(_kDmsExactAlarmId);
+
+  final service = FlutterBackgroundService();
+  if (await service.isRunning()) {
+    service.invoke('updateConfig');
+  }
+
+  await prefs.reload();
+  return DmsStatusSnapshot.fromPrefs(prefs);
+}
+
+Future<DmsStatusSnapshot> getDeadMansSwitchSnapshot() async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  return DmsStatusSnapshot.fromPrefs(prefs);
 }
