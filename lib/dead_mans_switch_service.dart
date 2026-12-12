@@ -199,6 +199,23 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
   }
 }
 
+// ✅ دالة جديدة لطلب إذن المنبهات الدقيقة (Exact Alarms)
+Future<void> checkAndRequestExactAlarmPermission() async {
+  if (!Platform.isAndroid) return;
+  try {
+    final hasPermission = await AndroidAlarmManager.canScheduleExactAlarms();
+    if (!hasPermission) {
+      await _recordDmsTrace('requesting_exact_alarm_permission');
+      await AndroidAlarmManager.requestExactAlarmsPermission();
+    } else {
+      await _recordDmsTrace('exact_alarm_permission_already_granted');
+    }
+  } catch (e) {
+    debugPrint('[DMS] request exact alarm permission error: $e');
+    await _recordDmsTrace('exact_alarm_permission_error:$e');
+  }
+}
+
 // ✅ إصلاح #1 + #7: قفل SOS عبر SharedPreferences
 Future<bool> _tryAcquireSosLock(SharedPreferences prefs) async {
   await prefs.reload();
@@ -309,6 +326,8 @@ Future<void> initializeDeadMansSwitchService() async {
   if (Platform.isAndroid) {
     try {
       await AndroidAlarmManager.initialize();
+      // ✅ استدعاء دالة طلب الإذن بعد تهيئة المكتبة
+      await checkAndRequestExactAlarmPermission();
     } catch (e) {
       debugPrint('[DMS] AndroidAlarmManager initialize error: $e');
     }
