@@ -5,22 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:flutter_background_service/flutter_background_service.dart'; // ✨ تمت الإضافة
 
 import 'models/user_account.dart';
 import 'screens/create_account_screen.dart';
 import 'screens/home_screen_v9.dart';
 import 'services/friend_requests_service.dart';
 import 'services/trusted_chat_service.dart';
-import 'dead_mans_switch_service.dart'; // ✨ تمت الإضافة: استدعاء ملف الخدمة
+import 'dead_mans_switch_service.dart';
 
 late final MeshNetwork meshNetwork;
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✨ تهيئة خدمة الخلفية (Dead Man's Switch)
-  // تمت إضافتها هنا لتعمل بمجرد تشغيل التطبيق
   try {
     await initializeDeadMansSwitchService();
     debugPrint('DMS Background Service initialized');
@@ -166,6 +163,6 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
       );
     }
 
-    return HomeScreenV9();
+    return const HomeScreenV9();
   }
 }
