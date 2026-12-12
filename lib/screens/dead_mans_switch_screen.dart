@@ -25,7 +25,8 @@ class DeadMansSwitchScreen extends StatefulWidget {
   State<DeadMansSwitchScreen> createState() => _DeadMansSwitchScreenState();
 }
 
-class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
+class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
+    with WidgetsBindingObserver {
   static const Color _bgColor = Color(0xFF0B0F14);
   static const Color _cardColor = Color(0xFF131922);
   static const Color _surfaceColor = Color(0xFF1A222E);
@@ -35,12 +36,16 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   int _timeoutSeconds = 300;
   int _remainingSeconds = 300;
+  DateTime? _cycleDeadline;
 
   static const int _preAlertSeconds = 15;
 
   bool _isEnabled = false;
   bool _isInPreAlert = false;
   bool _isAlertSoundAndFlashActive = false;
+  bool _cycleBroadcastSent = false;
+  bool _isBroadcastingNow = false;
+
   bool _enableSound = true;
   bool _enableVibration = true;
   bool _enableFlash = true;
@@ -72,6 +77,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _remainingSeconds = _timeoutSeconds;
     if (widget.targetLat != null && widget.targetLng != null) {
       _locationStatus =
@@ -82,12 +88,46 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _sensoryPulseTimer?.cancel();
     _stopSensoryAlerts();
     _audioPlayer.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_isEnabled || _cycleDeadline == null) return;
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _syncRemainingWithClock();
+    }
+  }
+
+  void _syncRemainingWithClock() {
+    if (!_isEnabled || _cycleDeadline == null || !mounted) return;
+    final diffSeconds = _cycleDeadline!.difference(DateTime.now()).inSeconds;
+    if (diffSeconds > 0) {
+      setState(() {
+        _remainingSeconds = diffSeconds;
+        if (diffSeconds <= _preAlertSeconds && !_isInPreAlert) {
+          _isInPreAlert = true;
+          _addLog('بدء فترة الانذار المسبق تلقائيا بدون انتظار لمس المستخدم.');
+          _startSensoryAlerts();
+        }
+      });
+    } else {
+      setState(() {
+        _remainingSeconds = 0;
+        _isInPreAlert = true;
+      });
+      if (!_cycleBroadcastSent && !_isBroadcastingNow) {
+        _triggerAutomaticBroadcast();
+      }
+    }
   }
 
   String _formatClockNow() {
@@ -188,8 +228,39 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     }
   }
 
+  Future<Position?> _captureBestAvailablePosition() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        return _lastKnownPosition ?? await Geolocator.getLastKnownPosition();
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return _lastKnownPosition ?? await Geolocator.getLastKnownPosition();
+      }
+
+      try {
+        final current = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 8),
+        );
+        return current;
+      } catch (_) {
+        return _lastKnownPosition ?? await Geolocator.getLastKnownPosition();
+      }
+    } catch (_) {
+      return _lastKnownPosition;
+    }
+  }
+
   Future<void> _refreshLocation({bool silent = false}) async {
     if (_isFetchingLocation) return;
+    if (!mounted) return;
     setState(() {
       _isFetchingLocation = true;
       if (!silent) _locationStatus = 'جاري تحديد الموقع الحقيقي';
@@ -223,10 +294,23 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         return;
       }
 
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 10),
-      );
+      final pos = await _captureBestAvailablePosition();
+      if (pos == null) {
+        if (!mounted) return;
+        setState(() {
+          _isFetchingLocation = false;
+          if (_lastKnownPosition == null) {
+            _locationStatus = widget.targetLat != null && widget.targetLng != null
+                ? 'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}'
+                : 'تعذر التقاط احداثيات فورية';
+          }
+        });
+        if (!silent) {
+          _addLog(
+              'تعذر التقاط موقع فوري وسيتم الاعتماد على اخر قراءة متاحة ان وجدت.');
+        }
+        return;
+      }
 
       final placeName = await _resolvePlaceName(pos.latitude, pos.longitude);
 
@@ -253,14 +337,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       if (!mounted) return;
       setState(() {
         _isFetchingLocation = false;
-        if (_lastKnownPosition == null) {
-          _locationStatus = widget.targetLat != null && widget.targetLng != null
-              ? 'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}'
-              : 'تعذر التقاط احداثيات فورية';
-        }
       });
       if (!silent) {
-        _addLog('تعذر التقاط موقع فوري وسيتم الاعتماد على اخر قراءة متاحة ان وجدت.');
+        _addLog('تعذر تحديث الموقع حاليا.');
       }
     }
   }
@@ -274,43 +353,23 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       return;
     }
 
-    if (_isLoadingRoute) return;
+    if (_isLoadingRoute || !mounted) return;
     setState(() {
       _isLoadingRoute = true;
       if (!silent) _routeSummaryText = 'جاري تحديد موقعك وحساب المسافة والطريق';
     });
 
     try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
+      final current = await _captureBestAvailablePosition();
+      if (current == null) {
         if (!mounted) return;
         setState(() {
           _isLoadingRoute = false;
-          _routeSummaryText = 'خدمة الموقع متوقفة لحساب المسافة';
+          _routeSummaryText = 'تعذر التقاط موقعك الحالي لحساب المسافة';
         });
-        if (!silent) _addLog('خدمة الموقع متوقفة على الجهاز.');
+        if (!silent) _addLog('تعذر التقاط موقعك الحالي لحساب المسافة.');
         return;
       }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        if (!mounted) return;
-        setState(() {
-          _isLoadingRoute = false;
-          _routeSummaryText = 'صلاحية الموقع غير مفعلة لحساب المسافة';
-        });
-        if (!silent) _addLog('صلاحية الموقع غير مفعلة لحساب المسافة.');
-        return;
-      }
-
-      final current = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 8),
-      );
 
       final responderLatLng = LatLng(current.latitude, current.longitude);
       final directMeters = Geolocator.distanceBetween(
@@ -356,9 +415,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
             }
           }
         }
-      } catch (_) {
-        // عند تعطل الانترنت نكتفي بالمسافة الحقيقية دون مسار شبكي
-      }
+      } catch (_) {}
 
       if (!mounted) return;
       final summary = (fetchedRoute.isNotEmpty && roadDistance != null)
@@ -399,6 +456,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         _isEnabled = false;
         _isInPreAlert = false;
         _isAlertSoundAndFlashActive = false;
+        _cycleBroadcastSent = false;
+        _isBroadcastingNow = false;
+        _cycleDeadline = null;
         _remainingSeconds = _timeoutSeconds;
       });
       _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
@@ -406,41 +466,30 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     }
 
     _refreshLocation(silent: true);
+    final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isEnabled = true;
       _isInPreAlert = false;
       _isAlertSoundAndFlashActive = false;
+      _cycleBroadcastSent = false;
+      _isBroadcastingNow = false;
+      _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
-    _addLog('تم تشغيل مراقبة عدم التفاعل (${_formatDuration(_timeoutSeconds)}).');
+    _addLog(
+        'تم تشغيل مراقبة عدم التفاعل وتعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس (${_formatDuration(_timeoutSeconds)}).');
     _startCountdown();
   }
 
   void _startCountdown() {
     _countdownTimer?.cancel();
+    _cycleDeadline ??= DateTime.now().add(Duration(seconds: _remainingSeconds));
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted || !_isEnabled) {
         timer.cancel();
         return;
       }
-
-      if (_remainingSeconds > 1) {
-        final nextSec = _remainingSeconds - 1;
-        setState(() {
-          _remainingSeconds = nextSec;
-          if (nextSec <= _preAlertSeconds && !_isInPreAlert) {
-            _isInPreAlert = true;
-            _addLog('بدء فترة الانذار المسبق قبل البث التلقائي.');
-            _startSensoryAlerts();
-          }
-        });
-      } else {
-        timer.cancel();
-        setState(() {
-          _remainingSeconds = 0;
-        });
-        _triggerAutomaticBroadcast();
-      }
+      _syncRemainingWithClock();
     });
   }
 
@@ -449,9 +498,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     _sensoryPulseTimer?.cancel();
     _stopSensoryAlerts();
     _refreshLocation(silent: true);
+    final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isInPreAlert = false;
       _isAlertSoundAndFlashActive = false;
+      _cycleBroadcastSent = false;
+      _isBroadcastingNow = false;
+      _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
     _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
@@ -461,9 +514,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   void _cancelPreAlert() {
     _sensoryPulseTimer?.cancel();
     _stopSensoryAlerts();
+    final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isInPreAlert = false;
       _isAlertSoundAndFlashActive = false;
+      _cycleBroadcastSent = false;
+      _isBroadcastingNow = false;
+      _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
     _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
@@ -474,16 +531,21 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   void _muteActiveAlertsNow() {
     _stopSensoryAlerts();
+    if (!mounted) return;
     setState(() => _isAlertSoundAndFlashActive = false);
     _addLog('تم كتم الصوت والفلاش والاهتزاز يدويا.');
   }
 
   void _setTimeoutMinutes(int minutes, {String? customLabel}) {
     final seconds = minutes * 60;
+    final deadline =
+        _isEnabled ? DateTime.now().add(Duration(seconds: seconds)) : null;
     setState(() {
       _timeoutSeconds = seconds;
       _remainingSeconds = seconds;
+      _cycleDeadline = deadline;
       _isInPreAlert = false;
+      _cycleBroadcastSent = false;
     });
     final label = customLabel ?? '$minutes دقيقة';
     _addLog('تم ضبط مدة عدم التفاعل الى $label.');
@@ -508,6 +570,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   void _startSensoryAlerts() {
     if (!_enableSound && !_enableVibration && !_enableFlash) return;
+    if (!mounted) return;
     setState(() {
       _isAlertSoundAndFlashActive = true;
     });
@@ -635,32 +698,57 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   Future<void> _triggerAutomaticBroadcast() async {
-    await _refreshLocation(silent: true);
-    final pos = _lastKnownPosition;
-    final finalPayload = _buildStructuredPayload(pos);
+    if (_isBroadcastingNow || _cycleBroadcastSent || !_isEnabled) return;
+    _isBroadcastingNow = true;
+    _cycleBroadcastSent = true;
 
-    _addLog('تم انتهاء المهلة وجاري بث نداء الاستغاثة المنظم.');
-    if (_enableSound || _enableVibration || _enableFlash) {
-      _startSensoryAlerts();
-    }
-
-    if (widget.onBroadcastSos != null) {
-      try {
-        await widget.onBroadcastSos!(finalPayload);
-        _addLog('تم ارسال نداء الاستغاثة عبر قناة البث.');
-      } catch (_) {
-        _addLog('حدث خطا اثناء استدعاء دالة البث.');
+    try {
+      if (_enableSound || _enableVibration || _enableFlash) {
+        _startSensoryAlerts();
       }
-    } else {
-      _addLog('النداء المهيكل جاهز:\n$finalPayload');
-    }
 
-    if (mounted && _isEnabled) {
-      setState(() {
-        _isInPreAlert = false;
-        _remainingSeconds = _timeoutSeconds;
-      });
-      _startCountdown();
+      final pos = await _captureBestAvailablePosition();
+      if (pos != null && mounted) {
+        final placeName = await _resolvePlaceName(pos.latitude, pos.longitude);
+        if (!mounted) return;
+        setState(() {
+          _lastKnownPosition = pos;
+          _lastUpdatedTime = _formatFullTimestampNow();
+          if (placeName != null && placeName.isNotEmpty) {
+            _lastKnownPlaceName = placeName;
+          }
+        });
+      }
+
+      if (!mounted || !_isEnabled) return;
+
+      final finalPayload = _buildStructuredPayload(_lastKnownPosition ?? pos);
+      _addLog('تم انتهاء المهلة بدون لمس وجاري بث نداء الاستغاثة تلقائيا.');
+
+      if (widget.onBroadcastSos != null) {
+        try {
+          await widget.onBroadcastSos!(finalPayload);
+          _addLog('تم ارسال نداء الاستغاثة عبر قناة البث.');
+        } catch (_) {
+          _addLog('حدث خطا اثناء استدعاء دالة البث.');
+        }
+      } else {
+        _addLog('النداء المهيكل جاهز:\n$finalPayload');
+      }
+
+      if (mounted && _isEnabled) {
+        final nextDeadline =
+            DateTime.now().add(Duration(seconds: _timeoutSeconds));
+        setState(() {
+          _isInPreAlert = false;
+          _cycleBroadcastSent = false;
+          _cycleDeadline = nextDeadline;
+          _remainingSeconds = _timeoutSeconds;
+        });
+        _startCountdown();
+      }
+    } finally {
+      _isBroadcastingNow = false;
     }
   }
 
@@ -814,7 +902,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         _locationStatus,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white60, fontSize: 12),
+                        style:
+                            const TextStyle(color: Colors.white60, fontSize: 12),
                       ),
                     ],
                   ),
@@ -827,7 +916,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     border: Border.all(color: Colors.white12),
                   ),
                   child: TextButton.icon(
-                    onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
+                    onPressed:
+                        _isFetchingLocation ? null : () => _refreshLocation(),
                     icon: const Icon(
                       Icons.my_location,
                       size: 16,
@@ -857,7 +947,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     ),
                     children: [
                       TileLayer(
-                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                         userAgentPackageName: 'com.example.elnaseh_app',
                       ),
                       if (_routePoints.isNotEmpty)
@@ -891,11 +982,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (_routeDistanceMeters != null && _straightDistanceMeters != null) ...[
+                      if (_routeDistanceMeters != null &&
+                          _straightDistanceMeters != null) ...[
                         const SizedBox(height: 4),
                         Text(
                           'الطريق الحقيقي: ${_formatDistanceText(_routeDistanceMeters!)} - المباشر: ${_formatDistanceText(_straightDistanceMeters!)}${_routeDurationSeconds != null ? ' - الوقت: ${_formatTravelDuration(_routeDurationSeconds!)}' : ''}',
-                          style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                          style: const TextStyle(
+                              color: Colors.white60, fontSize: 11.5),
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -912,12 +1005,14 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         onPressed: _isLoadingRoute
                             ? null
                             : () => _calculateRealDistanceAndRoute(),
-                        icon: const Icon(Icons.alt_route, size: 18, color: _accentAmber),
+                        icon: const Icon(Icons.alt_route,
+                            size: 18, color: _accentAmber),
                         label: Text(
                           _isLoadingRoute
                               ? 'جاري حساب المسافة والطريق'
                               : 'رسم الطريق وحساب المسافة من موقعي',
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
@@ -1005,7 +1100,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _isEnabled ? 'الخدمة مفعلة' : 'الخدمة متوقفة بالكامل',
+                              _isEnabled
+                                  ? 'الخدمة مفعلة'
+                                  : 'الخدمة متوقفة بالكامل',
                               style: TextStyle(
                                 color: statusColor,
                                 fontSize: 18,
@@ -1015,7 +1112,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                             const SizedBox(height: 4),
                             Text(
                               _isEnabled
-                                  ? 'يتم رصد عدم التفاعل تلقائيا'
+                                  ? 'يعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس'
                                   : 'لن يتم اطلاق اي تنبيه او بث تلقائي',
                               style: const TextStyle(
                                 color: Colors.white70,
@@ -1039,7 +1136,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                   ),
                   const SizedBox(height: 18),
                   Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 16, horizontal: 12),
                     decoration: BoxDecoration(
                       color: _surfaceColor,
                       borderRadius: BorderRadius.circular(14),
@@ -1089,7 +1187,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                       icon: const Icon(Icons.volume_off),
                       label: const Text(
                         'كتم الصوت والفلاش والاهتزاز الان',
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],
@@ -1108,7 +1207,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                       icon: const Icon(Icons.check_circle_outline),
                       label: const Text(
                         'انا بخير واعادة ضبط المؤقت',
-                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                            fontSize: 14.5, fontWeight: FontWeight.bold),
                       ),
                     ),
                     if (_isInPreAlert) ...[
@@ -1126,7 +1226,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         icon: const Icon(Icons.cancel_outlined),
                         label: const Text(
                           'الغاء البث الان',
-                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                              fontSize: 14.5, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
@@ -1170,14 +1271,14 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                       _buildDurationChip(
                         label: '3 ايام',
                         selected: _timeoutSeconds == 3 * 24 * 60 * 60,
-                        onTap: () =>
-                            _setTimeoutMinutes(3 * 24 * 60, customLabel: '3 ايام'),
+                        onTap: () => _setTimeoutMinutes(3 * 24 * 60,
+                            customLabel: '3 ايام'),
                       ),
                       _buildDurationChip(
                         label: '7 ايام',
                         selected: _timeoutSeconds == 7 * 24 * 60 * 60,
-                        onTap: () =>
-                            _setTimeoutMinutes(7 * 24 * 60, customLabel: '7 ايام'),
+                        onTap: () => _setTimeoutMinutes(7 * 24 * 60,
+                            customLabel: '7 ايام'),
                       ),
                     ],
                   ),
