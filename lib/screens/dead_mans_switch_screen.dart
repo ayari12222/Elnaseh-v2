@@ -1,11 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:torch_light/torch_light.dart';
+import 'package:vibration/vibration.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
   final Future<dynamic> Function(String message)? onBroadcastSos;
@@ -24,15 +26,9 @@ class DeadMansSwitchScreen extends StatefulWidget {
 }
 
 class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
-  // نص استغاثة ثابت لا يمكن للمستخدم تعديله
-  static const String _fixedSosHeader =
-      '[SOS - عدم التفاعل]\nالحالة: نداء استغاثة تلقائي غير قابل للتعديل';
-
-  // مدة عدم التفاعل بالثواني (الافتراضي: 5 دقائق = 300 ثانية)
   int _timeoutSeconds = 300;
   int _remainingSeconds = 300;
 
-  // مدة مرحلة الإنذار المسبق بالثواني قبل الإطلاق التلقائي
   static const int _preAlertSeconds = 15;
 
   bool _isEnabled = false;
@@ -45,7 +41,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   Position? _lastKnownPosition;
   String? _lastKnownPlaceName;
-  String _locationStatus = 'لم يتم التقاط إحداثيات بعد';
+  String _locationStatus = 'لم يتم التقاط احداثيات بعد';
   final List<String> _logs = [];
 
   final MapController _mapController = MapController();
@@ -62,7 +58,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     _remainingSeconds = _timeoutSeconds;
     if (widget.targetLat != null && widget.targetLng != null) {
       _locationStatus =
-          'مرجع أولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)} (جاري تحديث GPS)';
+          'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}';
     }
     _refreshLocation(silent: true);
   }
@@ -100,14 +96,50 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   Future<String?> _resolvePlaceName(double lat, double lng) async {
-    return null;
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar',
+      );
+      final response = await http.get(
+        uri,
+        headers: {
+          'User-Agent': 'com.example.elnaseh_app',
+        },
+      ).timeout(const Duration(seconds: 3));
+
+      if (response.statusCode != 200) return null;
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final address = decoded['address'];
+      if (address is! Map<String, dynamic>) return null;
+
+      final parts = <String>[];
+      void addPart(dynamic value) {
+        final text = value?.toString().trim();
+        if (text != null && text.isNotEmpty && !parts.contains(text)) {
+          parts.add(text);
+        }
+      }
+
+      addPart(address['country']);
+      addPart(address['state']);
+      addPart(address['city'] ?? address['town'] ?? address['county']);
+      addPart(address['suburb'] ?? address['neighbourhood'] ?? address['road']);
+
+      if (parts.isEmpty) return null;
+      return parts.join(' - ');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _refreshLocation({bool silent = false}) async {
     if (_isFetchingLocation) return;
     setState(() {
       _isFetchingLocation = true;
-      if (!silent) _locationStatus = 'جاري تحديد الموقع الحقيقي...';
+      if (!silent) _locationStatus = 'جاري تحديد الموقع الحقيقي';
     });
 
     try {
@@ -115,10 +147,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       if (!serviceEnabled) {
         if (!mounted) return;
         setState(() {
-          _locationStatus = 'خدمة الموقع (GPS) متوقفة';
+          _locationStatus = 'خدمة الموقع متوقفة';
           _isFetchingLocation = false;
         });
-        if (!silent) _addLog('خدمة GPS متوقفة على الجهاز.');
+        if (!silent) _addLog('خدمة الموقع متوقفة على الجهاز.');
         return;
       }
 
@@ -153,15 +185,15 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         }
         final areaText =
             (_lastKnownPlaceName != null && _lastKnownPlaceName!.isNotEmpty)
-                ? '$_lastKnownPlaceName — '
+                ? '${_lastKnownPlaceName!} - '
                 : '';
         _locationStatus =
-            '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
+            '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (دقة ${pos.accuracy.toStringAsFixed(0)} متر)';
         _isFetchingLocation = false;
       });
       _moveMapTo(pos.latitude, pos.longitude);
       if (!silent) {
-        _addLog('تم تحديث الإحداثيات الحقيقية والانتقال بالخريطة.');
+        _addLog('تم تحديث الموقع والاحداثيات والانتقال بالخريطة.');
       }
     } catch (_) {
       if (!mounted) return;
@@ -169,19 +201,18 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         _isFetchingLocation = false;
         if (_lastKnownPosition == null) {
           _locationStatus = widget.targetLat != null && widget.targetLng != null
-              ? 'مرجع أولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}'
-              : 'تعذر التقاط إحداثيات فورية';
+              ? 'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}'
+              : 'تعذر التقاط احداثيات فورية';
         }
       });
       if (!silent) {
-        _addLog('تعذر التقاط موقع فوري؛ سيتم الاعتماد على آخر قراءة متاحة إن وجدت.');
+        _addLog('تعذر التقاط موقع فوري وسيتم الاعتماد على اخر قراءة متاحة ان وجدت.');
       }
     }
   }
 
   void _toggleService(bool enable) {
     if (!enable) {
-      // إغلاق كامل للخدمة بدون أي إزعاج
       _countdownTimer?.cancel();
       _sensoryPulseTimer?.cancel();
       _stopSensoryAlerts();
@@ -191,7 +222,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         _isAlertSoundAndFlashActive = false;
         _remainingSeconds = _timeoutSeconds;
       });
-      _addLog('تم إغلاق خدمة مراقبة عدم التفاعل بالكامل.');
+      _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
       return;
     }
 
@@ -220,7 +251,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
           _remainingSeconds = nextSec;
           if (nextSec <= _preAlertSeconds && !_isInPreAlert) {
             _isInPreAlert = true;
-            _addLog('بدء فترة الإنذار المسبق قبل البث التلقائي.');
+            _addLog('بدء فترة الانذار المسبق قبل البث التلقائي.');
             _startSensoryAlerts();
           }
         });
@@ -244,7 +275,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       _isAlertSoundAndFlashActive = false;
       _remainingSeconds = _timeoutSeconds;
     });
-    _addLog('تم تأكيد "أنا بخير" وإعادة ضبط المؤقت.');
+    _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
     _startCountdown();
   }
 
@@ -256,20 +287,21 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       _isAlertSoundAndFlashActive = false;
       _remainingSeconds = _timeoutSeconds;
     });
-    _addLog('تم إلغاء البث خلال فترة الإنذار وإعادة ضبط العداد.');
+    _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
     if (_isEnabled) {
       _startCountdown();
     }
   }
 
-  void _setTimeoutMinutes(int minutes) {
+  void _setTimeoutMinutes(int minutes, {String? customLabel}) {
     final seconds = minutes * 60;
     setState(() {
       _timeoutSeconds = seconds;
       _remainingSeconds = seconds;
       _isInPreAlert = false;
     });
-    _addLog('تم ضبط مدة عدم التفاعل إلى $minutes دقيقة.');
+    final label = customLabel ?? '$minutes دقيقة';
+    _addLog('تم ضبط مدة عدم التفاعل الى $label.');
     if (_isEnabled) {
       _countdownTimer?.cancel();
       _sensoryPulseTimer?.cancel();
@@ -278,11 +310,24 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     }
   }
 
+  Future<void> _startAlarmAudioIfNeeded() async {
+    if (!_enableSound) return;
+    try {
+      await _audioPlayer.setVolume(1.0);
+      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      await _audioPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+    } catch (e) {
+      _addLog('تعذر تشغيل ملف الانذار الصوتي: $e');
+    }
+  }
+
   void _startSensoryAlerts() {
     if (!_enableSound && !_enableVibration && !_enableFlash) return;
     setState(() {
       _isAlertSoundAndFlashActive = true;
     });
+
+    _startAlarmAudioIfNeeded();
 
     _sensoryPulseTimer?.cancel();
     _pulseOnce();
@@ -294,18 +339,32 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   Future<void> _pulseOnce() async {
-    if (_enableVibration) {
-      HapticFeedback.heavyImpact();
-      await Future.delayed(const Duration(milliseconds: 140));
-      HapticFeedback.vibrate();
+    if (_enableSound) {
+      try {
+        await _audioPlayer.setVolume(1.0);
+        if (_audioPlayer.state != PlayerState.playing) {
+          await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+          await _audioPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
+        }
+      } catch (_) {}
     }
 
-    if (_enableSound) {
-      SystemSound.play(SystemSoundType.alert);
+    if (_enableVibration) {
+      try {
+        final hasVibrator = await Vibration.hasVibrator();
+        if (hasVibrator == true) {
+          await Vibration.vibrate(duration: 900, amplitude: 255);
+        }
+      } catch (_) {}
     }
 
     if (_enableFlash) {
       try {
+        final available = await TorchLight.isTorchAvailable();
+        if (!available) {
+          _addLog('فلاش الكاميرا غير متاح على هذا الجهاز.');
+          return;
+        }
         if (!_torchOn) {
           await TorchLight.enableTorch();
           _torchOn = true;
@@ -313,12 +372,17 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
           await TorchLight.disableTorch();
           _torchOn = false;
         }
-      } catch (_) {}
+      } catch (e) {
+        _addLog('تعذر تشغيل الفلاش: $e');
+      }
     }
   }
 
   Future<void> _stopSensoryAlerts() async {
     _sensoryPulseTimer?.cancel();
+    try {
+      await Vibration.cancel();
+    } catch (_) {}
     if (_torchOn) {
       try {
         await TorchLight.disableTorch();
@@ -339,46 +403,43 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     final placeText =
         (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty)
             ? _lastKnownPlaceName!.trim()
-            : 'غير متوفر حالياً (راجع الإحداثيات والخريطة)';
+            : 'غير متوفر حاليا وقد يكون الانترنت متوقفا - اعتمد على الاحداثيات والرابط';
 
     if (pos == null) {
       if (widget.targetLat != null && widget.targetLng != null) {
         final latStr = widget.targetLat!.toStringAsFixed(6);
         final lngStr = widget.targetLng!.toStringAsFixed(6);
         final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
-        return '$_fixedSosHeader\n'
+        return 'نداء استغاثة بسبب عدم التفاعل\n'
+            'البلد والمدينة والمنطقة: $placeText\n'
             'الوقت: $timeFormatted\n'
-            'الموقع: $placeText\n'
-            'الإحداثيات: $latStr, $lngStr (مرجع أولي)\n'
-            'الخريطة: $mapUrl\n'
-            'الاتجاه/السرعة: غير متوفر\n'
-            'مصدر الموقع: إحداثيات مرجعية';
+            'الاحداثيات: $latStr, $lngStr\n'
+            'رابط الوصول للخريطة:\n$mapUrl\n'
+            'الحالة والحركة: موقع مرجعي محفوظ';
       }
 
-      return '$_fixedSosHeader\n'
+      return 'نداء استغاثة بسبب عدم التفاعل\n'
+          'البلد والمدينة والمنطقة: $placeText\n'
           'الوقت: $timeFormatted\n'
-          'الموقع: $placeText\n'
-          'الإحداثيات: غير متاحة حالياً\n'
-          'الخريطة: غير متاحة بدون إحداثيات\n'
-          'الاتجاه/السرعة: غير متوفر\n'
-          'مصدر الموقع: تعذر التقاط GPS';
+          'الاحداثيات: غير متوفرة حاليا\n'
+          'رابط الوصول للخريطة: غير متوفر\n'
+          'الحالة والحركة: تعذر التقاط الموقع';
     }
 
     final latStr = pos.latitude.toStringAsFixed(6);
     final lngStr = pos.longitude.toStringAsFixed(6);
-    final accStr = '±${pos.accuracy.toStringAsFixed(0)}m';
+    final accStr = 'دقة ${pos.accuracy.toStringAsFixed(0)} متر';
     final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
     final headingStr =
-        pos.heading >= 0 ? '${pos.heading.toStringAsFixed(0)}°' : 'غير محدد';
+        pos.heading >= 0 ? 'اتجاه ${pos.heading.toStringAsFixed(0)} درجة' : 'اتجاه غير محدد';
     final speedMps = pos.speed >= 0 ? pos.speed.toStringAsFixed(1) : '0.0';
 
-    return '$_fixedSosHeader\n'
+    return 'نداء استغاثة بسبب عدم التفاعل\n'
+        'البلد والمدينة والمنطقة: $placeText\n'
         'الوقت: $timeFormatted\n'
-        'الموقع: $placeText\n'
-        'الإحداثيات: $latStr, $lngStr (دقة $accStr)\n'
-        'الخريطة: $mapUrl\n'
-        'الاتجاه/السرعة: اتجاه $headingStr | سرعة $speedMps م/ث\n'
-        'مصدر الموقع: قراءة GPS موثقة';
+        'الاحداثيات: $latStr, $lngStr ($accStr)\n'
+        'رابط الوصول للخريطة:\n$mapUrl\n'
+        'الحالة والحركة: $headingStr - سرعة $speedMps متر في الثانية';
   }
 
   Future<void> _triggerAutomaticBroadcast() async {
@@ -386,7 +447,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     final pos = _lastKnownPosition;
     final finalPayload = _buildStructuredPayload(pos);
 
-    _addLog('تم انتهاء المهلة؛ جاري بث نداء الاستغاثة المنظم.');
+    _addLog('تم انتهاء المهلة وجاري بث نداء الاستغاثة المنظم.');
     if (_enableSound || _enableVibration || _enableFlash) {
       _startSensoryAlerts();
     }
@@ -394,12 +455,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     if (widget.onBroadcastSos != null) {
       try {
         await widget.onBroadcastSos!(finalPayload);
-        _addLog('تم إرسال نداء الاستغاثة عبر قناة البث.');
+        _addLog('تم ارسال نداء الاستغاثة عبر قناة البث.');
       } catch (_) {
-        _addLog('حدث خطأ أثناء استدعاء دالة البث.');
+        _addLog('حدث خطا اثناء استدعاء دالة البث.');
       }
     } else {
-      _addLog('النداء المهيكَل جاهز:\n$finalPayload');
+      _addLog('النداء المهيكل جاهز:\n$finalPayload');
     }
 
     if (mounted && _isEnabled) {
@@ -412,6 +473,14 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   String _formatDuration(int totalSeconds) {
+    if (totalSeconds >= 3600) {
+      final hours = totalSeconds ~/ 3600;
+      final mins = (totalSeconds % 3600) ~/ 60;
+      final secs = totalSeconds % 60;
+      return '${hours.toString().padLeft(2, '0')}:'
+          '${mins.toString().padLeft(2, '0')}:'
+          '${secs.toString().padLeft(2, '0')}';
+    }
     final mins = totalSeconds ~/ 60;
     final secs = totalSeconds % 60;
     return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
@@ -420,7 +489,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   Widget _buildLiveMapCard() {
     final pos = _lastKnownPosition;
     final hasPos = pos != null;
-    final hasFallbackTarget = !hasPos && widget.targetLat != null && widget.targetLng != null;
+    final hasFallbackTarget =
+        !hasPos && widget.targetLat != null && widget.targetLng != null;
 
     final LatLng center = hasPos
         ? LatLng(pos.latitude, pos.longitude)
@@ -518,12 +588,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         actions: [
           if (_isAlertSoundAndFlashActive)
             IconButton(
-              tooltip: 'إيقاف التنبيهات الصوتية والفلاش',
+              tooltip: 'ايقاف التنبيهات الصوتية والفلاش',
               icon: const Icon(Icons.volume_off, color: Colors.amber),
               onPressed: () {
                 _stopSensoryAlerts();
                 setState(() => _isAlertSoundAndFlashActive = false);
-                _addLog('تم كتم الصوت والفلاش والاهتزاز يدوياً.');
+                _addLog('تم كتم الصوت والفلاش والاهتزاز يدويا.');
               },
             ),
         ],
@@ -532,7 +602,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // التحكم الرئيسي والإغلاق الكامل
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -550,7 +619,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _isEnabled ? 'الخدمة مفعّلة' : 'الخدمة متوقفة بالكامل',
+                            _isEnabled ? 'الخدمة مفعلة' : 'الخدمة متوقفة بالكامل',
                             style: TextStyle(
                               color: statusColor,
                               fontSize: 18,
@@ -560,8 +629,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                           const SizedBox(height: 4),
                           Text(
                             _isEnabled
-                                ? 'يتم رصد عدم التفاعل تلقائياً'
-                                : 'لن يتم إطلاق أي تنبيه أو بث تلقائي',
+                                ? 'يتم رصد عدم التفاعل تلقائيا'
+                                : 'لن يتم اطلاق اي تنبيه او بث تلقائي',
                             style: const TextStyle(color: Colors.white70, fontSize: 13),
                           ),
                         ],
@@ -601,7 +670,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                       onPressed: _imOkayReset,
                       icon: const Icon(Icons.check_circle_outline),
                       label: const Text(
-                        'أنا بخير — إعادة ضبط المؤقت',
+                        'انا بخير واعادة ضبط المؤقت',
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                       ),
                     ),
@@ -616,7 +685,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         onPressed: _cancelPreAlert,
                         icon: const Icon(Icons.cancel_outlined),
                         label: const Text(
-                          'إلغاء البث الآن',
+                          'الغاء البث الان',
                           style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -625,15 +694,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 ],
               ),
             ),
-
             const SizedBox(height: 14),
-
-            // الخريطة المباشرة على الشاشة
             _buildLiveMapCard(),
-
             const SizedBox(height: 14),
-
-            // اختيار مدة عدم التفاعل
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -644,29 +707,46 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'مدة عدم التفاعل قبل الإنذار',
+                    'مدة عدم التفاعل قبل الانذار',
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: [1, 5, 15, 30, 60].map((mins) {
-                      final selected = _timeoutSeconds == mins * 60;
-                      return ChoiceChip(
-                        label: Text('$mins د'),
-                        selected: selected,
-                        onSelected: (_) => _setTimeoutMinutes(mins),
-                      );
-                    }).toList(),
+                    children: [
+                      ...[1, 5, 15, 30, 60].map((mins) {
+                        final selected = _timeoutSeconds == mins * 60;
+                        return ChoiceChip(
+                          label: Text('$mins د'),
+                          selected: selected,
+                          onSelected: (_) => _setTimeoutMinutes(mins),
+                        );
+                      }),
+                      ChoiceChip(
+                        label: const Text('يوم'),
+                        selected: _timeoutSeconds == 24 * 60 * 60,
+                        onSelected: (_) =>
+                            _setTimeoutMinutes(24 * 60, customLabel: 'يوم'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('3 ايام'),
+                        selected: _timeoutSeconds == 3 * 24 * 60 * 60,
+                        onSelected: (_) =>
+                            _setTimeoutMinutes(3 * 24 * 60, customLabel: '3 ايام'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('7 ايام'),
+                        selected: _timeoutSeconds == 7 * 24 * 60 * 60,
+                        onSelected: (_) =>
+                            _setTimeoutMinutes(7 * 24 * 60, customLabel: '7 ايام'),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-
             const SizedBox(height: 14),
-
-            // الموقع والإحداثيات والرسالة الثابتة المهيكلة
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -677,7 +757,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'اسم الموقع والإحداثيات (GPS)',
+                    'البلد والمدينة والمنطقة والاحداثيات',
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 6),
@@ -687,7 +767,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                   ),
                   const Divider(color: Colors.white12, height: 20),
                   const Text(
-                    'قالب نداء الاستغاثة (ثابت وغير قابل للتعديل)',
+                    'قالب نداء الاستغاثة الثابت وغير القابل للتعديل',
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
@@ -702,10 +782,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 ],
               ),
             ),
-
             const SizedBox(height: 14),
-
-            // التنبيهات الحسية: صوت، اهتزاز، فلاش
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -716,7 +793,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'تنبيهات الجهاز أثناء الإنذار والطوارئ',
+                    'تنبيهات الجهاز اثناء الانذار والطوارئ',
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
                   SwitchListTile(
@@ -733,17 +810,14 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('فلاش الكاميرا (Torch)', style: TextStyle(color: Colors.white)),
+                    title: const Text('فلاش الكاميرا', style: TextStyle(color: Colors.white)),
                     value: _enableFlash,
                     onChanged: (v) => setState(() => _enableFlash = v),
                   ),
                 ],
               ),
             ),
-
             const SizedBox(height: 14),
-
-            // سجل مختصر
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -759,7 +833,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                   ),
                   const SizedBox(height: 8),
                   if (_logs.isEmpty)
-                    const Text('لا توجد أحداث مسجلة بعد.', style: TextStyle(color: Colors.white54))
+                    const Text('لا توجد احداث مسجلة بعد.', style: TextStyle(color: Colors.white54))
                   else
                     ..._logs.map(
                       (l) => Padding(
