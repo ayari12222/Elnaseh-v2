@@ -34,4 +34,27 @@ class SosCoordinatorService {
 
     return payload;
   }
+
+  /// جلب جميع سجلات نداءات الطوارئ المحفوظة من الأحدث إلى الأقدم
+  static Future<List>> getSavedSosLogs() async {
+    final db = await SosLocalDatabase.database;
+    final rows = await db.query(
+      'sos_logs',
+      orderBy: 'id DESC',
+    );
+
+    return rows.map((row) {
+      Map<String, dynamic> decoded = {};
+      try {
+        decoded = jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
+      } catch (_) {}
+
+      return {
+        'id': row['id'],
+        'is_sent': row['is_sent'] == 1,
+        'created_at': row['created_at'],
+        'payload': decoded,
+      };
+    }).toList();
+  }
 }
