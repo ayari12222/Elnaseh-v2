@@ -67,10 +67,10 @@ dependencies:
   flutter_local_notifications: ^17.2.4
   android_alarm_manager_plus: ^4.0.4
 
-  # ✨ إضافات نظام DMS المتقدم
+  # إضافات نظام DMS المتقدم
   workmanager: ^0.5.2
   device_info_plus: ^10.1.2
-  flutter_battery_optimization: ^1.0.0   # ✨ جديد: لطلب إعفاء البطارية
+  battery_optimizer: ^0.0.2
 
 dev_dependencies:
   flutter_test:
