@@ -70,11 +70,12 @@
             </intent-filter>
         </activity>
 
+        <!-- الخدمة الأمامية مع حل تعارض exported -->
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:exported="false"
             android:foregroundServiceType="location|dataSync"
-            tools:replace="android:foregroundServiceType" />
+            tools:replace="android:foregroundServiceType,android:exported" />
 
         <meta-data
             android:name="flutterEmbedding"
