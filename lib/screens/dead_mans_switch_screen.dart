@@ -1,10 +1,3 @@
-أعتذر بشدة عن هذا الإزعاج. المشكلة ليست في الكود الذي أرسلته لك، بل في نسخة الحزمة (flutter_background_service) التي يستخدمها مشروعك.
-
-في بعض إصدارات الحزمة، دالة invoke ترجع void (لا يمكن استخدام await معها)، وفي إصدارات أخرى ترجع Future. لكي ننهي هذه المشكلة نهائياً ولن يظهر أي خطأ، قمت بإزالة await من جميع استدعاءات invoke، وصححت خطأ الـ StreamSubscription نهائياً.
-
-هذا هو الكود النهائي والكامل لملف الشاشة (Screen). انسخه بالكامل واستبدله في ملفك، وسيعمل 100% بدون أي أخطاء بناء (Build Errors):
-
-```dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show FontFeature;
@@ -101,10 +94,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   Timer? _countdownTimer;
   Timer? _sensoryPulseTimer;
   Timer? _autoStopSensoryTimer;
-  
-  // ✅ تم تصحيح الخطأ الإملائي هنا (علامة استفهام واحدة فقط)
-  StreamSubscription? _serviceEventSub; 
-  
+  StreamSubscription? _serviceEventSub;
   bool _torchOn = false;
   final AudioPlayer _audioPlayer = AudioPlayer();
 
@@ -303,8 +293,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       if (shouldRun && !isRunning) {
         await service.startService();
       } else if (!shouldRun && isRunning) {
-        // ✅ تم إزالة await لحل مشكلة الـ void
-        service.invoke('stopService'); 
+        service.invoke('stopService');
       }
     } catch (_) {}
   }
@@ -1838,4 +1827,3 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     );
   }
 }
-```
