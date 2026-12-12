@@ -60,11 +60,7 @@ Future<void> _ensureDmsNotificationChannel() async {
   }
 }
 
-Future> _resolveBestCoords(SharedPreferences prefs) async {
-  double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
-  double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
-  double? acc = prefs.getDouble(DmsPrefsKeys.lastAcc);
-
+Future<void> _updateCachedCoordsIfPossible(SharedPreferences prefs) async {
   try {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     final permission = await Geolocator.checkPermission();
@@ -76,13 +72,9 @@ Future> _resolveBestCoords(SharedPreferences prefs) async {
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 8),
       );
-      lat = pos.latitude;
-      lng = pos.longitude;
-      acc = pos.accuracy;
-
-      await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
-      await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
-      await prefs.setDouble(DmsPrefsKeys.lastAcc, acc);
+      await prefs.setDouble(DmsPrefsKeys.lastLat, pos.latitude);
+      await prefs.setDouble(DmsPrefsKeys.lastLng, pos.longitude);
+      await prefs.setDouble(DmsPrefsKeys.lastAcc, pos.accuracy);
       await prefs.setString(
         DmsPrefsKeys.lastTs,
         DateTime.now().toIso8601String(),
@@ -91,8 +83,6 @@ Future> _resolveBestCoords(SharedPreferences prefs) async {
   } catch (e) {
     debugPrint('[DMS] live position fallback to cached: $e');
   }
-
-  return {'lat': lat, 'lng': lng, 'acc': acc};
 }
 
 Future<void> _queuePendingSos(
@@ -194,29 +184,29 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
             );
           } catch (_) {}
         }
-        return;
-      }
-
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final remainingMs = deadlineMs - nowMs;
-
-      if (remainingMs <= 0) {
-        if (isProcessing) return;
-        isProcessing = true;
-        try {
-          final prefs2 = await SharedPreferences.getInstance();
-          await _handleDeadlineReached(service, prefs2, httpClient);
-        } finally {
-          isProcessing = false;
-        }
-        deadlineTimer = Timer(const Duration(seconds: 2), () {
-          unawaited(scheduleNextCheck());
-        });
       } else {
-        final stepMs = remainingMs > 45000 ? 45000 : remainingMs;
-        deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
-          unawaited(scheduleNextCheck());
-        });
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final remainingMs = deadlineMs - nowMs;
+
+        if (remainingMs <= 0) {
+          if (!isProcessing) {
+            isProcessing = true;
+            try {
+              final prefs2 = await SharedPreferences.getInstance();
+              await _handleDeadlineReached(service, prefs2, httpClient);
+            } finally {
+              isProcessing = false;
+            }
+          }
+          deadlineTimer = Timer(const Duration(seconds: 2), () {
+            unawaited(scheduleNextCheck());
+          });
+        } else {
+          final stepMs = remainingMs > 45000 ? 45000 : remainingMs;
+          deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
+            unawaited(scheduleNextCheck());
+          });
+        }
       }
     } catch (e) {
       debugPrint('[DMS] scheduleNextCheck error: $e');
@@ -256,99 +246,94 @@ Future<void> _handleDeadlineReached(
 ) async {
   try {
     final alreadySent = prefs.getBool(DmsPrefsKeys.broadcastSent) ?? false;
-    if (alreadySent) return;
+    if (!alreadySent) {
+      await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
+      final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
+      await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
+      final now = DateTime.now();
+      await prefs.setInt(
+        DmsPrefsKeys.lastTriggerMs,
+        now.millisecondsSinceEpoch,
+      );
 
-    await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
-    final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
-    await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
-    final now = DateTime.now();
-    await prefs.setInt(
-      DmsPrefsKeys.lastTriggerMs,
-      now.millisecondsSinceEpoch,
-    );
+      await _updateCachedCoordsIfPossible(prefs);
+      final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
+      final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+      final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
 
-    final coords = await _resolveBestCoords(prefs);
-    final lat = coords['lat'];
-    final lng = coords['lng'];
-    final acc = coords['acc'];
-    final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
+      final mapLink = (lat != null && lng != null)
+          ? 'https://maps.google.com/?q=$lat,$lng'
+          : 'غير متوفر';
 
-    final mapLink = (lat != null && lng != null)
-        ? 'https://maps.google.com/?q=$lat,$lng'
-        : 'غير متوفر';
+      final payload = 'نداء استغاثة تلقائي\n'
+          'المكان: $place\n'
+          'الوقت: $now\n'
+          'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
+          'الرابط: $mapLink\n'
+          'رقم المحاولة: $count';
 
-    final payload = 'نداء استغاثة تلقائي\n'
-        'المكان: $place\n'
-        'الوقت: $now\n'
-        'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
-        'الرابط: $mapLink\n'
-        'رقم المحاولة: $count';
-
-    bool success = false;
-    final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
-    if (endpoint != null && endpoint.isNotEmpty) {
-      try {
-        final res = await client
-            .post(
-              Uri.parse(endpoint),
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'message': payload,
-                'lat': lat,
-                'lng': lng,
-                'accuracy': acc,
-                'place': place,
-                'attempt': count,
-                'sentAtIso': now.toUtc().toIso8601String(),
-              }),
-            )
-            .timeout(const Duration(seconds: 15));
-        success = res.statusCode >= 200 && res.statusCode < 300;
-      } catch (e) {
-        debugPrint('[DMS] SOS HTTP error: $e');
+      bool success = false;
+      final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
+      if (endpoint != null && endpoint.isNotEmpty) {
+        try {
+          final res = await client
+              .post(
+                Uri.parse(endpoint),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'message': payload,
+                  'lat': lat,
+                  'lng': lng,
+                  'place': place,
+                  'attempt': count,
+                  'sentAtIso': now.toUtc().toIso8601String(),
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+          success = res.statusCode >= 200 && res.statusCode < 300;
+        } catch (e) {
+          debugPrint('[DMS] SOS HTTP error: $e');
+        }
       }
-    }
 
-    await _queuePendingSos(prefs, {
-      'message': payload,
-      'lat': lat,
-      'lng': lng,
-      'accuracy': acc,
-      'place': place,
-      'attempt': count,
-      'sentAtIso': now.toUtc().toIso8601String(),
-      'httpSent': success,
-    });
-
-    await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
-
-    if (service is AndroidServiceInstance) {
-      try {
-        await service.setForegroundNotificationInfo(
-          title: success
-              ? 'تم بث نداء الاستغاثة رقم $count'
-              : 'تنبيه بث نداء الاستغاثة رقم $count',
-          content: 'تم تجهيز النداء حتى والشاشة مغلقة',
-        );
-      } catch (_) {}
-    }
-
-    try {
-      service.invoke('deadlineReached', {
-        'broadcastCount': count,
-        'success': success,
-        'payload': payload,
+      await _queuePendingSos(prefs, {
+        'message': payload,
         'lat': lat,
         'lng': lng,
+        'place': place,
+        'attempt': count,
+        'sentAtIso': now.toUtc().toIso8601String(),
+        'httpSent': success,
       });
-    } catch (_) {}
 
-    final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
-    await prefs.setInt(
-      DmsPrefsKeys.deadlineMs,
-      DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
-    );
-    await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
+      await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
+
+      if (service is AndroidServiceInstance) {
+        try {
+          await service.setForegroundNotificationInfo(
+            title: success
+                ? 'تم بث نداء الاستغاثة رقم $count'
+                : 'تنبيه بث نداء الاستغاثة رقم $count',
+            content: 'تم تجهيز النداء حتى والشاشة مغلقة',
+          );
+        } catch (_) {}
+      }
+
+      try {
+        service.invoke('deadlineReached', {
+          'broadcastCount': count,
+          'success': success,
+          'payload': payload,
+        });
+      } catch (_) {}
+
+      final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
+      await prefs.setInt(
+        DmsPrefsKeys.deadlineMs,
+        DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
+      );
+      await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
+    }
   } catch (e) {
     debugPrint('[DMS] _handleDeadlineReached error: $e');
   }
