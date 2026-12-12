@@ -1,3 +1,6 @@
+تفضل، هذا هو كود الشاشة كاملاً بعد إضافة التعديلات الأربعة (مُدمجة في الأماكن الصحيحة تماماً) دون حذف أو تغيير أي حرف من كودك الأصلي:
+
+```dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show FontFeature;
@@ -703,6 +706,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       });
       unawaited(_persistState());
       unawaited(_syncBackgroundServiceState(false));
+      
+      // ✨ التعديل 1: إيقاف الخلفية
+      FlutterBackgroundService().invoke('stopService'); 
+      
       _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
       return;
     }
@@ -720,6 +727,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     });
     unawaited(_persistState());
     unawaited(_syncBackgroundServiceState(true));
+    
+    // ✨ التعديل 2: إخطار الخلفية بالبيانات الجديدة
+    FlutterBackgroundService().invoke('updateConfig');
+    
     _addLog(
         'تم تشغيل مراقبة عدم التفاعل وتعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس (${_formatDuration(_timeoutSeconds)}).');
     _startCountdown();
@@ -795,6 +806,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _remainingSeconds = _timeoutSeconds;
     });
     unawaited(_persistState());
+    
+    // ✨ التعديل 3: إبلاغ الخلفية بحالة "أنا بخير"
+    FlutterBackgroundService().invoke('imOkay');
+    
     _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
     _startCountdown();
   }
@@ -814,6 +829,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _remainingSeconds = _timeoutSeconds;
     });
     unawaited(_persistState());
+    
+    // ✨ إبلاغ الخلفية بإلغاء البث
+    FlutterBackgroundService().invoke('imOkay');
+    
     _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
     if (_isEnabled) {
       _startCountdown();
@@ -840,6 +859,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleBroadcastSent = false;
     });
     unawaited(_persistState());
+    
+    // ✨ التعديل 4: تحديث وقت الخلفية
+    FlutterBackgroundService().invoke('updateConfig');
+    
     final label = customLabel ?? '$minutes دقيقة';
     _addLog('تم ضبط مدة عدم التفاعل الى $label.');
     if (_isEnabled) {
@@ -1812,3 +1835,4 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     );
   }
 }
+```
