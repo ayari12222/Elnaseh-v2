@@ -45,11 +45,20 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   bool _enableVibration = true;
   bool _enableFlash = true;
   bool _isFetchingLocation = false;
+  bool _isLoadingRoute = false;
 
   Position? _lastKnownPosition;
   String? _lastKnownPlaceName;
   String _locationStatus = 'لم يتم التقاط احداثيات بعد';
   String _lastUpdatedTime = 'لم يتم التحديث بعد';
+
+  LatLng? _responderPosition;
+  List<LatLng> _routePoints = [];
+  double? _straightDistanceMeters;
+  double? _routeDistanceMeters;
+  double? _routeDurationSeconds;
+  String _routeSummaryText = 'اضغط رسم الطريق لحساب المسافة والطريق الفعلي';
+
   final List<String> _logs = [];
 
   final MapController _mapController = MapController();
@@ -107,9 +116,36 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
-        _mapController.move(LatLng(lat, lng), 15.5);
+        _mapController.move(LatLng(lat, lng), 15.0);
       } catch (_) {}
     });
+  }
+
+  LatLng? _resolveEmergencyDestination() {
+    if (_lastKnownPosition != null) {
+      return LatLng(_lastKnownPosition!.latitude, _lastKnownPosition!.longitude);
+    }
+    if (widget.targetLat != null && widget.targetLng != null) {
+      return LatLng(widget.targetLat!, widget.targetLng!);
+    }
+    return null;
+  }
+
+  String _formatDistanceText(double meters) {
+    if (meters >= 1000) {
+      return '${(meters / 1000).toStringAsFixed(2)} كم';
+    }
+    return '${meters.toStringAsFixed(0)} متر';
+  }
+
+  String _formatTravelDuration(double seconds) {
+    final totalMins = (seconds / 60).round();
+    if (totalMins < 60) {
+      return '$totalMins دقيقة';
+    }
+    final hours = totalMins ~/ 60;
+    final mins = totalMins % 60;
+    return '$hours ساعة و $mins دقيقة';
   }
 
   Future<String?> _resolvePlaceName(double lat, double lng) async {
@@ -226,6 +262,131 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       if (!silent) {
         _addLog('تعذر التقاط موقع فوري وسيتم الاعتماد على اخر قراءة متاحة ان وجدت.');
       }
+    }
+  }
+
+  Future<void> _calculateRealDistanceAndRoute({bool silent = false}) async {
+    final dest = _resolveEmergencyDestination();
+    if (dest == null) {
+      if (!silent) {
+        _addLog('لا توجد احداثيات استغاثة متاحة لحساب المسافة والطريق.');
+      }
+      return;
+    }
+
+    if (_isLoadingRoute) return;
+    setState(() {
+      _isLoadingRoute = true;
+      if (!silent) _routeSummaryText = 'جاري تحديد موقعك وحساب المسافة والطريق';
+    });
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingRoute = false;
+          _routeSummaryText = 'خدمة الموقع متوقفة لحساب المسافة';
+        });
+        if (!silent) _addLog('خدمة الموقع متوقفة على الجهاز.');
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingRoute = false;
+          _routeSummaryText = 'صلاحية الموقع غير مفعلة لحساب المسافة';
+        });
+        if (!silent) _addLog('صلاحية الموقع غير مفعلة لحساب المسافة.');
+        return;
+      }
+
+      final current = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 8),
+      );
+
+      final responderLatLng = LatLng(current.latitude, current.longitude);
+      final directMeters = Geolocator.distanceBetween(
+        current.latitude,
+        current.longitude,
+        dest.latitude,
+        dest.longitude,
+      );
+
+      List<LatLng> fetchedRoute = [];
+      double? roadDistance;
+      double? roadDuration;
+
+      try {
+        final url = Uri.parse(
+          'https://router.project-osrm.org/route/v1/driving/'
+          '${current.longitude},${current.latitude};${dest.longitude},${dest.latitude}'
+          '?overview=full&geometries=geojson',
+        );
+        final res = await http.get(url).timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data is Map<String, dynamic>) {
+            final routes = data['routes'];
+            if (routes is List && routes.isNotEmpty) {
+              final firstRoute = routes.first as Map<String, dynamic>;
+              roadDistance = (firstRoute['distance'] as num?)?.toDouble();
+              roadDuration = (firstRoute['duration'] as num?)?.toDouble();
+              final geometry = firstRoute['geometry'] as Map<String, dynamic>?;
+              final coords = geometry?['coordinates'] as List?;
+              if (coords != null) {
+                fetchedRoute = coords
+                    .whereType<List>()
+                    .where((c) => c.length >= 2)
+                    .map(
+                      (c) => LatLng(
+                        (c[1] as num).toDouble(),
+                        (c[0] as num).toDouble(),
+                      ),
+                    )
+                    .toList();
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // عند تعطل الانترنت نكتفي بالمسافة الحقيقية دون مسار شبكي
+      }
+
+      if (!mounted) return;
+      final summary = (fetchedRoute.isNotEmpty && roadDistance != null)
+          ? 'مسافة الطريق: ${_formatDistanceText(roadDistance)} - المسافة الحقيقية المباشرة: ${_formatDistanceText(directMeters)}${roadDuration != null ? ' - الزمن التقريبي: ${_formatTravelDuration(roadDuration)}' : ''}'
+          : 'المسافة الحقيقية المباشرة: ${_formatDistanceText(directMeters)} - تعذر جلب طريق الشوارع حاليا';
+
+      setState(() {
+        _responderPosition = responderLatLng;
+        _straightDistanceMeters = directMeters;
+        _routePoints = fetchedRoute;
+        _routeDistanceMeters = roadDistance;
+        _routeDurationSeconds = roadDuration;
+        _routeSummaryText = summary;
+        _isLoadingRoute = false;
+      });
+
+      _moveMapTo(dest.latitude, dest.longitude);
+
+      if (!silent) {
+        _addLog(summary);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingRoute = false;
+        _routeSummaryText = 'تعذر التقاط موقعك الحالي لحساب المسافة';
+      });
+      if (!silent) _addLog('تعذر التقاط موقعك الحالي لحساب المسافة.');
     }
   }
 
@@ -582,22 +743,38 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   Widget _buildLiveMapCard() {
-    final pos = _lastKnownPosition;
-    final hasPos = pos != null;
-    final hasFallbackTarget =
-        !hasPos && widget.targetLat != null && widget.targetLng != null;
+    final destPoint = _resolveEmergencyDestination();
+    final LatLng center = destPoint ?? _fallbackCenter;
 
-    final LatLng center = hasPos
-        ? LatLng(pos.latitude, pos.longitude)
-        : (hasFallbackTarget
-            ? LatLng(widget.targetLat!, widget.targetLng!)
-            : _fallbackCenter);
-
-    final LatLng? markerPoint = hasPos
-        ? LatLng(pos.latitude, pos.longitude)
-        : (hasFallbackTarget
-            ? LatLng(widget.targetLat!, widget.targetLng!)
-            : null);
+    final markers = <Marker>[];
+    if (destPoint != null) {
+      markers.add(
+        Marker(
+          point: destPoint,
+          width: 44,
+          height: 44,
+          child: const Icon(
+            Icons.location_on,
+            color: _accentRed,
+            size: 38,
+          ),
+        ),
+      );
+    }
+    if (_responderPosition != null) {
+      markers.add(
+        Marker(
+          point: _responderPosition!,
+          width: 40,
+          height: 40,
+          child: const Icon(
+            Icons.person_pin_circle,
+            color: _accentTeal,
+            size: 34,
+          ),
+        ),
+      );
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -625,7 +802,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'الخريطة المباشرة للموقع',
+                        'الخريطة المباشرة والمسافة والطريق',
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 15,
@@ -642,7 +819,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 Container(
                   decoration: BoxDecoration(
                     color: _surfaceColor,
@@ -653,12 +830,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
                     icon: const Icon(
                       Icons.my_location,
-                      size: 17,
+                      size: 16,
                       color: _accentTeal,
                     ),
                     label: const Text(
                       'تحديث',
-                      style: TextStyle(color: Colors.white, fontSize: 13),
+                      style: TextStyle(color: Colors.white, fontSize: 12.5),
                     ),
                   ),
                 ),
@@ -667,36 +844,86 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
           ),
           ClipRRect(
             borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
-            child: SizedBox(
-              height: 215,
-              child: FlutterMap(
-                mapController: _mapController,
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: markerPoint != null ? 15.5 : 12.0,
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.example.elnaseh_app',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 220,
+                  child: FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: center,
+                      initialZoom: destPoint != null ? 14.5 : 12.0,
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.example.elnaseh_app',
+                      ),
+                      if (_routePoints.isNotEmpty)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: _routePoints,
+                              strokeWidth: 4.5,
+                              color: _accentTeal,
+                            ),
+                          ],
+                        ),
+                      if (markers.isNotEmpty) MarkerLayer(markers: markers),
+                    ],
                   ),
-                  if (markerPoint != null)
-                    MarkerLayer(
-                      markers: [
-                        Marker(
-                          point: markerPoint,
-                          width: 44,
-                          height: 44,
-                          child: const Icon(
-                            Icons.location_on,
-                            color: _accentRed,
-                            size: 38,
-                          ),
+                ),
+                Container(
+                  color: _surfaceColor,
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        _routeSummaryText,
+                        style: TextStyle(
+                          color: _straightDistanceMeters != null
+                              ? _accentTeal
+                              : Colors.white70,
+                          fontSize: 12.5,
+                          height: 1.45,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (_routeDistanceMeters != null && _straightDistanceMeters != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'الطريق الحقيقي: ${_formatDistanceText(_routeDistanceMeters!)} - المباشر: ${_formatDistanceText(_straightDistanceMeters!)}${_routeDurationSeconds != null ? ' - الوقت: ${_formatTravelDuration(_routeDurationSeconds!)}' : ''}',
+                          style: const TextStyle(color: Colors.white60, fontSize: 11.5),
                         ),
                       ],
-                    ),
-                ],
-              ),
+                      const SizedBox(height: 8),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _cardColor,
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white12),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: _isLoadingRoute
+                            ? null
+                            : () => _calculateRealDistanceAndRoute(),
+                        icon: const Icon(Icons.alt_route, size: 18, color: _accentAmber),
+                        label: Text(
+                          _isLoadingRoute
+                              ? 'جاري حساب المسافة والطريق'
+                              : 'رسم الطريق وحساب المسافة من موقعي',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ],
