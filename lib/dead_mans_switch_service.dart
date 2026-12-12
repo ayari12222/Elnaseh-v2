@@ -66,7 +66,8 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
   return true;
 }
 
-Future> _resolveBestCoords(SharedPreferences prefs) async {
+// تم تصحيح النوع هنا من Future> إلى Future<Map<String, dynamic>>
+Future<Map<String, dynamic>> _resolveBestCoords(SharedPreferences prefs) async {
   double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
   double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
   double? acc = prefs.getDouble(DmsPrefsKeys.lastAcc);
@@ -191,9 +192,9 @@ Future<void> _handleDeadlineReached(
     );
 
     final coords = await _resolveBestCoords(prefs);
-    final lat = coords['lat'];
-    final lng = coords['lng'];
-    final acc = coords['acc'];
+    final lat = coords['lat'] as double?;
+    final lng = coords['lng'] as double?;
+    final acc = coords['acc'] as double?;
     final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
 
     final mapLink = (lat != null && lng != null)
