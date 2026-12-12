@@ -1,35 +1,40 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.elnaseh_app">
-    
-    <uses-permission android:name="android.permission.INTERNET"/>
-    
-    <!-- ✅ أذونات الوصول للصور والتخزين (جديدة) -->
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- اذونات الوصول للصور والتخزين -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
-    <!-- ✅ إذن الاهتزاز (جديد) -->
+    <!-- اذن الاهتزاز وابلاغ المعالج عند التنبيه -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- أذونات الموقع (مطلوبة للبلوتوث والواي فاي) -->
+    <!-- اذونات الموقع بما فيها الخلفية -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    
-    <!-- أذونات البلوتوث -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
+    <!-- اذونات الخدمة في الخلفية والاشعارات والمواعيد الدقيقة -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- اذونات البلوتوث -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    
-    <!-- أذونات الواي فاي -->
+
+    <!-- اذونات الواي فاي -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
-    
-    <!-- ✅ إذن جديد لأندرويد 17 (مستقبلي) -->
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
-    <!-- ✅ هذا الجزء ضروري لفتح تطبيقات الخرائط والمتصفحات -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
