@@ -46,6 +46,11 @@ Future<void> initializeDeadMansSwitchService() async {
       initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
       initialNotificationContent: 'الخدمة تعمل لمراقبة الموعد المحدد',
       foregroundServiceNotificationId: 8841,
+      // ✨ الإصلاح: إضافة نوع الخدمة الأمامية المتوافق مع AndroidManifest.xml
+      foregroundServiceTypes: [
+        AndroidForegroundType.location,
+        AndroidForegroundType.dataSync,
+      ],
     ),
     iosConfiguration: IosConfiguration(
       autoStart: false,
@@ -147,7 +152,7 @@ Future<void> _handleDeadlineReached(
   // قراءة الموقع
   final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
   final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
-  
+
   // تجهيز الرسالة
   final mapLink = (lat != null && lng != null)
       ? 'https://maps.google.com/?q=$lat,$lng'
@@ -163,11 +168,13 @@ Future<void> _handleDeadlineReached(
   final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
   if (endpoint != null && endpoint.isNotEmpty) {
     try {
-      final res = await client.post(
-        Uri.parse(endpoint),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'message': payload, 'lat': lat, 'lng': lng}),
-      ).timeout(const Duration(seconds: 15));
+      final res = await client
+          .post(
+            Uri.parse(endpoint),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'message': payload, 'lat': lat, 'lng': lng}),
+          )
+          .timeout(const Duration(seconds: 15));
       success = res.statusCode >= 200 && res.statusCode < 300;
     } catch (e) {
       debugPrint('[DMS] SOS HTTP error: $e');
@@ -179,7 +186,9 @@ Future<void> _handleDeadlineReached(
   // تحديث الإشعار
   if (service is AndroidServiceInstance) {
     await service.setForegroundNotificationInfo(
-      title: success ? '✅ تم بث نداء الاستغاثة (#$count)' : '⚠️ فشل البث (#$count)',
+      title: success
+          ? '✅ تم بث نداء الاستغاثة (#$count)'
+          : '⚠️ فشل البث (#$count)',
       content: 'يرجى التحقق من التطبيق',
     );
   }
@@ -193,6 +202,9 @@ Future<void> _handleDeadlineReached(
 
   // إعادة جدولة الدورة التالية
   final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
-  await prefs.setInt(DmsPrefsKeys.deadlineMs, DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch);
+  await prefs.setInt(
+    DmsPrefsKeys.deadlineMs,
+    DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
+  );
   await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
 }
