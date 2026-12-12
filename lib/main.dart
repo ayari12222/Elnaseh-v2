@@ -5,9 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:path_provider/path_provider.dart';
-
-import 'package:flutter_battery_optimization/flutter_battery_optimization.dart';
-import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'models/user_account.dart';
@@ -94,14 +91,11 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   Future<void> _requestBackgroundPermissions() async {
     try {
       if (Platform.isAndroid) {
-        final bool isIgnoring =
-            (await FlutterBatteryOptimization.isIgnoringBatteryOptimizations()) ??
-                false;
-        if (!isIgnoring) {
-          await FlutterBatteryOptimization.openBatteryOptimizationSettings();
-        }
-        await AndroidAlarmManager.requestExactAlarmsPermission();
         await Permission.notification.request();
+        final exactAlarmStatus = await Permission.scheduleExactAlarm.status;
+        if (!exactAlarmStatus.isGranted) {
+          await Permission.scheduleExactAlarm.request();
+        }
       }
     } catch (e) {
       debugPrint('Background permission error: $e');
