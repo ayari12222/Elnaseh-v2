@@ -10,7 +10,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:permission_handler/permission_handler.dart'; // ✅ إضافة مهمة جداً
+import 'package:permission_handler/permission_handler.dart'; // ✅ مهم جداً
 
 class DmsPrefsKeys {
   static const String enabled = 'dms_is_enabled';
@@ -95,7 +95,6 @@ const int _kDmsForegroundNotificationId = 8841;
 const int _kDmsAlertNotificationId = 8842;
 const int _kDmsExactAlarmId = 9041;
 const Duration _kWatchdogTickInterval = Duration(seconds: 5);
-
 const int _kSosLockTtlMs = 25000;
 const int _kMaxPendingMeshItems = 50;
 
@@ -195,7 +194,7 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
   }
 }
 
-// ✅ تم تعديل الدالة لاستخدام permission_handler بدلاً من AndroidAlarmManager
+// ✅ الحل النهائي: استخدام permission_handler بدلاً من AndroidAlarmManager
 Future<void> checkAndRequestExactAlarmPermission() async {
   if (!Platform.isAndroid) return;
   try {
