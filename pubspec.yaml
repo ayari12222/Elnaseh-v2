@@ -70,7 +70,6 @@ dependencies:
   # إضافات نظام DMS المتقدم
   workmanager: ^0.5.2
   device_info_plus: ^10.1.2
-  battery_optimizer: ^0.0.2
 
 dev_dependencies:
   flutter_test:
