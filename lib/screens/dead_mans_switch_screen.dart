@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show FontFeature;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -9,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:torch_light/torch_light.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:vibration/vibration.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
@@ -40,12 +42,24 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   static const String _prefTimeoutSecKey = 'dms_timeout_seconds';
   static const String _prefDeadlineMsKey = 'dms_cycle_deadline_ms';
   static const String _prefBroadcastSentKey = 'dms_cycle_broadcast_sent';
+  static const String _prefBroadcastCountKey = 'dms_broadcast_count';
+  static const String _prefSoundKey = 'dms_enable_sound';
+  static const String _prefVibrationKey = 'dms_enable_vibration';
+  static const String _prefFlashKey = 'dms_enable_flash';
+  static const String _prefLatKey = 'dms_last_lat';
+  static const String _prefLngKey = 'dms_last_lng';
+  static const String _prefAccKey = 'dms_last_acc';
+  static const String _prefTsMsKey = 'dms_last_ts_ms';
+  static const String _prefPlaceKey = 'dms_last_place';
+  static const String _prefLogsKey = 'dms_saved_logs';
 
   int _timeoutSeconds = 300;
   int _remainingSeconds = 300;
   DateTime? _cycleDeadline;
+  int _broadcastCount = 0;
 
   static const int _preAlertSeconds = 15;
+  static const int _maxSensoryAlertSeconds = 60;
 
   bool _isEnabled = false;
   bool _isInPreAlert = false;
@@ -60,6 +74,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   bool _isLoadingRoute = false;
 
   Position? _lastKnownPosition;
+  DateTime? _lastPositionTimestamp;
   String? _lastKnownPlaceName;
   String _locationStatus = 'لم يتم التقاط احداثيات بعد';
   String _lastUpdatedTime = 'لم يتم التحديث بعد';
@@ -78,6 +93,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
 
   Timer? _countdownTimer;
   Timer? _sensoryPulseTimer;
+  Timer? _autoStopSensoryTimer;
+  StreamSubscription?>? _serviceEventSub;
   bool _torchOn = false;
   final AudioPlayer _audioPlayer = AudioPlayer();
 
@@ -90,8 +107,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _locationStatus =
           'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}';
     }
-    _restorePersistedState();
-    _refreshLocation(silent: true);
+    _listenToBackgroundEvents();
+    unawaited(_bootstrap());
   }
 
   @override
@@ -99,8 +116,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _sensoryPulseTimer?.cancel();
-    _stopSensoryAlerts();
-    _audioPlayer.dispose();
+    _autoStopSensoryTimer?.cancel();
+    unawaited(_serviceEventSub?.cancel());
+    unawaited(_stopSensoryAlerts());
+    unawaited(_audioPlayer.dispose());
     _mapController.dispose();
     super.dispose();
   }
@@ -108,13 +127,34 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      _persistState();
-    }
-    if (!_isEnabled || _cycleDeadline == null) return;
-    if (state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
+        state == AppLifecycleState.hidden) {
+      _countdownTimer?.cancel();
+      unawaited(_persistState());
+      return;
+    }
+
+    if (state == AppLifecycleState.resumed && _isEnabled) {
+      _syncRemainingWithClock();
+      _startCountdown();
+    }
+  }
+
+  void _listenToBackgroundEvents() {
+    try {
+      _serviceEventSub = FlutterBackgroundService()
+          .on('deadlineReached')
+          .listen((event) {
+        if (!mounted || !_isEnabled) return;
+        _syncRemainingWithClock();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _bootstrap() async {
+    await _restorePersistedState();
+    await _refreshLocation(silent: true);
+    if (_isEnabled) {
       _syncRemainingWithClock();
     }
   }
@@ -125,12 +165,33 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       await prefs.setBool(_prefEnabledKey, _isEnabled);
       await prefs.setInt(_prefTimeoutSecKey, _timeoutSeconds);
       await prefs.setBool(_prefBroadcastSentKey, _cycleBroadcastSent);
+      await prefs.setInt(_prefBroadcastCountKey, _broadcastCount);
+      await prefs.setBool(_prefSoundKey, _enableSound);
+      await prefs.setBool(_prefVibrationKey, _enableVibration);
+      await prefs.setBool(_prefFlashKey, _enableFlash);
+
       if (_cycleDeadline != null) {
         await prefs.setInt(
             _prefDeadlineMsKey, _cycleDeadline!.millisecondsSinceEpoch);
       } else {
         await prefs.remove(_prefDeadlineMsKey);
       }
+
+      if (_lastKnownPosition != null) {
+        await prefs.setDouble(_prefLatKey, _lastKnownPosition!.latitude);
+        await prefs.setDouble(_prefLngKey, _lastKnownPosition!.longitude);
+        await prefs.setDouble(_prefAccKey, _lastKnownPosition!.accuracy);
+        final tsMs = (_lastPositionTimestamp ?? DateTime.now())
+            .millisecondsSinceEpoch;
+        await prefs.setInt(_prefTsMsKey, tsMs);
+      }
+
+      if (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty) {
+        await prefs.setString(_prefPlaceKey, _lastKnownPlaceName!.trim());
+      }
+
+      final trimmedLogs = _logs.take(10).toList();
+      await prefs.setStringList(_prefLogsKey, trimmedLogs);
     } catch (_) {}
   }
 
@@ -140,19 +201,77 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       final savedEnabled = prefs.getBool(_prefEnabledKey) ?? false;
       final savedTimeout = prefs.getInt(_prefTimeoutSecKey) ?? 300;
       final savedBroadcastSent = prefs.getBool(_prefBroadcastSentKey) ?? false;
+      final savedBroadcastCount = prefs.getInt(_prefBroadcastCountKey) ?? 0;
       final savedDeadlineMs = prefs.getInt(_prefDeadlineMsKey);
 
+      final savedSound = prefs.getBool(_prefSoundKey) ?? true;
+      final savedVibration = prefs.getBool(_prefVibrationKey) ?? true;
+      final savedFlash = prefs.getBool(_prefFlashKey) ?? true;
+
+      final savedLat = prefs.getDouble(_prefLatKey);
+      final savedLng = prefs.getDouble(_prefLngKey);
+      final savedAcc = prefs.getDouble(_prefAccKey) ?? 15.0;
+      final savedTsMs = prefs.getInt(_prefTsMsKey);
+      final savedPlace = prefs.getString(_prefPlaceKey);
+      final savedLogs = prefs.getStringList(_prefLogsKey) ?? const <String>[];
+
       if (!mounted) return;
+
       DateTime? restoredDeadline;
       if (savedDeadlineMs != null) {
         restoredDeadline = DateTime.fromMillisecondsSinceEpoch(savedDeadlineMs);
+      }
+
+      Position? restoredPos;
+      DateTime? restoredTs;
+      if (savedLat != null && savedLng != null) {
+        restoredTs = savedTsMs != null
+            ? DateTime.fromMillisecondsSinceEpoch(savedTsMs)
+            : DateTime.now();
+        restoredPos = Position(
+          latitude: savedLat,
+          longitude: savedLng,
+          timestamp: restoredTs,
+          accuracy: savedAcc,
+          altitude: 0.0,
+          altitudeAccuracy: 0.0,
+          heading: 0.0,
+          headingAccuracy: 0.0,
+          speed: 0.0,
+          speedAccuracy: 0.0,
+        );
       }
 
       setState(() {
         _timeoutSeconds = savedTimeout > 0 ? savedTimeout : 300;
         _isEnabled = savedEnabled;
         _cycleBroadcastSent = savedBroadcastSent;
+        _broadcastCount = savedBroadcastCount;
         _cycleDeadline = restoredDeadline;
+        _enableSound = savedSound;
+        _enableVibration = savedVibration;
+        _enableFlash = savedFlash;
+        _lastKnownPosition = restoredPos;
+        _lastPositionTimestamp = restoredTs;
+        if (savedPlace != null && savedPlace.trim().isNotEmpty) {
+          _lastKnownPlaceName = savedPlace.trim();
+        }
+        if (restoredTs != null) {
+          _lastUpdatedTime = _formatTimestamp(restoredTs);
+        }
+        if (restoredPos != null) {
+          final areaText =
+              (_lastKnownPlaceName != null && _lastKnownPlaceName!.isNotEmpty)
+                  ? '${_lastKnownPlaceName!} - '
+                  : '';
+          _locationStatus =
+              '$areaText${restoredPos.latitude.toStringAsFixed(6)}, ${restoredPos.longitude.toStringAsFixed(6)} (دقة ${restoredPos.accuracy.toStringAsFixed(0)} متر)';
+        }
+        if (savedLogs.isNotEmpty) {
+          _logs
+            ..clear()
+            ..addAll(savedLogs.take(10));
+        }
         if (!_isEnabled) {
           _remainingSeconds = _timeoutSeconds;
         }
@@ -162,7 +281,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         await _syncBackgroundServiceState(true);
         _startCountdown();
         _syncRemainingWithClock();
-        _addLog('تم استرجاع حالة الخدمة والموعد المحفوظ تلقائيا.');
+        _addLog('تم استرجاع الحالة والموعد والبيانات المحفوظة تلقائيا.');
       }
     } catch (_) {}
   }
@@ -174,7 +293,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       if (shouldRun && !isRunning) {
         await service.startService();
       } else if (!shouldRun && isRunning) {
-        service.invoke('stopService');
+        await service.invoke('stopService');
       }
     } catch (_) {}
   }
@@ -198,7 +317,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         _isInPreAlert = true;
       });
       if (!_cycleBroadcastSent && !_isBroadcastingNow) {
-        _triggerAutomaticBroadcast();
+        unawaited(
+          _triggerAutomaticBroadcast().catchError((_) {
+            _addLog('تعذر اتمام البث التلقائي حاليا.');
+          }),
+        );
       }
     }
   }
@@ -208,10 +331,33 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
   }
 
+  String _formatTimestamp(DateTime dt) {
+    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
+        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
+  }
+
   String _formatFullTimestampNow() {
-    final now = DateTime.now();
-    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    return _formatTimestamp(DateTime.now());
+  }
+
+  String _formatLocationAgeText() {
+    if (_lastPositionTimestamp == null) {
+      return 'لا توجد قراءة موقع محفوظة';
+    }
+    final diff = DateTime.now().difference(_lastPositionTimestamp!);
+    if (diff.inSeconds < 10) {
+      return 'قبل لحظات';
+    }
+    if (diff.inSeconds < 60) {
+      return 'قبل ${diff.inSeconds} ثانية';
+    }
+    if (diff.inMinutes < 60) {
+      return 'قبل ${diff.inMinutes} دقيقة';
+    }
+    if (diff.inHours < 24) {
+      return 'قبل ${diff.inHours} ساعة';
+    }
+    return 'قبل ${diff.inDays} يوم';
   }
 
   void _addLog(String entry) {
@@ -219,10 +365,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     if (!mounted) return;
     setState(() {
       _logs.insert(0, '[$timeStr] $entry');
-      if (_logs.length > 30) {
-        _logs.removeLast();
+      if (_logs.length > 10) {
+        _logs.removeRange(10, _logs.length);
       }
     });
+    unawaited(_persistState());
   }
 
   void _moveMapTo(double lat, double lng) {
@@ -386,11 +533,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       }
 
       final placeName = await _resolvePlaceName(pos.latitude, pos.longitude);
+      final nowDt = DateTime.now();
 
       if (!mounted) return;
       setState(() {
         _lastKnownPosition = pos;
-        _lastUpdatedTime = _formatFullTimestampNow();
+        _lastPositionTimestamp = nowDt;
+        _lastUpdatedTime = _formatTimestamp(nowDt);
         if (placeName != null && placeName.isNotEmpty) {
           _lastKnownPlaceName = placeName;
         }
@@ -402,6 +551,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
             '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (دقة ${pos.accuracy.toStringAsFixed(0)} متر)';
         _isFetchingLocation = false;
       });
+      await _persistState();
       _moveMapTo(pos.latitude, pos.longitude);
       if (!silent) {
         _addLog('تم تحديث الموقع والاحداثيات والانتقال بالخريطة.');
@@ -520,11 +670,28 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     }
   }
 
+  Future<void> _openBatteryOptimizationSettings() async {
+    try {
+      final uri =
+          Uri.parse('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
+      final launched =
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (launched) {
+        _addLog('تم فتح صفحة اعدادات تحسين البطارية على الجهاز.');
+      } else {
+        _addLog('يرجى فتح اعدادات البطارية للتطبيق يدويا وجعلها غير مقيدة.');
+      }
+    } catch (_) {
+      _addLog('يرجى فتح اعدادات البطارية للتطبيق يدويا وجعلها غير مقيدة.');
+    }
+  }
+
   void _toggleService(bool enable) {
     if (!enable) {
       _countdownTimer?.cancel();
       _sensoryPulseTimer?.cancel();
-      _stopSensoryAlerts();
+      _autoStopSensoryTimer?.cancel();
+      unawaited(_stopSensoryAlerts());
       setState(() {
         _isEnabled = false;
         _isInPreAlert = false;
@@ -534,13 +701,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         _cycleDeadline = null;
         _remainingSeconds = _timeoutSeconds;
       });
-      _persistState();
-      _syncBackgroundServiceState(false);
+      unawaited(_persistState());
+      unawaited(_syncBackgroundServiceState(false));
       _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
       return;
     }
 
-    _refreshLocation(silent: true);
+    unawaited(_refreshLocation(silent: true));
     final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isEnabled = true;
@@ -551,8 +718,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
-    _persistState();
-    _syncBackgroundServiceState(true);
+    unawaited(_persistState());
+    unawaited(_syncBackgroundServiceState(true));
     _addLog(
         'تم تشغيل مراقبة عدم التفاعل وتعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس (${_formatDuration(_timeoutSeconds)}).');
     _startCountdown();
@@ -570,11 +737,54 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     });
   }
 
+  Future<void> _confirmAndResetImOkay() async {
+    if (!_isEnabled || _isBroadcastingNow || !mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: _cardColor,
+          title: const Text(
+            'تاكيد حالة السلامة',
+            style: TextStyle(
+                color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          content: const Text(
+            'هل انت متاكد من رغبتك في تاكيد انك بخير واعادة ضبط مؤقت عدم التفاعل؟',
+            style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('تراجع', style: TextStyle(color: Colors.white60)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _accentTeal,
+                foregroundColor: _bgColor,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text(
+                'تاكيد انا بخير',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed == true) {
+      _imOkayReset();
+    }
+  }
+
   void _imOkayReset() {
-    if (!_isEnabled) return;
+    if (!_isEnabled || _isBroadcastingNow) return;
     _sensoryPulseTimer?.cancel();
-    _stopSensoryAlerts();
-    _refreshLocation(silent: true);
+    _autoStopSensoryTimer?.cancel();
+    unawaited(_stopSensoryAlerts());
+    unawaited(_refreshLocation(silent: true));
     final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isInPreAlert = false;
@@ -584,14 +794,16 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
-    _persistState();
+    unawaited(_persistState());
     _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
     _startCountdown();
   }
 
   void _cancelPreAlert() {
+    if (_isBroadcastingNow) return;
     _sensoryPulseTimer?.cancel();
-    _stopSensoryAlerts();
+    _autoStopSensoryTimer?.cancel();
+    unawaited(_stopSensoryAlerts());
     final deadline = DateTime.now().add(Duration(seconds: _timeoutSeconds));
     setState(() {
       _isInPreAlert = false;
@@ -601,7 +813,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
-    _persistState();
+    unawaited(_persistState());
     _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
     if (_isEnabled) {
       _startCountdown();
@@ -609,7 +821,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   }
 
   void _muteActiveAlertsNow() {
-    _stopSensoryAlerts();
+    _autoStopSensoryTimer?.cancel();
+    unawaited(_stopSensoryAlerts());
     if (!mounted) return;
     setState(() => _isAlertSoundAndFlashActive = false);
     _addLog('تم كتم الصوت والفلاش والاهتزاز يدويا.');
@@ -626,13 +839,14 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _isInPreAlert = false;
       _cycleBroadcastSent = false;
     });
-    _persistState();
+    unawaited(_persistState());
     final label = customLabel ?? '$minutes دقيقة';
     _addLog('تم ضبط مدة عدم التفاعل الى $label.');
     if (_isEnabled) {
       _countdownTimer?.cancel();
       _sensoryPulseTimer?.cancel();
-      _stopSensoryAlerts();
+      _autoStopSensoryTimer?.cancel();
+      unawaited(_stopSensoryAlerts());
       _startCountdown();
     }
   }
@@ -643,8 +857,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       await _audioPlayer.setVolume(1.0);
       await _audioPlayer.setReleaseMode(ReleaseMode.loop);
       await _audioPlayer.play(AssetSource('war-alarm-sound-long.mp3'));
-    } catch (e) {
-      _addLog('تعذر تشغيل ملف الانذار الصوتي: $e');
+    } catch (_) {
+      _addLog('تعذر تشغيل الصوت التنبيهي على الجهاز.');
     }
   }
 
@@ -655,15 +869,27 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _isAlertSoundAndFlashActive = true;
     });
 
-    _startAlarmAudioIfNeeded();
+    unawaited(_startAlarmAudioIfNeeded());
 
     _sensoryPulseTimer?.cancel();
-    _pulseOnce();
+    unawaited(_pulseOnce());
     _sensoryPulseTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (mounted && _isAlertSoundAndFlashActive) {
-        _pulseOnce();
+        unawaited(_pulseOnce());
       }
     });
+
+    _autoStopSensoryTimer?.cancel();
+    _autoStopSensoryTimer = Timer(
+      const Duration(seconds: _maxSensoryAlertSeconds),
+      () {
+        if (mounted && _isAlertSoundAndFlashActive) {
+          unawaited(_stopSensoryAlerts());
+          setState(() => _isAlertSoundAndFlashActive = false);
+          _addLog('تم ايقاف التنبيهات الحسية تلقائيا بعد انتهاء مدتها.');
+        }
+      },
+    );
   }
 
   Future<void> _pulseOnce() async {
@@ -700,14 +926,15 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
           await TorchLight.disableTorch();
           _torchOn = false;
         }
-      } catch (e) {
-        _addLog('تعذر تشغيل الفلاش: $e');
+      } catch (_) {
+        _addLog('تعذر تشغيل الفلاش حاليا.');
       }
     }
   }
 
   Future<void> _stopSensoryAlerts() async {
     _sensoryPulseTimer?.cancel();
+    _autoStopSensoryTimer?.cancel();
     try {
       await Vibration.cancel();
     } catch (_) {}
@@ -781,6 +1008,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     if (_isBroadcastingNow || _cycleBroadcastSent || !_isEnabled) return;
     _isBroadcastingNow = true;
     _cycleBroadcastSent = true;
+    _broadcastCount += 1;
     await _persistState();
 
     try {
@@ -789,22 +1017,21 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       }
 
       final pos = await _captureBestAvailablePosition();
+      final nowDt = DateTime.now();
       if (pos != null && mounted) {
-        final placeName = await _resolvePlaceName(pos.latitude, pos.longitude);
-        if (!mounted) return;
         setState(() {
           _lastKnownPosition = pos;
-          _lastUpdatedTime = _formatFullTimestampNow();
-          if (placeName != null && placeName.isNotEmpty) {
-            _lastKnownPlaceName = placeName;
-          }
+          _lastPositionTimestamp = nowDt;
+          _lastUpdatedTime = _formatTimestamp(nowDt);
         });
+        await _persistState();
       }
 
       if (!mounted || !_isEnabled) return;
 
       final finalPayload = _buildStructuredPayload(_lastKnownPosition ?? pos);
-      _addLog('تم انتهاء المهلة بدون لمس وجاري بث نداء الاستغاثة تلقائيا.');
+      _addLog(
+          'تم انتهاء المهلة بدون لمس وجاري بث نداء الاستغاثة تلقائيا (رقم $_broadcastCount).');
 
       if (widget.onBroadcastSos != null) {
         try {
@@ -814,7 +1041,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
           _addLog('حدث خطا اثناء استدعاء دالة البث.');
         }
       } else {
-        _addLog('النداء المهيكل جاهز:\n$finalPayload');
+        _addLog('تم تجهيز نداء الاستغاثة المهيكل للبث.');
       }
 
       if (mounted && _isEnabled) {
@@ -826,7 +1053,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
           _cycleDeadline = nextDeadline;
           _remainingSeconds = _timeoutSeconds;
         });
-        _persistState();
+        await _persistState();
         _startCountdown();
       }
     } finally {
@@ -998,8 +1225,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                     border: Border.all(color: Colors.white12),
                   ),
                   child: TextButton.icon(
-                    onPressed:
-                        _isFetchingLocation ? null : () => _refreshLocation(),
+                    onPressed: _isFetchingLocation
+                        ? null
+                        : () => unawaited(_refreshLocation()),
                     icon: const Icon(
                       Icons.my_location,
                       size: 16,
@@ -1086,7 +1314,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                         ),
                         onPressed: _isLoadingRoute
                             ? null
-                            : () => _calculateRealDistanceAndRoute(),
+                            : () => unawaited(_calculateRealDistanceAndRoute()),
                         icon: const Icon(Icons.alt_route,
                             size: 18, color: _accentAmber),
                         label: Text(
@@ -1194,8 +1422,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                             const SizedBox(height: 4),
                             Text(
                               _isEnabled
-                                  ? 'يعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس'
-                                  : 'لن يتم اطلاق اي تنبيه او بث تلقائي',
+                                  ? 'يعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس - عدد البث: $_broadcastCount'
+                                  : 'لن يتم اطلاق اي تنبيه او بث تلقائي - عدد البث: $_broadcastCount',
                               style: const TextStyle(
                                 color: Colors.white70,
                                 fontSize: 12.5,
@@ -1285,7 +1513,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      onPressed: _imOkayReset,
+                      onPressed: _isBroadcastingNow
+                          ? null
+                          : () => unawaited(_confirmAndResetImOkay()),
                       icon: const Icon(Icons.check_circle_outline),
                       label: const Text(
                         'انا بخير واعادة ضبط المؤقت',
@@ -1304,7 +1534,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        onPressed: _cancelPreAlert,
+                        onPressed: _isBroadcastingNow ? null : _cancelPreAlert,
                         icon: const Icon(Icons.cancel_outlined),
                         label: const Text(
                           'الغاء البث الان',
@@ -1314,6 +1544,25 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                       ),
                     ],
                   ],
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(color: Colors.white12),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () =>
+                        unawaited(_openBatteryOptimizationSettings()),
+                    icon: const Icon(Icons.battery_saver,
+                        size: 18, color: _accentAmber),
+                    label: const Text(
+                      'اعدادات تحسين البطارية للتطبيق',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1394,9 +1643,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                   ),
                   const Divider(color: Colors.white10, height: 10),
                   _buildDetailRow(
-                    label: 'اخر تحديث وبيانات الحركة',
+                    label: 'عمر القراءة واخر تحديث وحركة الجهاز',
                     value:
-                        'اخر تحديث: $_lastUpdatedTime - ${_movementSummaryForDisplay(_lastKnownPosition)}',
+                        '${_formatLocationAgeText()} (اخر تحديث: $_lastUpdatedTime) - ${_movementSummaryForDisplay(_lastKnownPosition)}',
                     valueColor: Colors.white70,
                   ),
                   const Divider(color: Colors.white10, height: 10),
@@ -1463,7 +1712,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                       style: TextStyle(color: Colors.white, fontSize: 14),
                     ),
                     value: _enableSound,
-                    onChanged: (v) => setState(() => _enableSound = v),
+                    onChanged: (v) {
+                      setState(() => _enableSound = v);
+                      unawaited(_persistState());
+                    },
                   ),
                   const Divider(color: Colors.white10, height: 1),
                   SwitchListTile(
@@ -1479,7 +1731,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                       style: TextStyle(color: Colors.white, fontSize: 14),
                     ),
                     value: _enableVibration,
-                    onChanged: (v) => setState(() => _enableVibration = v),
+                    onChanged: (v) {
+                      setState(() => _enableVibration = v);
+                      unawaited(_persistState());
+                    },
                   ),
                   const Divider(color: Colors.white10, height: 1),
                   SwitchListTile(
@@ -1495,7 +1750,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                       style: TextStyle(color: Colors.white, fontSize: 14),
                     ),
                     value: _enableFlash,
-                    onChanged: (v) => setState(() => _enableFlash = v),
+                    onChanged: (v) {
+                      setState(() => _enableFlash = v);
+                      unawaited(_persistState());
+                    },
                   ),
                 ],
               ),
