@@ -39,15 +39,11 @@ Future<void> initializeDeadMansSwitchService() async {
       androidConfiguration: AndroidConfiguration(
         onStart: onDeadMansSwitchBackgroundStart,
         autoStart: false,
-        isForegroundMode: true,
+        isForegroundMode: false,
         notificationChannelId: _dmsChannelId,
         initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
         initialNotificationContent: 'الخدمة تعمل لمراقبة الموعد المحدد',
         foregroundServiceNotificationId: _dmsNotificationId,
-        foregroundServiceTypes: [
-          AndroidForegroundType.location,
-          AndroidForegroundType.dataSync,
-        ],
       ),
       iosConfiguration: IosConfiguration(
         autoStart: false,
@@ -66,8 +62,7 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
   return true;
 }
 
-// تم تصحيح النوع هنا من Future> إلى Future<Map<String, dynamic>>
-Future<Map<String, dynamic>> _resolveBestCoords(SharedPreferences prefs) async {
+Future> _resolveBestCoords(SharedPreferences prefs) async {
   double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
   double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
   double? acc = prefs.getDouble(DmsPrefsKeys.lastAcc);
@@ -192,9 +187,9 @@ Future<void> _handleDeadlineReached(
     );
 
     final coords = await _resolveBestCoords(prefs);
-    final lat = coords['lat'] as double?;
-    final lng = coords['lng'] as double?;
-    final acc = coords['acc'] as double?;
+    final lat = coords['lat'];
+    final lng = coords['lng'];
+    final acc = coords['acc'];
     final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
 
     final mapLink = (lat != null && lng != null)
@@ -261,18 +256,6 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   Timer? deadlineTimer;
   final httpClient = http.Client();
 
-  if (service is AndroidServiceInstance) {
-    try {
-      await service.setAsForegroundService();
-      await service.setForegroundNotificationInfo(
-        title: 'الناصح - مراقبة عدم التفاعل',
-        content: 'الخدمة تعمل لمراقبة الموعد المحدد',
-      );
-    } catch (e) {
-      debugPrint('[DMS] setForegroundNotificationInfo init error: $e');
-    }
-  }
-
   Future<void> scheduleNextCheck() async {
     deadlineTimer?.cancel();
     try {
@@ -281,14 +264,6 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
       final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
       if (!enabled || deadlineMs == null) {
-        if (service is AndroidServiceInstance) {
-          try {
-            await service.setForegroundNotificationInfo(
-              title: 'الناصح - الخدمة متوقفة',
-              content: 'تم ايقاف المراقبة',
-            );
-          } catch (_) {}
-        }
         return;
       }
 
