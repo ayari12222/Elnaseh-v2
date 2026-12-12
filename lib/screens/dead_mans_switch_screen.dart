@@ -2,8 +2,10 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:torch_light/torch_light.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
@@ -43,6 +45,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   String _locationStatus = 'لم يتم التقاط إحداثيات بعد';
   final List<String> _logs = [];
 
+  final MapController _mapController = MapController();
+  static const LatLng _fallbackCenter = LatLng(35.6311, 10.5802);
+
   Timer? _countdownTimer;
   Timer? _sensoryPulseTimer;
   bool _torchOn = false;
@@ -61,6 +66,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     _sensoryPulseTimer?.cancel();
     _stopSensoryAlerts();
     _audioPlayer.dispose();
+    _mapController.dispose();
     super.dispose();
   }
 
@@ -74,6 +80,15 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       if (_logs.length > 30) {
         _logs.removeLast();
       }
+    });
+  }
+
+  void _moveMapToPosition(Position pos) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        _mapController.move(LatLng(pos.latitude, pos.longitude), 15.5);
+      } catch (_) {}
     });
   }
 
@@ -163,8 +178,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
             '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
         _isFetchingLocation = false;
       });
+      _moveMapToPosition(pos);
       if (!silent) {
-        _addLog('تم تحديث الإحداثيات الحقيقية بنجاح.');
+        _addLog('تم تحديث الإحداثيات الحقيقية والانتقال بالخريطة.');
       }
     } catch (_) {
       if (!mounted) return;
@@ -403,6 +419,75 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
   }
 
+  Widget _buildLiveMapCard() {
+    final pos = _lastKnownPosition;
+    final center = pos != null ? LatLng(pos.latitude, pos.longitude) : _fallbackCenter;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF161B22),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'الخريطة المباشرة للموقع',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+                TextButton.icon(
+                  onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
+                  icon: const Icon(Icons.my_location, size: 18),
+                  label: const Text('تحديث'),
+                ),
+              ],
+            ),
+          ),
+          ClipRRect(
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
+            child: SizedBox(
+              height: 220,
+              child: FlutterMap(
+                mapController: _mapController,
+                options: MapOptions(
+                  initialCenter: center,
+                  initialZoom: pos != null ? 15.5 : 12.0,
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.example.elnaseh_app',
+                  ),
+                  if (pos != null)
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: LatLng(pos.latitude, pos.longitude),
+                          width: 44,
+                          height: 44,
+                          child: const Icon(
+                            Icons.location_on,
+                            color: Colors.redAccent,
+                            size: 40,
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final statusColor = !_isEnabled
@@ -532,6 +617,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
             const SizedBox(height: 14),
 
+            // الخريطة المباشرة على الشاشة
+            _buildLiveMapCard(),
+
+            const SizedBox(height: 14),
+
             // اختيار مدة عدم التفاعل
             Container(
               padding: const EdgeInsets.all(14),
@@ -575,20 +665,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'اسم الموقع والإحداثيات (GPS)',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                      ),
-                      TextButton.icon(
-                        onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
-                        icon: const Icon(Icons.my_location, size: 18),
-                        label: const Text('تحديث'),
-                      ),
-                    ],
+                  const Text(
+                    'اسم الموقع والإحداثيات (GPS)',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
+                  const SizedBox(height: 6),
                   Text(
                     _locationStatus,
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
