@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
@@ -22,6 +23,8 @@ class DmsPrefsKeys {
   static const String lastError = 'dms_last_error';
   static const String pendingMeshQueue = 'dms_pending_mesh_queue';
   static const String lastTrace = 'dms_last_trace_v1';
+  // ✅ مفتاح قفل SOS عبر كل الـ isolates
+  static const String sosLockUntilMs = 'dms_sos_lock_until_ms';
 }
 
 class DmsStatusSnapshot {
@@ -93,11 +96,16 @@ const int _kDmsAlertNotificationId = 8842;
 const int _kDmsExactAlarmId = 9041;
 const Duration _kWatchdogTickInterval = Duration(seconds: 5);
 
+// ✅ قفل SOS عبر كل الـ isolates (بديل عن bool المحلي)
+const int _kSosLockTtlMs = 25000; // 25 ثانية
+// ✅ سقف لطول طابور mesh لمنع التضخم
+const int _kMaxPendingMeshItems = 50;
+
 final FlutterLocalNotificationsPlugin _dmsLocalNotifications =
     FlutterLocalNotificationsPlugin();
 
 bool _dmsInitialized = false;
-bool _sosExecutionInProgress = false;
+bool _notifInitialized = false; // ✅ تهيئة الإشعارات مرة واحدة فقط
 
 Future<void> _recordDmsTrace(String step) async {
   try {
@@ -108,13 +116,17 @@ Future<void> _recordDmsTrace(String step) async {
   } catch (_) {}
 }
 
+// ✅ إصلاح #10: تهيئة الإشعارات مرة واحدة فقط
 Future<void> _ensureDmsNotificationChannel() async {
   if (!Platform.isAndroid) return;
   try {
-    const androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidSettings);
-    await _dmsLocalNotifications.initialize(initSettings);
+    if (!_notifInitialized) {
+      const androidSettings =
+          AndroidInitializationSettings('@mipmap/ic_launcher');
+      const initSettings = InitializationSettings(android: androidSettings);
+      await _dmsLocalNotifications.initialize(initSettings);
+      _notifInitialized = true;
+    }
 
     final androidPlugin =
         _dmsLocalNotifications.resolvePlatformSpecificImplementation<
@@ -175,10 +187,36 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
     if (!isRunning) {
       await _recordDmsTrace('revive_background_service');
       await service.startService();
+      // ✅ تحقق بعد محاولة التشغيل
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (!await service.isRunning()) {
+        await _recordDmsTrace('revive_failed_retry');
+        await service.startService();
+      }
     }
   } catch (e) {
     debugPrint('[DMS] revive background service error: $e');
   }
+}
+
+// ✅ إصلاح #1 + #7: قفل SOS عبر SharedPreferences
+Future<bool> _tryAcquireSosLock(SharedPreferences prefs) async {
+  await prefs.reload();
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final held = prefs.getInt(DmsPrefsKeys.sosLockUntilMs) ?? 0;
+  if (now < held) {
+    await _recordDmsTrace('sos_lock_held_rem_${held - now}ms');
+    return false;
+  }
+  await prefs.setInt(DmsPrefsKeys.sosLockUntilMs, now + _kSosLockTtlMs);
+  return true;
+}
+
+Future<void> _releaseSosLock(SharedPreferences prefs) async {
+  try {
+    await prefs.reload();
+    await prefs.remove(DmsPrefsKeys.sosLockUntilMs);
+  } catch (_) {}
 }
 
 Future<void> scheduleDeadMansSwitchSystemAlarm() async {
@@ -201,13 +239,13 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
       deadlineMs <= nowMs ? nowMs + 1000 : deadlineMs,
     );
 
+    // ✅ إصلاح #2: إزالة alarmClock لتجنب تعارض setAlarmClock
     await AndroidAlarmManager.oneShotAt(
       scheduledAt,
       _kDmsExactAlarmId,
       onDeadMansSwitchExactAlarmCallback,
       exact: true,
       wakeup: true,
-      alarmClock: true,
       rescheduleOnReboot: true,
     );
     await _recordDmsTrace(
@@ -221,6 +259,8 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
 
 @pragma('vm:entry-point')
 Future<void> onDeadMansSwitchExactAlarmCallback() async {
+  // ✅ إصلاح #16: ضمان تهيئة Flutter bindings
+  WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
   try {
     await _ensureDmsNotificationChannel();
@@ -319,6 +359,7 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
 
   final httpClient = http.Client();
   Timer? watchdogTimer;
+  int? lastShownNotificationSecond; // ✅ إصلاح #6
 
   service.on('stopService').listen((event) async {
     await _recordDmsTrace('explicit_stop_requested');
@@ -332,6 +373,7 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     await scheduleDeadMansSwitchSystemAlarm();
+    lastShownNotificationSecond = null; // ✅ اسمح بتحديث فوري
     await _updateForegroundNotification(service, prefs);
   });
 
@@ -340,6 +382,7 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     await scheduleDeadMansSwitchSystemAlarm();
+    lastShownNotificationSecond = null; // ✅
     await _updateForegroundNotification(service, prefs);
   });
 
@@ -351,7 +394,24 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
       final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
       final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
-      await _updateForegroundNotification(service, prefs);
+      // ✅ إصلاح #6: تحديث الإشعار فقط عند تغيّر الثواني المعروضة
+      if (!enabled || deadlineMs == null) {
+        if (lastShownNotificationSecond != -1) {
+          lastShownNotificationSecond = -1;
+          await _updateForegroundNotification(service, prefs);
+        }
+      } else {
+        final remSec =
+            ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000)
+                .ceil();
+        // اعرض فقط دقة الدقيقة عند تبقّي أكثر من دقيقة، وإلا دقة الثانية
+        final displaySecond =
+            remSec > 60 ? (remSec ~/ 60) * 60 : remSec;
+        if (lastShownNotificationSecond != displaySecond) {
+          lastShownNotificationSecond = displaySecond;
+          await _updateForegroundNotification(service, prefs);
+        }
+      }
 
       if (!enabled || deadlineMs == null) {
         return;
@@ -414,12 +474,11 @@ Future<void> _executeDeadlineSos(
   http.Client client,
   ServiceInstance? service,
 ) async {
-  if (_sosExecutionInProgress) {
-    await _recordDmsTrace('sos_skipped_already_running');
+  // ✅ إصلاح #1 + #7: قفل عبر prefs بدل bool محلي
+  if (!await _tryAcquireSosLock(prefs)) {
     return;
   }
 
-  _sosExecutionInProgress = true;
   try {
     await prefs.reload();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
@@ -427,7 +486,7 @@ Future<void> _executeDeadlineSos(
     final now = DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
 
-    // حارس صارم يمنع الإطلاق المبكر بأي شكل
+    // حارس صارم يمنع الإطلاق المبكر
     if (!enabled || deadlineMs == null || nowMs < deadlineMs) {
       await _recordDmsTrace(
         'sos_blocked_early_or_disabled_rem_${deadlineMs != null ? (deadlineMs - nowMs) : -1}ms',
@@ -440,25 +499,38 @@ Future<void> _executeDeadlineSos(
     final nextDeadlineMs =
         nowMs + Duration(minutes: safeMinutes).inMilliseconds;
 
-    // تحديث الموعد القادم فوراً حتى لا يتكرر نفس النداء في نفس اللحظة
+    // ✅ إصلاح #3: اقفل الـ deadline فوراً قبل أي عمل بطيء
     await prefs.setInt(DmsPrefsKeys.deadlineMs, nextDeadlineMs);
+    await _recordDmsTrace('sos_deadline_locked_to_$nextDeadlineMs');
 
     double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
     double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
-    String address = prefs.getString(DmsPrefsKeys.lastAddress) ?? '';
+    final address = prefs.getString(DmsPrefsKeys.lastAddress) ?? '';
 
+    // ✅ إصلاح #9: استخدم آخر موقع معروف كـ fallback سريع
     try {
       final permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.always ||
           permission == LocationPermission.whileInUse) {
-        final pos = await Geolocator.getCurrentPosition(
-          desiredAccuracy: LocationAccuracy.medium,
-          timeLimit: const Duration(seconds: 6),
-        );
-        lat = pos.latitude;
-        lng = pos.longitude;
-        await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
-        await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null) {
+          lat = last.latitude;
+          lng = last.longitude;
+          await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
+          await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
+        }
+        try {
+          final pos = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.medium,
+            timeLimit: const Duration(seconds: 6),
+          );
+          lat = pos.latitude;
+          lng = pos.longitude;
+          await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
+          await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
+        } catch (_) {
+          // نكتفي بآخر موقع معروف
+        }
       }
     } catch (e) {
       debugPrint('[DMS] location fallback used: $e');
@@ -472,6 +544,8 @@ Future<void> _executeDeadlineSos(
       'address': address,
     };
 
+    // ✅ إصلاح #5: reload قبل قراءة queue لتجنب الكتابة فوق تعديلات أخرى
+    await prefs.reload();
     final existingRaw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
     final List<dynamic> queue = [];
     if (existingRaw != null && existingRaw.trim().isNotEmpty) {
@@ -483,13 +557,25 @@ Future<void> _executeDeadlineSos(
       } catch (_) {}
     }
     queue.add(payload);
+    // ✅ إصلاح #8: سقف على طول الطابور
+    if (queue.length > _kMaxPendingMeshItems) {
+      queue.removeRange(0, queue.length - _kMaxPendingMeshItems);
+    }
     await prefs.setString(DmsPrefsKeys.pendingMeshQueue, jsonEncode(queue));
 
     final prevCount = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
     final newCount = prevCount + 1;
     await prefs.setInt(DmsPrefsKeys.broadcastCount, newCount);
     await prefs.setString(DmsPrefsKeys.lastBroadcastAt, now.toIso8601String());
-    await prefs.remove(DmsPrefsKeys.lastError);
+    // ✅ إصلاح #14: لا تمسح الخطأ إذا ما زالت عناصر معلّقة
+    if (queue.isEmpty) {
+      await prefs.remove(DmsPrefsKeys.lastError);
+    } else {
+      await prefs.setString(
+        DmsPrefsKeys.lastError,
+        'mesh_pending_${queue.length}',
+      );
+    }
 
     await _recordDmsTrace('sos_executed_count_$newCount');
 
@@ -510,7 +596,7 @@ Future<void> _executeDeadlineSos(
       });
     }
   } finally {
-    _sosExecutionInProgress = false;
+    await _releaseSosLock(prefs);
   }
 }
 
@@ -531,13 +617,21 @@ Future<DmsStatusSnapshot> enableDeadMansSwitch({
   await prefs.setInt(DmsPrefsKeys.deadlineMs, deadlineMs);
   await prefs.remove(DmsPrefsKeys.lastError);
 
-  if (currentLat != null) await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
-  if (currentLng != null) await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
-  if (currentAddress != null && currentAddress.trim().isNotEmpty) {
+  if (currentLat != null) {
+    await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
+  }
+  if (currentLng != null) {
+    await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
+  }
+  final addrReused = currentAddress == null || currentAddress.trim().isEmpty;
+  if (!addrReused) {
     await prefs.setString(DmsPrefsKeys.lastAddress, currentAddress.trim());
   }
 
-  await _recordDmsTrace('enabled_${safeMinutes}m');
+  // ✅ إصلاح #11: سجّل إن كان العنوان جديداً أم معاداً
+  await _recordDmsTrace(
+    'enabled_${safeMinutes}m_addr_${addrReused ? "reused" : "new"}',
+  );
   await _reviveBackgroundServiceIfStopped();
   await scheduleDeadMansSwitchSystemAlarm();
 
@@ -559,17 +653,20 @@ Future<DmsStatusSnapshot> confirmAliveAndResetDeadMansSwitch({
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
 
-  final safeMinutes = (prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15) < 1
-      ? 1
-      : (prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15);
+  final rawMinutes = prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15;
+  final safeMinutes = rawMinutes < 1 ? 1 : rawMinutes;
   final deadlineMs = DateTime.now().millisecondsSinceEpoch +
       Duration(minutes: safeMinutes).inMilliseconds;
 
   await prefs.setBool(DmsPrefsKeys.enabled, true);
   await prefs.setInt(DmsPrefsKeys.deadlineMs, deadlineMs);
 
-  if (currentLat != null) await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
-  if (currentLng != null) await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
+  if (currentLat != null) {
+    await prefs.setDouble(DmsPrefsKeys.lastLat, currentLat);
+  }
+  if (currentLng != null) {
+    await prefs.setDouble(DmsPrefsKeys.lastLng, currentLng);
+  }
   if (currentAddress != null && currentAddress.trim().isNotEmpty) {
     await prefs.setString(DmsPrefsKeys.lastAddress, currentAddress.trim());
   }
