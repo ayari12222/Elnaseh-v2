@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart'; // ✅ ضروري لحل مشكلة WidgetsFlutterBinding
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
@@ -341,7 +341,7 @@ Future<void> initializeDeadMansSwitchService() async {
       autoStart: true,
       autoStartOnBoot: true,
       isForegroundMode: true,
-      stopWithTask: false,
+      // ✅ تم حذف stopWithTask: false لحل خطأ البناء
       foregroundServiceTypes: [
         AndroidForegroundType.location,
         AndroidForegroundType.dataSync,
