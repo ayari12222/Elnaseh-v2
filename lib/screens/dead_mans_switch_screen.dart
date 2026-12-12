@@ -10,10 +10,14 @@ import 'package:torch_light/torch_light.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
   final Future<void> Function(String message, Position? position)? onBroadcastSos;
+  final double? targetLat;
+  final double? targetLng;
 
   const DeadMansSwitchScreen({
     super.key,
     this.onBroadcastSos,
+    this.targetLat,
+    this.targetLng,
   });
 
   @override
@@ -46,7 +50,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   final List<String> _logs = [];
 
   final MapController _mapController = MapController();
-  static const LatLng _fallbackCenter = LatLng(35.6311, 10.5802);
+  static const LatLng _fallbackCenter = LatLng(35.6759, 10.5800);
 
   Timer? _countdownTimer;
   Timer? _sensoryPulseTimer;
@@ -57,6 +61,10 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   void initState() {
     super.initState();
     _remainingSeconds = _timeoutSeconds;
+    if (widget.targetLat != null && widget.targetLng != null) {
+      _locationStatus =
+          'مرجع أولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)} (جاري تحديث GPS)';
+    }
     _refreshLocation(silent: true);
   }
 
@@ -83,11 +91,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     });
   }
 
-  void _moveMapToPosition(Position pos) {
+  void _moveMapTo(double lat, double lng) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
-        _mapController.move(LatLng(pos.latitude, pos.longitude), 15.5);
+        _mapController.move(LatLng(lat, lng), 15.5);
       } catch (_) {}
     });
   }
@@ -171,14 +179,15 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         if (placeName != null && placeName.isNotEmpty) {
           _lastKnownPlaceName = placeName;
         }
-        final areaText = (_lastKnownPlaceName != null && _lastKnownPlaceName!.isNotEmpty)
-            ? '$_lastKnownPlaceName — '
-            : '';
+        final areaText =
+            (_lastKnownPlaceName != null && _lastKnownPlaceName!.isNotEmpty)
+                ? '$_lastKnownPlaceName — '
+                : '';
         _locationStatus =
             '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
         _isFetchingLocation = false;
       });
-      _moveMapToPosition(pos);
+      _moveMapTo(pos.latitude, pos.longitude);
       if (!silent) {
         _addLog('تم تحديث الإحداثيات الحقيقية والانتقال بالخريطة.');
       }
@@ -187,7 +196,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       setState(() {
         _isFetchingLocation = false;
         if (_lastKnownPosition == null) {
-          _locationStatus = 'تعذر التقاط إحداثيات فورية';
+          _locationStatus = widget.targetLat != null && widget.targetLng != null
+              ? 'مرجع أولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}'
+              : 'تعذر التقاط إحداثيات فورية';
         }
       });
       if (!silent) {
@@ -353,11 +364,25 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
 
-    final placeText = (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty)
-        ? _lastKnownPlaceName!.trim()
-        : 'غير متوفر حالياً (راجع الإحداثيات والخريطة)';
+    final placeText =
+        (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty)
+            ? _lastKnownPlaceName!.trim()
+            : 'غير متوفر حالياً (راجع الإحداثيات والخريطة)';
 
     if (pos == null) {
+      if (widget.targetLat != null && widget.targetLng != null) {
+        final latStr = widget.targetLat!.toStringAsFixed(6);
+        final lngStr = widget.targetLng!.toStringAsFixed(6);
+        final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
+        return '$_fixedSosHeader\n'
+            'الوقت: $timeFormatted\n'
+            'الموقع: $placeText\n'
+            'الإحداثيات: $latStr, $lngStr (مرجع أولي)\n'
+            'الخريطة: $mapUrl\n'
+            'الاتجاه/السرعة: غير متوفر\n'
+            'مصدر الموقع: إحداثيات مرجعية';
+      }
+
       return '$_fixedSosHeader\n'
           'الوقت: $timeFormatted\n'
           'الموقع: $placeText\n'
@@ -371,7 +396,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     final lngStr = pos.longitude.toStringAsFixed(6);
     final accStr = '±${pos.accuracy.toStringAsFixed(0)}m';
     final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
-    final headingStr = pos.heading >= 0 ? '${pos.heading.toStringAsFixed(0)}°' : 'غير محدد';
+    final headingStr =
+        pos.heading >= 0 ? '${pos.heading.toStringAsFixed(0)}°' : 'غير محدد';
     final speedMps = pos.speed >= 0 ? pos.speed.toStringAsFixed(1) : '0.0';
 
     return '$_fixedSosHeader\n'
@@ -421,7 +447,20 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
   Widget _buildLiveMapCard() {
     final pos = _lastKnownPosition;
-    final center = pos != null ? LatLng(pos.latitude, pos.longitude) : _fallbackCenter;
+    final hasPos = pos != null;
+    final hasFallbackTarget = !hasPos && widget.targetLat != null && widget.targetLng != null;
+
+    final LatLng center = hasPos
+        ? LatLng(pos.latitude, pos.longitude)
+        : (hasFallbackTarget
+            ? LatLng(widget.targetLat!, widget.targetLng!)
+            : _fallbackCenter);
+
+    final LatLng? markerPoint = hasPos
+        ? LatLng(pos.latitude, pos.longitude)
+        : (hasFallbackTarget
+            ? LatLng(widget.targetLat!, widget.targetLng!)
+            : null);
 
     return Container(
       decoration: BoxDecoration(
@@ -457,18 +496,18 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 mapController: _mapController,
                 options: MapOptions(
                   initialCenter: center,
-                  initialZoom: pos != null ? 15.5 : 12.0,
+                  initialZoom: markerPoint != null ? 15.5 : 12.0,
                 ),
                 children: [
                   TileLayer(
                     urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                     userAgentPackageName: 'com.example.elnaseh_app',
                   ),
-                  if (pos != null)
+                  if (markerPoint != null)
                     MarkerLayer(
                       markers: [
                         Marker(
-                          point: LatLng(pos.latitude, pos.longitude),
+                          point: markerPoint,
                           width: 44,
                           height: 44,
                           child: const Icon(
