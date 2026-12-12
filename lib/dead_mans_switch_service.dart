@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,39 +29,10 @@ class DmsPrefsKeys {
 }
 
 const String _dmsChannelId = 'elnaseh_dms_channel';
-const String _dmsChannelName = 'مراقبة عدم التفاعل';
-const String _dmsChannelDescription = 'اشعار خدمة مراقبة عدم التفاعل في الخلفية';
 const int _dmsNotificationId = 8841;
-
-Future<void> _ensureDmsNotificationChannel() async {
-  try {
-    final plugin = FlutterLocalNotificationsPlugin();
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidInit);
-    await plugin.initialize(initSettings);
-
-    const channel = AndroidNotificationChannel(
-      _dmsChannelId,
-      _dmsChannelName,
-      description: _dmsChannelDescription,
-      importance: Importance.low,
-      playSound: false,
-      enableVibration: false,
-    );
-
-    final androidPlugin = plugin
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await androidPlugin?.createNotificationChannel(channel);
-    await androidPlugin?.requestNotificationsPermission();
-  } catch (e) {
-    debugPrint('[DMS] notification channel error: $e');
-  }
-}
 
 Future<void> initializeDeadMansSwitchService() async {
   try {
-    await _ensureDmsNotificationChannel();
-
     final service = FlutterBackgroundService();
     await service.configure(
       androidConfiguration: AndroidConfiguration(
@@ -97,7 +68,6 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
 @pragma('vm:entry-point')
 void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
-  await _ensureDmsNotificationChannel();
 
   bool isProcessing = false;
   Timer? deadlineTimer;
@@ -137,7 +107,7 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
       final deadline = DateTime.fromMillisecondsSinceEpoch(deadlineMs);
       final diff = deadline.difference(DateTime.now());
 
-      if (diff.isNegative) {
+      if (diff.isNegative || diff == Duration.zero) {
         await _handleDeadlineReached(service, prefs, httpClient);
         await scheduleNextCheck();
       } else {
@@ -181,6 +151,43 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   await scheduleNextCheck();
 }
 
+Future> _resolveBestCoords(SharedPreferences prefs) async {
+  double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
+  double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+  double? acc = prefs.getDouble(DmsPrefsKeys.lastAcc);
+
+  try {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    final permission = await Geolocator.checkPermission();
+    final allowed = permission == LocationPermission.always ||
+        permission == LocationPermission.whileInUse;
+
+    if (serviceEnabled && allowed) {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+      lat = pos.latitude;
+      lng = pos.longitude;
+      acc = pos.accuracy;
+
+      await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
+      await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
+      await prefs.setDouble(DmsPrefsKeys.lastAcc, acc);
+      await prefs.setString(
+        DmsPrefsKeys.lastTs,
+        DateTime.now().toIso8601String(),
+      );
+    }
+  } catch (e) {
+    debugPrint('[DMS] live position fallback to cached: $e');
+  }
+
+  return {'lat': lat, 'lng': lng, 'acc': acc};
+}
+
 Future<void> _handleDeadlineReached(
   ServiceInstance service,
   SharedPreferences prefs,
@@ -193,17 +200,27 @@ Future<void> _handleDeadlineReached(
     await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
     final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
     await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
+    await prefs.setInt(
+      DmsPrefsKeys.lastTriggerMs,
+      DateTime.now().millisecondsSinceEpoch,
+    );
 
-    final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
-    final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+    final coords = await _resolveBestCoords(prefs);
+    final lat = coords['lat'];
+    final lng = coords['lng'];
+    final acc = coords['acc'];
+    final place = prefs.getString(DmsPrefsKeys.lastPlace) ?? 'غير محدد';
 
     final mapLink = (lat != null && lng != null)
         ? 'https://maps.google.com/?q=$lat,$lng'
         : 'غير متوفر';
 
-    final payload = 'نداء استغاثة تلقائي\n'
-        'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
-        'الرابط: $mapLink\n'
+    final payload = 'نداء استغاثة تلقائي بسبب عدم التفاعل\n'
+        'المكان: $place\n'
+        'الوقت: ${DateTime.now()}\n'
+        'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}'
+        '${acc != null ? " (دقة ${acc.toStringAsFixed(0)} متر)" : ""}\n'
+        'رابط الوصول للخريطة: $mapLink\n'
         'رقم المحاولة: $count';
 
     bool success = false;
@@ -214,7 +231,14 @@ Future<void> _handleDeadlineReached(
             .post(
               Uri.parse(endpoint),
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'message': payload, 'lat': lat, 'lng': lng}),
+              body: jsonEncode({
+                'message': payload,
+                'lat': lat,
+                'lng': lng,
+                'accuracy': acc,
+                'place': place,
+                'attempt': count,
+              }),
             )
             .timeout(const Duration(seconds: 15));
         success = res.statusCode >= 200 && res.statusCode < 300;
@@ -241,6 +265,8 @@ Future<void> _handleDeadlineReached(
         'broadcastCount': count,
         'success': success,
         'payload': payload,
+        'lat': lat,
+        'lng': lng,
       });
     } catch (_) {}
 
