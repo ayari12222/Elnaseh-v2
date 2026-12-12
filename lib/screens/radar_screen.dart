@@ -31,6 +31,7 @@ import '../models/mesh_packet.dart';
 import '../security/mesh_crypto.dart';
 import '../security/secure_mesh_key_manager.dart';
 import '../security/trust_store.dart';
+import 'dead_mans_switch_screen.dart';
 import 'friend_sync_service.dart';
 
 class SosMessage {
@@ -377,7 +378,7 @@ class _RadarScreenState extends State<RadarScreen>
       candidate = (amp == -1 ? rest : rest.substring(0, amp)).trim();
     }
     if (!CryptoHelper.isValidKeyLength(candidate)) return '';
-    return base64Encode(crypto.sha256.convert(utf8.encode(candidate)).bytes); //[span_0](start_span)[span_0](end_span)
+    return base64Encode(crypto.sha256.convert(utf8.encode(candidate)).bytes);
   }
 
   void _logDebug(String msg) {
@@ -2265,6 +2266,67 @@ class _RadarScreenState extends State<RadarScreen>
     _showNextAlert();
   }
 
+  Future<bool> _broadcastDeadManSwitchMessage(String encodedMessage) async {
+    if (_isDisposed || !_hasActiveKey) return false;
+
+    final packed = _packPayload(encodedMessage);
+    if (packed == null) return false;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = 'dms_${now}_${_rng.nextInt(9999)}';
+    _markProcessed(id);
+
+    final rawPkt = MeshPacket(
+      messageId: id,
+      senderId: _deviceId,
+      senderName: _sanitizeSenderName(_effectiveName),
+      targetId: 'ALL',
+      ttl: _maxTtl,
+      type: 'SOS',
+      timestampMs: now,
+      encryptedPayload: packed,
+      lat: _myPosition?.latitude,
+      lng: _myPosition?.longitude,
+    );
+
+    final pkt = await _signPacketAsync(rawPkt);
+    if (_isDisposed) return false;
+
+    messageLog.insert(
+      0,
+      SosMessage(
+        id: id,
+        sender: 'أنا (مراقبة عدم التفاعل)',
+        ttl: _maxTtl,
+        content: encodedMessage,
+        timestampMs: now,
+        type: 'SOS',
+        lat: _myPosition?.latitude,
+        lng: _myPosition?.longitude,
+        isMine: true,
+      ),
+    );
+    _enqueueStoreForward(pkt);
+    _sendToLocalPeers(pkt);
+    _sendToOnlineOnce(pkt);
+    _scheduleUiUpdate();
+    return true;
+  }
+
+  void _openDeadMansSwitchScreen() {
+    if (!_canUpdateUi) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DeadMansSwitchScreen(
+          targetLat: _trackedPoint?.latitude,
+          targetLng: _trackedPoint?.longitude,
+          onBroadcastSos: _broadcastDeadManSwitchMessage,
+        ),
+      ),
+    );
+  }
+
   void _openTargetDetails(Map target) {
     final targetId = (target['id'] ?? '').toString();
     showModalBottomSheet(
@@ -3526,6 +3588,12 @@ class _RadarScreenState extends State<RadarScreen>
                   _hasActiveKey ? Colors.lightGreenAccent : Colors.redAccent,
               tooltip: 'مفتاح التشفير',
               onTap: () => unawaited(_openPairingDialog()),
+            ),
+            _topAction(
+              icon: Icons.hourglass_bottom,
+              color: Colors.orangeAccent,
+              tooltip: 'مراقبة عدم التفاعل',
+              onTap: _openDeadMansSwitchScreen,
             ),
             _topAction(
               icon: Icons.map_outlined,
