@@ -293,7 +293,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       if (shouldRun && !isRunning) {
         await service.startService();
       } else if (!shouldRun && isRunning) {
-        await service.invoke('stopService');
+        service.invoke('stopService');
       }
     } catch (_) {}
   }
