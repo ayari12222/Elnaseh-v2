@@ -3,13 +3,10 @@ import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-// ─────────────────────────────────────────────────────────────
-// مفاتيح التخزين المشتركة
-// ─────────────────────────────────────────────────────────────
 class DmsPrefsKeys {
   static const String enabled = 'dms_is_enabled';
   static const String timeoutSec = 'dms_timeout_seconds';
@@ -31,33 +28,64 @@ class DmsPrefsKeys {
   static const String logs = 'dms_logs';
 }
 
-// ─────────────────────────────────────────────────────────────
-// تهيئة الخدمة
-// ─────────────────────────────────────────────────────────────
-Future<void> initializeDeadMansSwitchService() async {
-  final service = FlutterBackgroundService();
+const String _dmsChannelId = 'elnaseh_dms_channel';
+const String _dmsChannelName = 'مراقبة عدم التفاعل';
+const String _dmsChannelDescription = 'اشعار خدمة مراقبة عدم التفاعل في الخلفية';
+const int _dmsNotificationId = 8841;
 
-  await service.configure(
-    androidConfiguration: AndroidConfiguration(
-      onStart: onDeadMansSwitchBackgroundStart,
-      autoStart: false,
-      isForegroundMode: true,
-      notificationChannelId: 'elnaseh_dms_channel',
-      initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
-      initialNotificationContent: 'الخدمة تعمل لمراقبة الموعد المحدد',
-      foregroundServiceNotificationId: 8841,
-      // ✨ الإصلاح: إضافة نوع الخدمة الأمامية المتوافق مع AndroidManifest.xml
-      foregroundServiceTypes: [
-        AndroidForegroundType.location,
-        AndroidForegroundType.dataSync,
-      ],
-    ),
-    iosConfiguration: IosConfiguration(
-      autoStart: false,
-      onForeground: onDeadMansSwitchBackgroundStart,
-      onBackground: onIosBackgroundFetch,
-    ),
-  );
+Future<void> _ensureDmsNotificationChannel() async {
+  try {
+    final plugin = FlutterLocalNotificationsPlugin();
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initSettings = InitializationSettings(android: androidInit);
+    await plugin.initialize(initSettings);
+
+    const channel = AndroidNotificationChannel(
+      _dmsChannelId,
+      _dmsChannelName,
+      description: _dmsChannelDescription,
+      importance: Importance.low,
+      playSound: false,
+      enableVibration: false,
+    );
+
+    final androidPlugin = plugin
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.createNotificationChannel(channel);
+    await androidPlugin?.requestNotificationsPermission();
+  } catch (e) {
+    debugPrint('[DMS] notification channel error: $e');
+  }
+}
+
+Future<void> initializeDeadMansSwitchService() async {
+  try {
+    await _ensureDmsNotificationChannel();
+
+    final service = FlutterBackgroundService();
+    await service.configure(
+      androidConfiguration: AndroidConfiguration(
+        onStart: onDeadMansSwitchBackgroundStart,
+        autoStart: false,
+        isForegroundMode: true,
+        notificationChannelId: _dmsChannelId,
+        initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
+        initialNotificationContent: 'الخدمة تعمل لمراقبة الموعد المحدد',
+        foregroundServiceNotificationId: _dmsNotificationId,
+        foregroundServiceTypes: [
+          AndroidForegroundType.location,
+          AndroidForegroundType.dataSync,
+        ],
+      ),
+      iosConfiguration: IosConfiguration(
+        autoStart: false,
+        onForeground: onDeadMansSwitchBackgroundStart,
+        onBackground: onIosBackgroundFetch,
+      ),
+    );
+  } catch (e) {
+    debugPrint('[DMS] initialize error: $e');
+  }
 }
 
 @pragma('vm:entry-point')
@@ -66,18 +94,27 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
   return true;
 }
 
-// ─────────────────────────────────────────────────────────────
-// نقطة الدخول الرئيسية للخدمة
-// ─────────────────────────────────────────────────────────────
 @pragma('vm:entry-point')
 void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
+  await _ensureDmsNotificationChannel();
 
   bool isProcessing = false;
   Timer? deadlineTimer;
   final httpClient = http.Client();
 
-  // دالة جدولة الفحص
+  if (service is AndroidServiceInstance) {
+    try {
+      await service.setAsForegroundService();
+      await service.setForegroundNotificationInfo(
+        title: 'الناصح - مراقبة عدم التفاعل',
+        content: 'الخدمة تعمل لمراقبة الموعد المحدد',
+      );
+    } catch (e) {
+      debugPrint('[DMS] setForegroundNotificationInfo init error: $e');
+    }
+  }
+
   Future<void> scheduleNextCheck() async {
     deadlineTimer?.cancel();
     try {
@@ -87,10 +124,12 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
 
       if (!enabled || deadlineMs == null) {
         if (service is AndroidServiceInstance) {
-          await service.setForegroundNotificationInfo(
-            title: 'الناصح - الخدمة متوقفة',
-            content: 'تم إيقاف المراقبة',
-          );
+          try {
+            await service.setForegroundNotificationInfo(
+              title: 'الناصح - الخدمة متوقفة',
+              content: 'تم ايقاف المراقبة',
+            );
+          } catch (_) {}
         }
         return;
       }
@@ -119,92 +158,99 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
     }
   }
 
-  // الاستماع لأوامر UI
   service.on('stopService').listen((event) async {
-    deadlineTimer?.cancel();
-    httpClient.close();
-    await service.stopSelf();
+    try {
+      deadlineTimer?.cancel();
+      httpClient.close();
+      await service.stopSelf();
+    } catch (_) {}
   });
 
-  service.on('updateConfig').listen((_) => scheduleNextCheck());
+  service.on('updateConfig').listen((_) {
+    unawaited(scheduleNextCheck());
+  });
+
   service.on('imOkay').listen((_) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
-    await scheduleNextCheck();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
+      await scheduleNextCheck();
+    } catch (_) {}
   });
 
-  // بدء الجدولة
   await scheduleNextCheck();
 }
 
-// ─────────────────────────────────────────────────────────────
-// الدوال المساعدة
-// ─────────────────────────────────────────────────────────────
 Future<void> _handleDeadlineReached(
-    ServiceInstance service, SharedPreferences prefs, http.Client client) async {
-  final alreadySent = prefs.getBool(DmsPrefsKeys.broadcastSent) ?? false;
-  if (alreadySent) return;
+  ServiceInstance service,
+  SharedPreferences prefs,
+  http.Client client,
+) async {
+  try {
+    final alreadySent = prefs.getBool(DmsPrefsKeys.broadcastSent) ?? false;
+    if (alreadySent) return;
 
-  await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
-  final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
-  await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
+    await prefs.setBool(DmsPrefsKeys.broadcastSent, true);
+    final count = (prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0) + 1;
+    await prefs.setInt(DmsPrefsKeys.broadcastCount, count);
 
-  // قراءة الموقع
-  final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
-  final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+    final lat = prefs.getDouble(DmsPrefsKeys.lastLat);
+    final lng = prefs.getDouble(DmsPrefsKeys.lastLng);
 
-  // تجهيز الرسالة
-  final mapLink = (lat != null && lng != null)
-      ? 'https://maps.google.com/?q=$lat,$lng'
-      : 'غير متوفر';
+    final mapLink = (lat != null && lng != null)
+        ? 'https://maps.google.com/?q=$lat,$lng'
+        : 'غير متوفر';
 
-  final payload = 'نداء استغاثة تلقائي\n'
-      'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
-      'الرابط: $mapLink\n'
-      'رقم المحاولة: $count';
+    final payload = 'نداء استغاثة تلقائي\n'
+        'الاحداثيات: ${lat?.toStringAsFixed(6) ?? "غير متوفرة"}, ${lng?.toStringAsFixed(6) ?? "غير متوفرة"}\n'
+        'الرابط: $mapLink\n'
+        'رقم المحاولة: $count';
 
-  // إرسال HTTP (اختياري إذا كان هناك Endpoint)
-  bool success = false;
-  final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
-  if (endpoint != null && endpoint.isNotEmpty) {
-    try {
-      final res = await client
-          .post(
-            Uri.parse(endpoint),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'message': payload, 'lat': lat, 'lng': lng}),
-          )
-          .timeout(const Duration(seconds: 15));
-      success = res.statusCode >= 200 && res.statusCode < 300;
-    } catch (e) {
-      debugPrint('[DMS] SOS HTTP error: $e');
+    bool success = false;
+    final endpoint = prefs.getString(DmsPrefsKeys.sosEndpoint);
+    if (endpoint != null && endpoint.isNotEmpty) {
+      try {
+        final res = await client
+            .post(
+              Uri.parse(endpoint),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'message': payload, 'lat': lat, 'lng': lng}),
+            )
+            .timeout(const Duration(seconds: 15));
+        success = res.statusCode >= 200 && res.statusCode < 300;
+      } catch (e) {
+        debugPrint('[DMS] SOS HTTP error: $e');
+      }
     }
-  }
 
-  await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
+    await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
 
-  // تحديث الإشعار
-  if (service is AndroidServiceInstance) {
-    await service.setForegroundNotificationInfo(
-      title: success
-          ? '✅ تم بث نداء الاستغاثة (#$count)'
-          : '⚠️ فشل البث (#$count)',
-      content: 'يرجى التحقق من التطبيق',
+    if (service is AndroidServiceInstance) {
+      try {
+        await service.setForegroundNotificationInfo(
+          title: success
+              ? 'تم بث نداء الاستغاثة رقم $count'
+              : 'تنبيه بث نداء الاستغاثة رقم $count',
+          content: 'يرجى التحقق من التطبيق',
+        );
+      } catch (_) {}
+    }
+
+    try {
+      service.invoke('deadlineReached', {
+        'broadcastCount': count,
+        'success': success,
+        'payload': payload,
+      });
+    } catch (_) {}
+
+    final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
+    await prefs.setInt(
+      DmsPrefsKeys.deadlineMs,
+      DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
     );
+    await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
+  } catch (e) {
+    debugPrint('[DMS] _handleDeadlineReached error: $e');
   }
-
-  // إخطار التطبيق إذا كان مفتوحاً
-  service.invoke('deadlineReached', {
-    'broadcastCount': count,
-    'success': success,
-    'payload': payload,
-  });
-
-  // إعادة جدولة الدورة التالية
-  final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
-  await prefs.setInt(
-    DmsPrefsKeys.deadlineMs,
-    DateTime.now().add(Duration(seconds: timeoutSec)).millisecondsSinceEpoch,
-  );
-  await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
 }
