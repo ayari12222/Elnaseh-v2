@@ -6,7 +6,6 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:path_provider/path_provider.dart';
 
-// ✨ إضافات لطلب صلاحيات الخلفية
 import 'package:flutter_battery_optimization/flutter_battery_optimization.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -23,7 +22,6 @@ late final MeshNetwork meshNetwork;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 1) Firebase أولاً (ضروري لأنه قد تُستخدم في الإشعارات أو الـ isolate)
   try {
     await Firebase.initializeApp();
     debugPrint('Firebase initialized successfully');
@@ -31,7 +29,6 @@ Future<void> main() async {
     debugPrint('Firebase initialization error: $e');
   }
 
-  // 2) خدمة DMS في الخلفية
   try {
     await initializeDeadMansSwitchService();
     debugPrint('DMS Background Service initialized');
@@ -39,7 +36,6 @@ Future<void> main() async {
     debugPrint('DMS initialization error: $e');
   }
 
-  // 3) شبكة MESH
   meshNetwork = MeshNetwork(
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
@@ -91,29 +87,20 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   }
 
   Future<void> _bootstrap() async {
-    // ✨ طلب صلاحيات الخلفية قبل تحميل الحساب
     await _requestBackgroundPermissions();
     await _loadSavedAccount();
   }
 
-  /// ✨ يطلب:
-  /// - استثناء تحسين البطارية
-  /// - صلاحية المنبهات الدقيقة (أندرويد 12+)
-  /// - صلاحية الإشعارات (أندرويد 13+)
   Future<void> _requestBackgroundPermissions() async {
     try {
-      // (أ) استثناء تحسين البطارية
-      final isIgnoring =
-          await FlutterBatteryOptimization.isIgnoringBatteryOptimizations;
-      if (!isIgnoring) {
-        await FlutterBatteryOptimization.openBatteryOptimizationSettings();
-      }
-
-      // (ب) صلاحية المنبهات الدقيقة
-      await AndroidAlarmManager.requestExactAlarmsPermission();
-
-      // (ج) صلاحية الإشعارات (أندرويد 13+)
       if (Platform.isAndroid) {
+        final bool isIgnoring =
+            (await FlutterBatteryOptimization.isIgnoringBatteryOptimizations()) ??
+                false;
+        if (!isIgnoring) {
+          await FlutterBatteryOptimization.openBatteryOptimizationSettings();
+        }
+        await AndroidAlarmManager.requestExactAlarmsPermission();
         await Permission.notification.request();
       }
     } catch (e) {
