@@ -3,13 +3,12 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:torch_light/torch_light.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
-  final Future<void> Function(String message, Position? position)? onBroadcastSos;
+  final Future<dynamic> Function(String message)? onBroadcastSos;
   final double? targetLat;
   final double? targetLng;
 
@@ -101,34 +100,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   Future<String?> _resolvePlaceName(double lat, double lng) async {
-    try {
-      final placemarks = await placemarkFromCoordinates(lat, lng)
-          .timeout(const Duration(seconds: 6));
-      if (placemarks.isEmpty) return null;
-
-      final p = placemarks.first;
-      final parts = <String>[];
-
-      void addUnique(String? val) {
-        final cleaned = val?.trim();
-        if (cleaned != null &&
-            cleaned.isNotEmpty &&
-            !parts.contains(cleaned)) {
-          parts.add(cleaned);
-        }
-      }
-
-      addUnique(p.street);
-      addUnique(p.subLocality);
-      addUnique(p.locality);
-      addUnique(p.administrativeArea);
-      addUnique(p.country);
-
-      if (parts.isEmpty) return null;
-      return parts.take(3).join('، ');
-    } catch (_) {
-      return null;
-    }
+    return null;
   }
 
   Future<void> _refreshLocation({bool silent = false}) async {
@@ -421,7 +393,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
     if (widget.onBroadcastSos != null) {
       try {
-        await widget.onBroadcastSos!(finalPayload, pos);
+        await widget.onBroadcastSos!(finalPayload);
         _addLog('تم إرسال نداء الاستغاثة عبر قناة البث.');
       } catch (_) {
         _addLog('حدث خطأ أثناء استدعاء دالة البث.');
