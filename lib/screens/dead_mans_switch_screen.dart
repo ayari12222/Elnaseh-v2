@@ -293,7 +293,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       if (shouldRun && !isRunning) {
         await service.startService();
       } else if (!shouldRun && isRunning) {
-        service.invoke('stopService');
+        await service.invoke('stopService');
       }
     } catch (_) {}
   }
@@ -703,9 +703,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       });
       unawaited(_persistState());
       unawaited(_syncBackgroundServiceState(false));
-      
-      FlutterBackgroundService().invoke('stopService'); 
-      
       _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
       return;
     }
@@ -723,9 +720,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     });
     unawaited(_persistState());
     unawaited(_syncBackgroundServiceState(true));
-    
-    FlutterBackgroundService().invoke('updateConfig');
-    
     _addLog(
         'تم تشغيل مراقبة عدم التفاعل وتعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس (${_formatDuration(_timeoutSeconds)}).');
     _startCountdown();
@@ -801,9 +795,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _remainingSeconds = _timeoutSeconds;
     });
     unawaited(_persistState());
-    
-    FlutterBackgroundService().invoke('imOkay');
-    
     _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
     _startCountdown();
   }
@@ -823,9 +814,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _remainingSeconds = _timeoutSeconds;
     });
     unawaited(_persistState());
-    
-    FlutterBackgroundService().invoke('imOkay');
-    
     _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
     if (_isEnabled) {
       _startCountdown();
@@ -852,9 +840,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleBroadcastSent = false;
     });
     unawaited(_persistState());
-    
-    FlutterBackgroundService().invoke('updateConfig');
-    
     final label = customLabel ?? '$minutes دقيقة';
     _addLog('تم ضبط مدة عدم التفاعل الى $label.');
     if (_isEnabled) {
