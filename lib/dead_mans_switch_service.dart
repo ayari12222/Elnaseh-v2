@@ -97,6 +97,7 @@ final FlutterLocalNotificationsPlugin _dmsLocalNotifications =
     FlutterLocalNotificationsPlugin();
 
 bool _dmsInitialized = false;
+bool _sosExecutionInProgress = false;
 
 Future<void> _recordDmsTrace(String step) async {
   try {
@@ -184,6 +185,7 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
   if (!Platform.isAndroid) return;
   try {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
     final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
@@ -195,10 +197,9 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
     }
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final targetMs = deadlineMs <= nowMs
-        ? nowMs + const Duration(seconds: 2).inMilliseconds
-        : deadlineMs;
-    final scheduledAt = DateTime.fromMillisecondsSinceEpoch(targetMs);
+    final scheduledAt = DateTime.fromMillisecondsSinceEpoch(
+      deadlineMs <= nowMs ? nowMs + 1000 : deadlineMs,
+    );
 
     await AndroidAlarmManager.oneShotAt(
       scheduledAt,
@@ -209,7 +210,9 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
       alarmClock: true,
       rescheduleOnReboot: true,
     );
-    await _recordDmsTrace('alarm_scheduled_for_${scheduledAt.toIso8601String()}');
+    await _recordDmsTrace(
+      'alarm_scheduled_for_${scheduledAt.toIso8601String()}',
+    );
   } catch (e) {
     debugPrint('[DMS] schedule exact alarm error: $e');
     await _recordDmsTrace('alarm_schedule_error:$e');
@@ -224,6 +227,7 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
     await _recordDmsTrace('exact_alarm_fired');
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
     final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
     if (!enabled || deadlineMs == null) {
@@ -235,7 +239,8 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (nowMs < deadlineMs) {
-      await _recordDmsTrace('alarm_early_reschedule');
+      final remMs = deadlineMs - nowMs;
+      await _recordDmsTrace('alarm_too_early_rem_${remMs}ms');
       await scheduleDeadMansSwitchSystemAlarm();
       return;
     }
@@ -393,7 +398,7 @@ Future<void> _updateForegroundNotification(
             '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
         content = 'المراقبة نشطة • المتبقي: $formatted • البث: $count';
       } else {
-        content = 'جاري تنفيذ نداء الطوارئ • البث: $count';
+        content = 'تم بلوغ الموعد • البث: $count';
       }
     }
 
@@ -409,83 +414,103 @@ Future<void> _executeDeadlineSos(
   http.Client client,
   ServiceInstance? service,
 ) async {
-  await prefs.reload();
+  if (_sosExecutionInProgress) {
+    await _recordDmsTrace('sos_skipped_already_running');
+    return;
+  }
 
-  final timeoutMinutes = prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15;
-  final safeMinutes = timeoutMinutes < 1 ? 1 : timeoutMinutes;
-  final now = DateTime.now();
-  final nowMs = now.millisecondsSinceEpoch;
-  final nextDeadlineMs =
-      nowMs + Duration(minutes: safeMinutes).inMilliseconds;
-
-  // نحدّث الموعد القادم فوراً حتى لا يتكرر نفس النداء في نفس الثانية أثناء التنفيذ
-  await prefs.setInt(DmsPrefsKeys.deadlineMs, nextDeadlineMs);
-
-  double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
-  double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
-  String address = prefs.getString(DmsPrefsKeys.lastAddress) ?? '';
-
+  _sosExecutionInProgress = true;
   try {
-    final permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.always ||
-        permission == LocationPermission.whileInUse) {
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 6),
+    await prefs.reload();
+    final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+    final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+    final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
+
+    // حارس صارم يمنع الإطلاق المبكر بأي شكل
+    if (!enabled || deadlineMs == null || nowMs < deadlineMs) {
+      await _recordDmsTrace(
+        'sos_blocked_early_or_disabled_rem_${deadlineMs != null ? (deadlineMs - nowMs) : -1}ms',
       );
-      lat = pos.latitude;
-      lng = pos.longitude;
-      await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
-      await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
+      return;
     }
-  } catch (e) {
-    debugPrint('[DMS] location fallback used: $e');
-  }
 
-  final payload = <String, dynamic>{
-    'type': 'DEAD_MANS_SWITCH_SOS',
-    'triggeredAt': now.toIso8601String(),
-    'lat': lat,
-    'lng': lng,
-    'address': address,
-  };
+    final timeoutMinutes = prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15;
+    final safeMinutes = timeoutMinutes < 1 ? 1 : timeoutMinutes;
+    final nextDeadlineMs =
+        nowMs + Duration(minutes: safeMinutes).inMilliseconds;
 
-  final existingRaw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
-  final List<dynamic> queue = [];
-  if (existingRaw != null && existingRaw.trim().isNotEmpty) {
+    // تحديث الموعد القادم فوراً حتى لا يتكرر نفس النداء في نفس اللحظة
+    await prefs.setInt(DmsPrefsKeys.deadlineMs, nextDeadlineMs);
+
+    double? lat = prefs.getDouble(DmsPrefsKeys.lastLat);
+    double? lng = prefs.getDouble(DmsPrefsKeys.lastLng);
+    String address = prefs.getString(DmsPrefsKeys.lastAddress) ?? '';
+
     try {
-      final decoded = jsonDecode(existingRaw);
-      if (decoded is List) {
-        queue.addAll(decoded);
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse) {
+        final pos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.medium,
+          timeLimit: const Duration(seconds: 6),
+        );
+        lat = pos.latitude;
+        lng = pos.longitude;
+        await prefs.setDouble(DmsPrefsKeys.lastLat, lat);
+        await prefs.setDouble(DmsPrefsKeys.lastLng, lng);
       }
-    } catch (_) {}
-  }
-  queue.add(payload);
-  await prefs.setString(DmsPrefsKeys.pendingMeshQueue, jsonEncode(queue));
+    } catch (e) {
+      debugPrint('[DMS] location fallback used: $e');
+    }
 
-  final prevCount = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
-  final newCount = prevCount + 1;
-  await prefs.setInt(DmsPrefsKeys.broadcastCount, newCount);
-  await prefs.setString(DmsPrefsKeys.lastBroadcastAt, now.toIso8601String());
-  await prefs.remove(DmsPrefsKeys.lastError);
-
-  await _recordDmsTrace('sos_executed_count_$newCount');
-
-  await _showDmsAlertNotification(
-    title: 'نداء استغاثة DMS (#$newCount)',
-    body: lat != null && lng != null
-        ? 'تم تسجيل النداء وإحداثيات الموقع ($lat, $lng)'
-        : 'تم تسجيل النداء في قائمة البث دون إنترنت',
-  );
-
-  if (service != null) {
-    await _updateForegroundNotification(service, prefs);
-    service.invoke('dmsBroadcastTriggered', {
-      'broadcastCount': newCount,
+    final payload = <String, dynamic>{
+      'type': 'DEAD_MANS_SWITCH_SOS',
       'triggeredAt': now.toIso8601String(),
       'lat': lat,
       'lng': lng,
-    });
+      'address': address,
+    };
+
+    final existingRaw = prefs.getString(DmsPrefsKeys.pendingMeshQueue);
+    final List<dynamic> queue = [];
+    if (existingRaw != null && existingRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(existingRaw);
+        if (decoded is List) {
+          queue.addAll(decoded);
+        }
+      } catch (_) {}
+    }
+    queue.add(payload);
+    await prefs.setString(DmsPrefsKeys.pendingMeshQueue, jsonEncode(queue));
+
+    final prevCount = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
+    final newCount = prevCount + 1;
+    await prefs.setInt(DmsPrefsKeys.broadcastCount, newCount);
+    await prefs.setString(DmsPrefsKeys.lastBroadcastAt, now.toIso8601String());
+    await prefs.remove(DmsPrefsKeys.lastError);
+
+    await _recordDmsTrace('sos_executed_count_$newCount');
+
+    await _showDmsAlertNotification(
+      title: 'نداء استغاثة DMS (#$newCount)',
+      body: lat != null && lng != null
+          ? 'تم تسجيل النداء وإحداثيات الموقع ($lat, $lng)'
+          : 'تم تسجيل النداء في قائمة البث دون إنترنت',
+    );
+
+    if (service != null) {
+      await _updateForegroundNotification(service, prefs);
+      service.invoke('dmsBroadcastTriggered', {
+        'broadcastCount': newCount,
+        'triggeredAt': now.toIso8601String(),
+        'lat': lat,
+        'lng': lng,
+      });
+    }
+  } finally {
+    _sosExecutionInProgress = false;
   }
 }
 
