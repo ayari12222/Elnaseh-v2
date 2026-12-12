@@ -1,18 +1,16 @@
 import 'dart:async';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
-import 'package:elnaseh_app/services/emergency_inactivity_service.dart';
-import 'package:elnaseh_app/services/sos_coordinator_service.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:torch_light/torch_light.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
-  final Future<bool> Function(String encodedMessage)? onBroadcastSos;
-  final double? targetLat;
-  final double? targetLng;
+  final Future<void> Function(String message, Position? position)? onBroadcastSos;
 
   const DeadMansSwitchScreen({
     super.key,
     this.onBroadcastSos,
-    this.targetLat,
-    this.targetLng,
   });
 
   @override
@@ -20,308 +18,585 @@ class DeadMansSwitchScreen extends StatefulWidget {
 }
 
 class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
-  final EmergencyInactivityService _inactivityService =
-      EmergencyInactivityService();
+  // نص استغاثة ثابت لا يمكن للمستخدم تعديله
+  static const String _fixedSosMessage =
+      'نداء استغاثة تلقائي بسبب عدم التفاعل - يرجى التحقق من موقعي فوراً.';
 
-  int _selectedMinutes = 15;
-  static const int _graceSeconds = 30;
+  // مدة عدم التفاعل بالثواني (الافتراضي: 5 دقائق = 300 ثانية)
+  int _timeoutSeconds = 300;
+  int _remainingSeconds = 300;
 
-  String _statusText = 'متوقف';
-  bool _isPreAlertActive = false;
-  int _remainingGraceSeconds = _graceSeconds;
+  // مدة مرحلة الإنذار المسبق بالثواني قبل الإطلاق التلقائي
+  static const int _preAlertSeconds = 15;
+
+  bool _isEnabled = false;
+  bool _isInPreAlert = false;
+  bool _isAlertSoundAndFlashActive = false;
+  bool _enableSound = true;
+  bool _enableVibration = true;
+  bool _enableFlash = true;
+  bool _isFetchingLocation = false;
+
+  Position? _lastKnownPosition;
+  String _locationStatus = 'لم يتم التقاط إحداثيات بعد';
+  final List<String> _logs = [];
+
   Timer? _countdownTimer;
-  Map<String, dynamic>? _lastSosPayload;
-  List> _logs = [];
+  Timer? _sensoryPulseTimer;
+  bool _torchOn = false;
+  final AudioPlayer _audioPlayer = AudioPlayer();
 
   @override
   void initState() {
     super.initState();
-    _loadLogs();
-  }
-
-  Future<void> _loadLogs() async {
-    final logs = await SosCoordinatorService.getSavedSosLogs();
-    if (!mounted) return;
-    setState(() {
-      _logs = logs;
-    });
-  }
-
-  Duration get _timeoutDuration => Duration(minutes: _selectedMinutes);
-  Duration get _graceDuration => const Duration(seconds: _graceSeconds);
-
-  void _armSwitch() {
-    _stopCountdown();
-    setState(() {
-      _isPreAlertActive = false;
-      _statusText = 'مفعّل — بانتظار التفاعل كل $_selectedMinutes دقيقة';
-    });
-
-    _inactivityService.arm(
-      _timeoutDuration,
-      gracePeriod: _graceDuration,
-      onPreAlert: _handlePreAlert,
-      onTriggerSos: _handleTriggerSos,
-    );
-  }
-
-  void _confirmAlive() {
-    _stopCountdown();
-    if (!_inactivityService.isArmed) return;
-
-    _inactivityService.confirmAlive(
-      _timeoutDuration,
-      gracePeriod: _graceDuration,
-      onPreAlert: _handlePreAlert,
-      onTriggerSos: _handleTriggerSos,
-    );
-
-    setState(() {
-      _isPreAlertActive = false;
-      _statusText = 'تم تأكيد السلامة — أُعيد ضبط المؤقت ($_selectedMinutes د)';
-    });
-  }
-
-  void _disarmSwitch() {
-    _stopCountdown();
-    _inactivityService.disarm();
-    setState(() {
-      _isPreAlertActive = false;
-      _statusText = 'متوقف';
-    });
-  }
-
-  void _handlePreAlert() {
-    if (!mounted) return;
-    setState(() {
-      _isPreAlertActive = true;
-      _remainingGraceSeconds = _graceSeconds;
-      _statusText = 'تحذير قبل الإطلاق! اضغط "أنا بخير" خلال $_remainingGraceSeconds ث';
-    });
-
-    _countdownTimer?.cancel();
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted || !_isPreAlertActive) {
-        timer.cancel();
-        return;
-      }
-      setState(() {
-        if (_remainingGraceSeconds > 1) {
-          _remainingGraceSeconds--;
-          _statusText =
-              'تحذير قبل الإطلاق! اضغط "أنا بخير" خلال $_remainingGraceSeconds ث';
-        } else {
-          _remainingGraceSeconds = 0;
-          timer.cancel();
-        }
-      });
-    });
-  }
-
-  Future<void> _handleTriggerSos() async {
-    _stopCountdown();
-    if (!mounted) return;
-
-    setState(() {
-      _isPreAlertActive = false;
-      _statusText = 'جاري حفظ وبث نداء الطوارئ...';
-    });
-
-    final payload = await SosCoordinatorService.executeInactivitySos(
-      targetLat: widget.targetLat,
-      targetLng: widget.targetLng,
-      broadcastTransport: widget.onBroadcastSos,
-    );
-
-    await _loadLogs();
-
-    if (!mounted) return;
-    setState(() {
-      _lastSosPayload = payload;
-      _statusText = 'تم حفظ نداء الطوارئ وإطلاق البث';
-    });
-  }
-
-  void _stopCountdown() {
-    _countdownTimer?.cancel();
-    _countdownTimer = null;
+    _remainingSeconds = _timeoutSeconds;
+    _refreshLocation(silent: true);
   }
 
   @override
   void dispose() {
-    _stopCountdown();
-    _inactivityService.disarm();
+    _countdownTimer?.cancel();
+    _sensoryPulseTimer?.cancel();
+    _stopSensoryAlerts();
+    _audioPlayer.dispose();
     super.dispose();
+  }
+
+  void _addLog(String entry) {
+    final now = TimeOfDay.now();
+    final timeStr =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    setState(() {
+      _logs.insert(0, '[$timeStr] $entry');
+      if (_logs.length > 25) {
+        _logs.removeLast();
+      }
+    });
+  }
+
+  Future<void> _refreshLocation({bool silent = false}) async {
+    if (_isFetchingLocation) return;
+    setState(() {
+      _isFetchingLocation = true;
+      if (!silent) _locationStatus = 'جاري تحديد الموقع الحقيقي...';
+    });
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        setState(() {
+          _locationStatus = 'خدمة الموقع (GPS) متوقفة';
+          _isFetchingLocation = false;
+        });
+        if (!silent) _addLog('خدمة GPS متوقفة على الجهاز.');
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        setState(() {
+          _locationStatus = 'صلاحية الموقع غير مفعلة';
+          _isFetchingLocation = false;
+        });
+        if (!silent) _addLog('لم يتم منح صلاحية الوصول للموقع.');
+        return;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 10),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _lastKnownPosition = pos;
+        _locationStatus =
+            '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
+        _isFetchingLocation = false;
+      });
+      if (!silent) {
+        _addLog('تم تحديث الإحداثيات الحقيقية بنجاح.');
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isFetchingLocation = false;
+        if (_lastKnownPosition == null) {
+          _locationStatus = 'تعذر التقاط إحداثيات فورية';
+        }
+      });
+      if (!silent) {
+        _addLog('تعذر التقاط موقع فوري؛ سيتم الاعتماد على آخر قراءة متاحة إن وجدت.');
+      }
+    }
+  }
+
+  void _toggleService(bool enable) {
+    if (!enable) {
+      // إغلاق كامل للخدمة بدون أي إزعاج
+      _countdownTimer?.cancel();
+      _sensoryPulseTimer?.cancel();
+      _stopSensoryAlerts();
+      setState(() {
+        _isEnabled = false;
+        _isInPreAlert = false;
+        _isAlertSoundAndFlashActive = false;
+        _remainingSeconds = _timeoutSeconds;
+      });
+      _addLog('تم إغلاق خدمة مراقبة عدم التفاعل بالكامل.');
+      return;
+    }
+
+    _refreshLocation(silent: true);
+    setState(() {
+      _isEnabled = true;
+      _isInPreAlert = false;
+      _isAlertSoundAndFlashActive = false;
+      _remainingSeconds = _timeoutSeconds;
+    });
+    _addLog('تم تشغيل مراقبة عدم التفاعل (${_formatDuration(_timeoutSeconds)}).');
+    _startCountdown();
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || !_isEnabled) {
+        timer.cancel();
+        return;
+      }
+
+      if (_remainingSeconds > 1) {
+        final nextSec = _remainingSeconds - 1;
+        setState(() {
+          _remainingSeconds = nextSec;
+          if (nextSec <= _preAlertSeconds && !_isInPreAlert) {
+            _isInPreAlert = true;
+            _addLog('بدء فترة الإنذار المسبق قبل البث التلقائي.');
+            _startSensoryAlerts();
+          }
+        });
+      } else {
+        timer.cancel();
+        setState(() {
+          _remainingSeconds = 0;
+        });
+        _triggerAutomaticBroadcast();
+      }
+    });
+  }
+
+  void _imOkayReset() {
+    if (!_isEnabled) return;
+    _sensoryPulseTimer?.cancel();
+    _stopSensoryAlerts();
+    _refreshLocation(silent: true);
+    setState(() {
+      _isInPreAlert = false;
+      _isAlertSoundAndFlashActive = false;
+      _remainingSeconds = _timeoutSeconds;
+    });
+    _addLog('تم تأكيد "أنا بخير" وإعادة ضبط المؤقت.');
+    _startCountdown();
+  }
+
+  void _cancelPreAlert() {
+    _sensoryPulseTimer?.cancel();
+    _stopSensoryAlerts();
+    setState(() {
+      _isInPreAlert = false;
+      _isAlertSoundAndFlashActive = false;
+      _remainingSeconds = _timeoutSeconds;
+    });
+    _addLog('تم إلغاء البث خلال فترة الإنذار وإعادة ضبط العداد.');
+    if (_isEnabled) {
+      _startCountdown();
+    }
+  }
+
+  void _setTimeoutMinutes(int minutes) {
+    final seconds = minutes * 60;
+    setState(() {
+      _timeoutSeconds = seconds;
+      _remainingSeconds = seconds;
+      _isInPreAlert = false;
+    });
+    _addLog('تم ضبط مدة عدم التفاعل إلى $minutes دقيقة.');
+    if (_isEnabled) {
+      _countdownTimer?.cancel();
+      _sensoryPulseTimer?.cancel();
+      _stopSensoryAlerts();
+      _startCountdown();
+    }
+  }
+
+  void _startSensoryAlerts() {
+    if (!_enableSound && !_enableVibration && !_enableFlash) return;
+    setState(() {
+      _isAlertSoundAndFlashActive = true;
+    });
+
+    _sensoryPulseTimer?.cancel();
+    _pulseOnce();
+    _sensoryPulseTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted && _isAlertSoundAndFlashActive) {
+        _pulseOnce();
+      }
+    });
+  }
+
+  Future<void> _pulseOnce() async {
+    if (_enableVibration) {
+      HapticFeedback.heavyImpact();
+      await Future.delayed(const Duration(milliseconds: 140));
+      HapticFeedback.vibrate();
+    }
+
+    if (_enableSound) {
+      SystemSound.play(SystemSoundType.alert);
+    }
+
+    if (_enableFlash) {
+      try {
+        if (!_torchOn) {
+          await TorchLight.enableTorch();
+          _torchOn = true;
+        } else {
+          await TorchLight.disableTorch();
+          _torchOn = false;
+        }
+      } catch (_) {
+        // تجاهل الخطأ إذا لم يدعم الجهاز الفلاش أو الصلاحية غير متاحة
+      }
+    }
+  }
+
+  Future<void> _stopSensoryAlerts() async {
+    _sensoryPulseTimer?.cancel();
+    if (_torchOn) {
+      try {
+        await TorchLight.disableTorch();
+      } catch (_) {}
+      _torchOn = false;
+    }
+    try {
+      await _audioPlayer.stop();
+    } catch (_) {}
+  }
+
+  Future<void> _triggerAutomaticBroadcast() async {
+    await _refreshLocation(silent: true);
+    final pos = _lastKnownPosition;
+    final coordsPart = pos != null
+        ? 'الإحداثيات: ${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (دقة ±${pos.accuracy.toStringAsFixed(0)}m)'
+        : 'الإحداثيات: غير متاحة حالياً';
+
+    final finalPayload = '$_fixedSosMessage\n$coordsPart';
+
+    _addLog('تم انتهاء المهلة؛ جاري بث نداء الاستغاثة مع الإحداثيات.');
+    if (_enableSound || _enableVibration || _enableFlash) {
+      _startSensoryAlerts();
+    }
+
+    if (widget.onBroadcastSos != null) {
+      try {
+        await widget.onBroadcastSos!(finalPayload, pos);
+        _addLog('تم إرسال نداء الاستغاثة عبر قناة البث.');
+      } catch (_) {
+        _addLog('حدث خطأ أثناء استدعاء دالة البث.');
+      }
+    } else {
+      _addLog('النداء جاهز: $coordsPart');
+    }
+
+    // إعادة تهيئة العدّاد بعد البث لتجنب التكرار العشوائي دون تدخل
+    if (mounted && _isEnabled) {
+      setState(() {
+        _isInPreAlert = false;
+        _remainingSeconds = _timeoutSeconds;
+      });
+      _startCountdown();
+    }
+  }
+
+  String _formatDuration(int totalSeconds) {
+    final mins = totalSeconds ~/ 60;
+    final secs = totalSeconds % 60;
+    return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
   }
 
   @override
   Widget build(BuildContext context) {
+    final statusColor = !_isEnabled
+        ? Colors.grey
+        : (_isInPreAlert ? Colors.redAccent : Colors.tealAccent);
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0E1116),
+      backgroundColor: const Color(0xFF0D1117),
       appBar: AppBar(
         backgroundColor: const Color(0xFF161B22),
-        title: const Text('مراقبة عدم التفاعل (SOS)'),
+        foregroundColor: Colors.white,
+        title: const Text('مراقبة عدم التفاعل'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        actions: [
+          if (_isAlertSoundAndFlashActive)
+            IconButton(
+              tooltip: 'إيقاف التنبيهات الصوتية والفلاش',
+              icon: const Icon(Icons.volume_off, color: Colors.amber),
+              onPressed: () {
+                _stopSensoryAlerts();
+                setState(() => _isAlertSoundAndFlashActive = false);
+                _addLog('تم كتم الصوت والفلاش والاهتزاز يدوياً.');
+              },
+            ),
+        ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
           children: [
+            // بطاقة التحكم الرئيسي والإغلاق الكامل
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: statusColor.withValues(alpha: 0.45)),
               ),
-              child: const Text(
-                'مخصص لحالات عدم الاستجابة أو تعذر استخدام الهاتف بسبب الإغماء أو الإصابات البليغة أو الوفاة؛ يطلق نداء الطوارئ تلقائياً مع الموقع والاتجاه بعد انتهاء المهلة وفترة السماح.',
-                style: TextStyle(color: Colors.white70, fontSize: 13),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _isEnabled ? 'الخدمة مفعّلة' : 'الخدمة متوقفة بالكامل',
+                            style: TextStyle(
+                              color: statusColor,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _isEnabled
+                                ? 'يتم رصد عدم التفاعل تلقائياً'
+                                : 'لن يتم إطلاق أي تنبيه أو بث تلقائي',
+                            style: const TextStyle(color: Colors.white70, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                      Switch(
+                        value: _isEnabled,
+                        activeColor: Colors.tealAccent,
+                        onChanged: _toggleService,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Center(
+                    child: Text(
+                      _formatDuration(_remainingSeconds),
+                      style: TextStyle(
+                        color: _isInPreAlert ? Colors.redAccent : Colors.white,
+                        fontSize: 44,
+                        fontWeight: FontWeight.bold,
+                        fontFeatures: const [FontFeature.tabular figures()],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_isEnabled) ...[
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.teal,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                      ),
+                      onPressed: _imOkayReset,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text(
+                        'أنا بخير — إعادة ضبط المؤقت',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    if (_isInPreAlert) ...[
+                      const SizedBox(height: 10),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.redAccent,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                        ),
+                        onPressed: _cancelPreAlert,
+                        icon: const Icon(Icons.cancel_outlined),
+                        label: const Text(
+                          'إلغاء البث الآن',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 12),
+
+            const SizedBox(height: 14),
+
+            // اختيار مدة عدم التفاعل
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: _isPreAlertActive
-                    ? const Color(0xFF4A1515)
-                    : const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: _isPreAlertActive ? Colors.redAccent : Colors.white12,
-                ),
+                color: const Color(0xFF161B22),
+                borderRadius: BorderRadius.circular(14),
               ),
-              child: Text(
-                _statusText,
-                style: const TextStyle(color: Colors.white, fontSize: 15),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'مدة عدم التفاعل قبل الإنذار',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [1, 5, 15, 30, 60].map((mins) {
+                      final selected = _timeoutSeconds == mins * 60;
+                      return ChoiceChip(
+                        label: Text('$mins د'),
+                        selected: selected,
+                        onSelected: (_) => _setTimeoutMinutes(mins),
+                      );
+                    }).toList(),
+                  ),
+                ],
               ),
             ),
+
             const SizedBox(height: 14),
-            Row(
-              children: [
-                const Text(
-                  'مهلة عدم التفاعل: ',
-                  style: TextStyle(color: Colors.white70),
-                ),
-                const SizedBox(width: 8),
-                DropdownButton<int>(
-                  dropdownColor: const Color(0xFF161B22),
-                  value: _selectedMinutes,
-                  items: const [1, 5, 15, 30, 60]
-                      .map(
-                        (m) => DropdownMenuItem(
-                          value: m,
-                          child: Text(
-                            '$m دقيقة',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (val) {
-                    if (val == null) return;
-                    setState(() => _selectedMinutes = val);
-                    if (_inactivityService.isArmed) {
-                      _armSwitch();
-                    }
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green.shade700,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
+
+            // الإحداثيات الحقيقية والنص الثابت
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF161B22),
+                borderRadius: BorderRadius.circular(14),
               ),
-              onPressed: _confirmAlive,
-              child: const Text('أنا بخير (إعادة ضبط المؤقت)'),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.orange.shade800,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: _armSwitch,
-                    child: const Text('تفعيل المراقبة'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'الإحداثيات الحقيقية (GPS)',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
+                      TextButton.icon(
+                        onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
+                        icon: const Icon(Icons.my_location, size: 18),
+                        label: const Text('تحديث'),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.redAccent,
-                      side: const BorderSide(color: Colors.redAccent),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: _disarmSwitch,
-                    child: const Text('إيقاف'),
+                  Text(
+                    _locationStatus,
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: _handleTriggerSos,
-              child: const Text(
-                'إطلاق نداء الطوارئ الآن (اختبار فوري)',
-                style: TextStyle(color: Colors.redAccent),
+                  const Divider(color: Colors.white12, height: 20),
+                  const Text(
+                    'نص رسالة الطوارئ (ثابت غير قابل للتعديل)',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    _fixedSosMessage,
+                    style: TextStyle(color: Colors.amberAccent, fontSize: 13),
+                  ),
+                ],
               ),
             ),
-            if (_lastSosPayload != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF161B22),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'آخر حزمة: lat=${_lastSosPayload!['lat'] ?? '-'}, '
-                  'lng=${_lastSosPayload!['lng'] ?? '-'}, '
-                  'dir=${_lastSosPayload!['direction'] ?? '-'}, '
-                  'dist=${_lastSosPayload!['distance_m'] ?? '-'}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
+
+            const SizedBox(height: 14),
+
+            // التنبيهات الحسية: صوت، اهتزاز، فلاش
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF161B22),
+                borderRadius: BorderRadius.circular(14),
               ),
-            ],
-            const SizedBox(height: 12),
-            Text(
-              'السجلات المحفوظة محلياً (${_logs.length})',
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _logs.length,
-                itemBuilder: (context, index) {
-                  final item = _logs[index];
-                  final sent = item['is_sent'] == true;
-                  return ListTile(
-                    dense: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'تنبيهات الجهاز أثناء الإنذار والطوارئ',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
+                  SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      'نداء #${item['id']} — ${item['created_at']}',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                    subtitle: Text(
-                      sent ? 'حالة البث: تم الإرسال' : 'حالة البث: محفوظ محلياً',
-                      style: TextStyle(
-                        color: sent ? Colors.greenAccent : Colors.amber,
-                        fontSize: 11,
+                    title: const Text('صوت تنبيه', style: TextStyle(color: Colors.white)),
+                    value: _enableSound,
+                    onChanged: (v) => setState(() => _enableSound = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('اهتزاز', style: TextStyle(color: Colors.white)),
+                    value: _enableVibration,
+                    onChanged: (v) => setState(() => _enableVibration = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('فلاش الكاميرا (Torch)', style: TextStyle(color: Colors.white)),
+                    value: _enableFlash,
+                    onChanged: (v) => setState(() => _enableFlash = v),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 14),
+
+            // سجل مختصر
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF161B22),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'سجل الحالة',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_logs.isEmpty)
+                    const Text('لا توجد أحداث مسجلة بعد.', style: TextStyle(color: Colors.white54))
+                  else
+                    ..._logs.map(
+                      (l) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          l,
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
                       ),
                     ),
-                  );
-                },
+                ],
               ),
             ),
           ],
