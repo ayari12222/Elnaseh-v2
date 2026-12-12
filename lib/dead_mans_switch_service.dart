@@ -168,6 +168,7 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
     }
   }
 
+  // تم تعريف الدالة بشكل صريح كـ Future<void> لإصلاح خطأ return
   Future<void> scheduleNextCheck() async {
     deadlineTimer?.cancel();
     try {
@@ -184,29 +185,30 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
             );
           } catch (_) {}
         }
-      } else {
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        final remainingMs = deadlineMs - nowMs;
+        return null; // تم التعديل من return; إلى return null;
+      }
 
-        if (remainingMs <= 0) {
-          if (!isProcessing) {
-            isProcessing = true;
-            try {
-              final prefs2 = await SharedPreferences.getInstance();
-              await _handleDeadlineReached(service, prefs2, httpClient);
-            } finally {
-              isProcessing = false;
-            }
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final remainingMs = deadlineMs - nowMs;
+
+      if (remainingMs <= 0) {
+        if (!isProcessing) {
+          isProcessing = true;
+          try {
+            final prefs2 = await SharedPreferences.getInstance();
+            await _handleDeadlineReached(service, prefs2, httpClient);
+          } finally {
+            isProcessing = false;
           }
-          deadlineTimer = Timer(const Duration(seconds: 2), () {
-            unawaited(scheduleNextCheck());
-          });
-        } else {
-          final stepMs = remainingMs > 45000 ? 45000 : remainingMs;
-          deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
-            unawaited(scheduleNextCheck());
-          });
         }
+        deadlineTimer = Timer(const Duration(seconds: 2), () {
+          unawaited(scheduleNextCheck());
+        });
+      } else {
+        final stepMs = remainingMs > 45000 ? 45000 : remainingMs;
+        deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
+          unawaited(scheduleNextCheck());
+        });
       }
     } catch (e) {
       debugPrint('[DMS] scheduleNextCheck error: $e');
@@ -214,6 +216,7 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
         unawaited(scheduleNextCheck());
       });
     }
+    return null; // إضافة return null لضمان عدم وجود خطأ في نهاية الدالة
   }
 
   service.on('stopService').listen((event) async {
@@ -334,7 +337,9 @@ Future<void> _handleDeadlineReached(
       );
       await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
     }
+    return null; // تم إضافة return null لإصلاح الخطأ
   } catch (e) {
     debugPrint('[DMS] _handleDeadlineReached error: $e');
+    return null; // تم إضافة return null لإصلاح الخطأ
   }
 }
