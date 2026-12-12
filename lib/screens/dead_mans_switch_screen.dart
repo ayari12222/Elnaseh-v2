@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:torch_light/torch_light.dart';
 
@@ -19,8 +20,8 @@ class DeadMansSwitchScreen extends StatefulWidget {
 
 class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   // نص استغاثة ثابت لا يمكن للمستخدم تعديله
-  static const String _fixedSosMessage =
-      'نداء استغاثة تلقائي بسبب عدم التفاعل - يرجى التحقق من موقعي فوراً.';
+  static const String _fixedSosHeader =
+      '[SOS - عدم التفاعل]\nالحالة: نداء استغاثة تلقائي غير قابل للتعديل';
 
   // مدة عدم التفاعل بالثواني (الافتراضي: 5 دقائق = 300 ثانية)
   int _timeoutSeconds = 300;
@@ -38,6 +39,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   bool _isFetchingLocation = false;
 
   Position? _lastKnownPosition;
+  String? _lastKnownPlaceName;
   String _locationStatus = 'لم يتم التقاط إحداثيات بعد';
   final List<String> _logs = [];
 
@@ -63,15 +65,47 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   }
 
   void _addLog(String entry) {
-    final now = TimeOfDay.now();
+    final now = DateTime.now();
     final timeStr =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    if (!mounted) return;
     setState(() {
       _logs.insert(0, '[$timeStr] $entry');
-      if (_logs.length > 25) {
+      if (_logs.length > 30) {
         _logs.removeLast();
       }
     });
+  }
+
+  Future<String?> _resolvePlaceName(double lat, double lng) async {
+    try {
+      final placemarks = await placemarkFromCoordinates(lat, lng)
+          .timeout(const Duration(seconds: 6));
+      if (placemarks.isEmpty) return null;
+
+      final p = placemarks.first;
+      final parts = <String>[];
+
+      void addUnique(String? val) {
+        final cleaned = val?.trim();
+        if (cleaned != null &&
+            cleaned.isNotEmpty &&
+            !parts.contains(cleaned)) {
+          parts.add(cleaned);
+        }
+      }
+
+      addUnique(p.street);
+      addUnique(p.subLocality);
+      addUnique(p.locality);
+      addUnique(p.administrativeArea);
+      addUnique(p.country);
+
+      if (parts.isEmpty) return null;
+      return parts.take(3).join('، ');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _refreshLocation({bool silent = false}) async {
@@ -84,6 +118,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
+        if (!mounted) return;
         setState(() {
           _locationStatus = 'خدمة الموقع (GPS) متوقفة';
           _isFetchingLocation = false;
@@ -99,6 +134,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
         setState(() {
           _locationStatus = 'صلاحية الموقع غير مفعلة';
           _isFetchingLocation = false;
@@ -112,11 +148,19 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         timeLimit: const Duration(seconds: 10),
       );
 
+      final placeName = await _resolvePlaceName(pos.latitude, pos.longitude);
+
       if (!mounted) return;
       setState(() {
         _lastKnownPosition = pos;
+        if (placeName != null && placeName.isNotEmpty) {
+          _lastKnownPlaceName = placeName;
+        }
+        final areaText = (_lastKnownPlaceName != null && _lastKnownPlaceName!.isNotEmpty)
+            ? '$_lastKnownPlaceName — '
+            : '';
         _locationStatus =
-            '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
+            '$areaText${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (±${pos.accuracy.toStringAsFixed(0)}m)';
         _isFetchingLocation = false;
       });
       if (!silent) {
@@ -270,9 +314,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
           await TorchLight.disableTorch();
           _torchOn = false;
         }
-      } catch (_) {
-        // تجاهل الخطأ إذا لم يدعم الجهاز الفلاش أو الصلاحية غير متاحة
-      }
+      } catch (_) {}
     }
   }
 
@@ -289,16 +331,48 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     } catch (_) {}
   }
 
+  String _buildStructuredPayload(Position? pos) {
+    final now = DateTime.now();
+    final timeFormatted =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+
+    final placeText = (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty)
+        ? _lastKnownPlaceName!.trim()
+        : 'غير متوفر حالياً (راجع الإحداثيات والخريطة)';
+
+    if (pos == null) {
+      return '$_fixedSosHeader\n'
+          'الوقت: $timeFormatted\n'
+          'الموقع: $placeText\n'
+          'الإحداثيات: غير متاحة حالياً\n'
+          'الخريطة: غير متاحة بدون إحداثيات\n'
+          'الاتجاه/السرعة: غير متوفر\n'
+          'مصدر الموقع: تعذر التقاط GPS';
+    }
+
+    final latStr = pos.latitude.toStringAsFixed(6);
+    final lngStr = pos.longitude.toStringAsFixed(6);
+    final accStr = '±${pos.accuracy.toStringAsFixed(0)}m';
+    final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
+    final headingStr = pos.heading >= 0 ? '${pos.heading.toStringAsFixed(0)}°' : 'غير محدد';
+    final speedMps = pos.speed >= 0 ? pos.speed.toStringAsFixed(1) : '0.0';
+
+    return '$_fixedSosHeader\n'
+        'الوقت: $timeFormatted\n'
+        'الموقع: $placeText\n'
+        'الإحداثيات: $latStr, $lngStr (دقة $accStr)\n'
+        'الخريطة: $mapUrl\n'
+        'الاتجاه/السرعة: اتجاه $headingStr | سرعة $speedMps م/ث\n'
+        'مصدر الموقع: قراءة GPS موثقة';
+  }
+
   Future<void> _triggerAutomaticBroadcast() async {
     await _refreshLocation(silent: true);
     final pos = _lastKnownPosition;
-    final coordsPart = pos != null
-        ? 'الإحداثيات: ${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (دقة ±${pos.accuracy.toStringAsFixed(0)}m)'
-        : 'الإحداثيات: غير متاحة حالياً';
+    final finalPayload = _buildStructuredPayload(pos);
 
-    final finalPayload = '$_fixedSosMessage\n$coordsPart';
-
-    _addLog('تم انتهاء المهلة؛ جاري بث نداء الاستغاثة مع الإحداثيات.');
+    _addLog('تم انتهاء المهلة؛ جاري بث نداء الاستغاثة المنظم.');
     if (_enableSound || _enableVibration || _enableFlash) {
       _startSensoryAlerts();
     }
@@ -311,10 +385,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         _addLog('حدث خطأ أثناء استدعاء دالة البث.');
       }
     } else {
-      _addLog('النداء جاهز: $coordsPart');
+      _addLog('النداء المهيكَل جاهز:\n$finalPayload');
     }
 
-    // إعادة تهيئة العدّاد بعد البث لتجنب التكرار العشوائي دون تدخل
     if (mounted && _isEnabled) {
       setState(() {
         _isInPreAlert = false;
@@ -363,7 +436,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // بطاقة التحكم الرئيسي والإغلاق الكامل
+            // التحكم الرئيسي والإغلاق الكامل
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -399,7 +472,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                       ),
                       Switch(
                         value: _isEnabled,
-                        activeColor: Colors.tealAccent,
+                        activeTrackColor: Colors.tealAccent.withValues(alpha: 0.45),
+                        thumbColor: WidgetStateProperty.resolveWith(
+                          (states) => states.contains(WidgetState.selected)
+                              ? Colors.tealAccent
+                              : Colors.grey,
+                        ),
                         onChanged: _toggleService,
                       ),
                     ],
@@ -412,7 +490,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                         color: _isInPreAlert ? Colors.redAccent : Colors.white,
                         fontSize: 44,
                         fontWeight: FontWeight.bold,
-                        fontFeatures: const [FontFeature.tabular figures()],
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
@@ -487,7 +565,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
             const SizedBox(height: 14),
 
-            // الإحداثيات الحقيقية والنص الثابت
+            // الموقع والإحداثيات والرسالة الثابتة المهيكلة
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -501,7 +579,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text(
-                        'الإحداثيات الحقيقية (GPS)',
+                        'اسم الموقع والإحداثيات (GPS)',
                         style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                       ),
                       TextButton.icon(
@@ -517,13 +595,17 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                   ),
                   const Divider(color: Colors.white12, height: 20),
                   const Text(
-                    'نص رسالة الطوارئ (ثابت غير قابل للتعديل)',
+                    'قالب نداء الاستغاثة (ثابت وغير قابل للتعديل)',
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    _fixedSosMessage,
-                    style: TextStyle(color: Colors.amberAccent, fontSize: 13),
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    _buildStructuredPayload(_lastKnownPosition),
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 12.5,
+                      height: 1.45,
+                    ),
                   ),
                 ],
               ),
