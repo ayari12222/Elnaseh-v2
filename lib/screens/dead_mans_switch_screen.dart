@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 
@@ -33,6 +35,11 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   static const Color _accentTeal = Color(0xFF14B8A6);
   static const Color _accentAmber = Color(0xFFF59E0B);
   static const Color _accentRed = Color(0xFFEF4444);
+
+  static const String _prefEnabledKey = 'dms_is_enabled';
+  static const String _prefTimeoutSecKey = 'dms_timeout_seconds';
+  static const String _prefDeadlineMsKey = 'dms_cycle_deadline_ms';
+  static const String _prefBroadcastSentKey = 'dms_cycle_broadcast_sent';
 
   int _timeoutSeconds = 300;
   int _remainingSeconds = 300;
@@ -83,6 +90,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _locationStatus =
           'مرجع اولي: ${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)}';
     }
+    _restorePersistedState();
     _refreshLocation(silent: true);
   }
 
@@ -99,12 +107,76 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _persistState();
+    }
     if (!_isEnabled || _cycleDeadline == null) return;
     if (state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _syncRemainingWithClock();
     }
+  }
+
+  Future<void> _persistState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefEnabledKey, _isEnabled);
+      await prefs.setInt(_prefTimeoutSecKey, _timeoutSeconds);
+      await prefs.setBool(_prefBroadcastSentKey, _cycleBroadcastSent);
+      if (_cycleDeadline != null) {
+        await prefs.setInt(
+            _prefDeadlineMsKey, _cycleDeadline!.millisecondsSinceEpoch);
+      } else {
+        await prefs.remove(_prefDeadlineMsKey);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _restorePersistedState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedEnabled = prefs.getBool(_prefEnabledKey) ?? false;
+      final savedTimeout = prefs.getInt(_prefTimeoutSecKey) ?? 300;
+      final savedBroadcastSent = prefs.getBool(_prefBroadcastSentKey) ?? false;
+      final savedDeadlineMs = prefs.getInt(_prefDeadlineMsKey);
+
+      if (!mounted) return;
+      DateTime? restoredDeadline;
+      if (savedDeadlineMs != null) {
+        restoredDeadline = DateTime.fromMillisecondsSinceEpoch(savedDeadlineMs);
+      }
+
+      setState(() {
+        _timeoutSeconds = savedTimeout > 0 ? savedTimeout : 300;
+        _isEnabled = savedEnabled;
+        _cycleBroadcastSent = savedBroadcastSent;
+        _cycleDeadline = restoredDeadline;
+        if (!_isEnabled) {
+          _remainingSeconds = _timeoutSeconds;
+        }
+      });
+
+      if (_isEnabled) {
+        await _syncBackgroundServiceState(true);
+        _startCountdown();
+        _syncRemainingWithClock();
+        _addLog('تم استرجاع حالة الخدمة والموعد المحفوظ تلقائيا.');
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncBackgroundServiceState(bool shouldRun) async {
+    try {
+      final service = FlutterBackgroundService();
+      final isRunning = await service.isRunning();
+      if (shouldRun && !isRunning) {
+        await service.startService();
+      } else if (!shouldRun && isRunning) {
+        service.invoke('stopService');
+      }
+    } catch (_) {}
   }
 
   void _syncRemainingWithClock() {
@@ -115,7 +187,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         _remainingSeconds = diffSeconds;
         if (diffSeconds <= _preAlertSeconds && !_isInPreAlert) {
           _isInPreAlert = true;
-          _addLog('بدء فترة الانذار المسبق تلقائيا بدون انتظار لمس المستخدم.');
+          _addLog(
+              'بدء فترة الانذار المسبق تلقائيا بدون انتظار لمس المستخدم.');
           _startSensoryAlerts();
         }
       });
@@ -461,6 +534,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         _cycleDeadline = null;
         _remainingSeconds = _timeoutSeconds;
       });
+      _persistState();
+      _syncBackgroundServiceState(false);
       _addLog('تم اغلاق خدمة مراقبة عدم التفاعل بالكامل.');
       return;
     }
@@ -476,6 +551,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
+    _persistState();
+    _syncBackgroundServiceState(true);
     _addLog(
         'تم تشغيل مراقبة عدم التفاعل وتعمل تلقائيا حتى لو كانت الشاشة مغلقة وبدون لمس (${_formatDuration(_timeoutSeconds)}).');
     _startCountdown();
@@ -507,6 +584,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
+    _persistState();
     _addLog('تم تاكيد انا بخير واعادة ضبط المؤقت.');
     _startCountdown();
   }
@@ -523,6 +601,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _cycleDeadline = deadline;
       _remainingSeconds = _timeoutSeconds;
     });
+    _persistState();
     _addLog('تم الغاء البث خلال فترة الانذار واعادة ضبط العداد.');
     if (_isEnabled) {
       _startCountdown();
@@ -547,6 +626,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       _isInPreAlert = false;
       _cycleBroadcastSent = false;
     });
+    _persistState();
     final label = customLabel ?? '$minutes دقيقة';
     _addLog('تم ضبط مدة عدم التفاعل الى $label.');
     if (_isEnabled) {
@@ -701,6 +781,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     if (_isBroadcastingNow || _cycleBroadcastSent || !_isEnabled) return;
     _isBroadcastingNow = true;
     _cycleBroadcastSent = true;
+    await _persistState();
 
     try {
       if (_enableSound || _enableVibration || _enableFlash) {
@@ -745,6 +826,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
           _cycleDeadline = nextDeadline;
           _remainingSeconds = _timeoutSeconds;
         });
+        _persistState();
         _startCountdown();
       }
     } finally {
