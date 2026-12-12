@@ -63,6 +63,9 @@ dependencies:
   cryptography: ^2.7.0
   uuid: ^4.5.0
 
+  # ✨ تمت الإضافة: لإنشاء قناة الإشعارات وحل مشكلة startForeground
+  flutter_local_notifications: ^17.2.4
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
