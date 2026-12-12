@@ -26,6 +26,13 @@ class DeadMansSwitchScreen extends StatefulWidget {
 }
 
 class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
+  static const Color _bgColor = Color(0xFF0B0F14);
+  static const Color _cardColor = Color(0xFF131922);
+  static const Color _surfaceColor = Color(0xFF1A222E);
+  static const Color _accentTeal = Color(0xFF14B8A6);
+  static const Color _accentAmber = Color(0xFFF59E0B);
+  static const Color _accentRed = Color(0xFFEF4444);
+
   int _timeoutSeconds = 300;
   int _remainingSeconds = 300;
 
@@ -42,6 +49,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
   Position? _lastKnownPosition;
   String? _lastKnownPlaceName;
   String _locationStatus = 'لم يتم التقاط احداثيات بعد';
+  String _lastUpdatedTime = 'لم يتم التحديث بعد';
   final List<String> _logs = [];
 
   final MapController _mapController = MapController();
@@ -73,10 +81,19 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     super.dispose();
   }
 
-  void _addLog(String entry) {
+  String _formatClockNow() {
     final now = DateTime.now();
-    final timeStr =
+    return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+  }
+
+  String _formatFullTimestampNow() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+  }
+
+  void _addLog(String entry) {
+    final timeStr = _formatClockNow();
     if (!mounted) return;
     setState(() {
       _logs.insert(0, '[$timeStr] $entry');
@@ -180,6 +197,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
       if (!mounted) return;
       setState(() {
         _lastKnownPosition = pos;
+        _lastUpdatedTime = _formatFullTimestampNow();
         if (placeName != null && placeName.isNotEmpty) {
           _lastKnownPlaceName = placeName;
         }
@@ -293,6 +311,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     }
   }
 
+  void _muteActiveAlertsNow() {
+    _stopSensoryAlerts();
+    setState(() => _isAlertSoundAndFlashActive = false);
+    _addLog('تم كتم الصوت والفلاش والاهتزاز يدويا.');
+  }
+
   void _setTimeoutMinutes(int minutes, {String? customLabel}) {
     final seconds = minutes * 60;
     setState(() {
@@ -394,52 +418,59 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     } catch (_) {}
   }
 
-  String _buildStructuredPayload(Position? pos) {
-    final now = DateTime.now();
-    final timeFormatted =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
-
-    final placeText =
-        (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty)
-            ? _lastKnownPlaceName!.trim()
-            : 'غير متوفر حاليا وقد يكون الانترنت متوقفا - اعتمد على الاحداثيات والرابط';
-
-    if (pos == null) {
-      if (widget.targetLat != null && widget.targetLng != null) {
-        final latStr = widget.targetLat!.toStringAsFixed(6);
-        final lngStr = widget.targetLng!.toStringAsFixed(6);
-        final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
-        return 'نداء استغاثة بسبب عدم التفاعل\n'
-            'البلد والمدينة والمنطقة: $placeText\n'
-            'الوقت: $timeFormatted\n'
-            'الاحداثيات: $latStr, $lngStr\n'
-            'رابط الوصول للخريطة:\n$mapUrl\n'
-            'الحالة والحركة: موقع مرجعي محفوظ';
-      }
-
-      return 'نداء استغاثة بسبب عدم التفاعل\n'
-          'البلد والمدينة والمنطقة: $placeText\n'
-          'الوقت: $timeFormatted\n'
-          'الاحداثيات: غير متوفرة حاليا\n'
-          'رابط الوصول للخريطة: غير متوفر\n'
-          'الحالة والحركة: تعذر التقاط الموقع';
+  String _placeSummaryForDisplay() {
+    if (_lastKnownPlaceName != null && _lastKnownPlaceName!.trim().isNotEmpty) {
+      return _lastKnownPlaceName!.trim();
     }
+    return 'غير متوفر حاليا وقد يكون الانترنت متوقفا - اعتمد على الاحداثيات والرابط';
+  }
 
-    final latStr = pos.latitude.toStringAsFixed(6);
-    final lngStr = pos.longitude.toStringAsFixed(6);
-    final accStr = 'دقة ${pos.accuracy.toStringAsFixed(0)} متر';
-    final mapUrl = 'https://maps.google.com/?q=$latStr,$lngStr';
-    final headingStr =
-        pos.heading >= 0 ? 'اتجاه ${pos.heading.toStringAsFixed(0)} درجة' : 'اتجاه غير محدد';
+  String _coordinatesSummaryForDisplay(Position? pos) {
+    if (pos != null) {
+      return '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)} (دقة ${pos.accuracy.toStringAsFixed(0)} متر)';
+    }
+    if (widget.targetLat != null && widget.targetLng != null) {
+      return '${widget.targetLat!.toStringAsFixed(6)}, ${widget.targetLng!.toStringAsFixed(6)} (مرجع اولي)';
+    }
+    return 'غير متوفرة حاليا';
+  }
+
+  String _mapLinkForDisplay(Position? pos) {
+    if (pos != null) {
+      return 'https://maps.google.com/?q=${pos.latitude.toStringAsFixed(6)},${pos.longitude.toStringAsFixed(6)}';
+    }
+    if (widget.targetLat != null && widget.targetLng != null) {
+      return 'https://maps.google.com/?q=${widget.targetLat!.toStringAsFixed(6)},${widget.targetLng!.toStringAsFixed(6)}';
+    }
+    return 'غير متوفر';
+  }
+
+  String _movementSummaryForDisplay(Position? pos) {
+    if (pos == null) {
+      return widget.targetLat != null && widget.targetLng != null
+          ? 'موقع مرجعي محفوظ'
+          : 'تعذر التقاط الموقع';
+    }
+    final headingStr = pos.heading >= 0
+        ? 'اتجاه ${pos.heading.toStringAsFixed(0)} درجة'
+        : 'اتجاه غير محدد';
     final speedMps = pos.speed >= 0 ? pos.speed.toStringAsFixed(1) : '0.0';
+    return '$headingStr - سرعة $speedMps متر في الثانية';
+  }
+
+  String _buildStructuredPayload(Position? pos) {
+    final timeFormatted = _formatFullTimestampNow();
+    final placeText = _placeSummaryForDisplay();
+    final coordsText = _coordinatesSummaryForDisplay(pos);
+    final mapUrl = _mapLinkForDisplay(pos);
+    final movementText = _movementSummaryForDisplay(pos);
 
     return 'نداء استغاثة بسبب عدم التفاعل\n'
         'البلد والمدينة والمنطقة: $placeText\n'
         'الوقت: $timeFormatted\n'
-        'الاحداثيات: $latStr, $lngStr ($accStr)\n'
+        'الاحداثيات: $coordsText\n'
         'رابط الوصول للخريطة:\n$mapUrl\n'
-        'الحالة والحركة: $headingStr - سرعة $speedMps متر في الثانية';
+        'الحالة والحركة: $movementText';
   }
 
   Future<void> _triggerAutomaticBroadcast() async {
@@ -486,6 +517,70 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     return '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
   }
 
+  Widget _buildSectionCard({
+    required Widget child,
+    Color borderColor = Colors.white10,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildDetailRow({
+    required String label,
+    required String value,
+    Color valueColor = Colors.white,
+    bool selectable = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white54,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 3),
+          selectable
+              ? SelectableText(
+                  value,
+                  style: TextStyle(
+                    color: valueColor,
+                    fontSize: 13,
+                    height: 1.45,
+                  ),
+                )
+              : Text(
+                  value,
+                  style: TextStyle(
+                    color: valueColor,
+                    fontSize: 13,
+                    height: 1.45,
+                  ),
+                ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLiveMapCard() {
     final pos = _lastKnownPosition;
     final hasPos = pos != null;
@@ -506,34 +601,74 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF161B22),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white12),
+        color: _cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white10),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 8, 6),
+            padding: const EdgeInsets.fromLTRB(16, 14, 10, 10),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'الخريطة المباشرة للموقع',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'الخريطة المباشرة للموقع',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        _locationStatus,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white60, fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ),
-                TextButton.icon(
-                  onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
-                  icon: const Icon(Icons.my_location, size: 18),
-                  label: const Text('تحديث'),
+                const SizedBox(width: 8),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _surfaceColor,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: TextButton.icon(
+                    onPressed: _isFetchingLocation ? null : () => _refreshLocation(),
+                    icon: const Icon(
+                      Icons.my_location,
+                      size: 17,
+                      color: _accentTeal,
+                    ),
+                    label: const Text(
+                      'تحديث',
+                      style: TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
           ClipRRect(
-            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
             child: SizedBox(
-              height: 220,
+              height: 215,
               child: FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -554,8 +689,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                           height: 44,
                           child: const Icon(
                             Icons.location_on,
-                            color: Colors.redAccent,
-                            size: 40,
+                            color: _accentRed,
+                            size: 38,
                           ),
                         ),
                       ],
@@ -569,124 +704,202 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
     );
   }
 
+  Widget _buildDurationChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          color: selected ? _bgColor : Colors.white,
+          fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+          fontSize: 13,
+        ),
+      ),
+      selected: selected,
+      selectedColor: _accentTeal,
+      backgroundColor: _surfaceColor,
+      side: BorderSide(
+        color: selected ? _accentTeal : Colors.white12,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      onSelected: (_) => onTap(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final statusColor = !_isEnabled
-        ? Colors.grey
-        : (_isInPreAlert ? Colors.redAccent : Colors.tealAccent);
+        ? Colors.white54
+        : (_isInPreAlert ? _accentRed : _accentTeal);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0D1117),
+      backgroundColor: _bgColor,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF161B22),
+        backgroundColor: _cardColor,
         foregroundColor: Colors.white,
-        title: const Text('مراقبة عدم التفاعل'),
+        elevation: 0,
+        title: const Text(
+          'مراقبة عدم التفاعل',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
           if (_isAlertSoundAndFlashActive)
-            IconButton(
-              tooltip: 'ايقاف التنبيهات الصوتية والفلاش',
-              icon: const Icon(Icons.volume_off, color: Colors.amber),
-              onPressed: () {
-                _stopSensoryAlerts();
-                setState(() => _isAlertSoundAndFlashActive = false);
-                _addLog('تم كتم الصوت والفلاش والاهتزاز يدويا.');
-              },
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: IconButton(
+                tooltip: 'ايقاف التنبيهات الصوتية والفلاش',
+                icon: const Icon(Icons.volume_off, color: _accentAmber),
+                onPressed: _muteActiveAlertsNow,
+              ),
             ),
         ],
       ),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: statusColor.withValues(alpha: 0.45)),
-              ),
+            _buildSectionCard(
+              borderColor: statusColor.withValues(alpha: 0.45),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _isEnabled ? 'الخدمة مفعلة' : 'الخدمة متوقفة بالكامل',
-                            style: TextStyle(
-                              color: statusColor,
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _isEnabled ? 'الخدمة مفعلة' : 'الخدمة متوقفة بالكامل',
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _isEnabled
-                                ? 'يتم رصد عدم التفاعل تلقائيا'
-                                : 'لن يتم اطلاق اي تنبيه او بث تلقائي',
-                            style: const TextStyle(color: Colors.white70, fontSize: 13),
-                          ),
-                        ],
+                            const SizedBox(height: 4),
+                            Text(
+                              _isEnabled
+                                  ? 'يتم رصد عدم التفاعل تلقائيا'
+                                  : 'لن يتم اطلاق اي تنبيه او بث تلقائي',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       Switch(
                         value: _isEnabled,
-                        activeTrackColor: Colors.tealAccent.withValues(alpha: 0.45),
+                        activeTrackColor: _accentTeal.withValues(alpha: 0.45),
                         thumbColor: WidgetStateProperty.resolveWith(
                           (states) => states.contains(WidgetState.selected)
-                              ? Colors.tealAccent
+                              ? _accentTeal
                               : Colors.grey,
                         ),
                         onChanged: _toggleService,
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  Center(
-                    child: Text(
-                      _formatDuration(_remainingSeconds),
-                      style: TextStyle(
-                        color: _isInPreAlert ? Colors.redAccent : Colors.white,
-                        fontSize: 44,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: _surfaceColor,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _isInPreAlert
+                            ? _accentRed.withValues(alpha: 0.5)
+                            : Colors.white10,
                       ),
                     ),
+                    child: Column(
+                      children: [
+                        Text(
+                          _isInPreAlert
+                              ? 'فترة الانذار المسبق قبل البث'
+                              : 'الوقت المتبقي قبل الانذار',
+                          style: TextStyle(
+                            color: _isInPreAlert ? _accentRed : Colors.white60,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _formatDuration(_remainingSeconds),
+                          style: TextStyle(
+                            color: _isInPreAlert ? _accentRed : Colors.white,
+                            fontSize: 42,
+                            fontWeight: FontWeight.bold,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 14),
+                  if (_isAlertSoundAndFlashActive) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _accentAmber,
+                        side: const BorderSide(color: _accentAmber),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: _muteActiveAlertsNow,
+                      icon: const Icon(Icons.volume_off),
+                      label: const Text(
+                        'كتم الصوت والفلاش والاهتزاز الان',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
                   if (_isEnabled) ...[
+                    const SizedBox(height: 12),
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.teal,
-                        foregroundColor: Colors.white,
+                        backgroundColor: _accentTeal,
+                        foregroundColor: _bgColor,
                         padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
                       onPressed: _imOkayReset,
                       icon: const Icon(Icons.check_circle_outline),
                       label: const Text(
                         'انا بخير واعادة ضبط المؤقت',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
                       ),
                     ),
                     if (_isInPreAlert) ...[
                       const SizedBox(height: 10),
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.redAccent,
+                          backgroundColor: _accentRed,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
                         onPressed: _cancelPreAlert,
                         icon: const Icon(Icons.cancel_outlined),
                         label: const Text(
                           'الغاء البث الان',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
@@ -694,51 +907,49 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _buildLiveMapCard(),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(14),
-              ),
+            const SizedBox(height: 16),
+            _buildSectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
                     'مدة عدم التفاعل قبل الانذار',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      ...[1, 5, 15, 30, 60].map((mins) {
-                        final selected = _timeoutSeconds == mins * 60;
-                        return ChoiceChip(
-                          label: Text('$mins د'),
-                          selected: selected,
-                          onSelected: (_) => _setTimeoutMinutes(mins),
-                        );
-                      }),
-                      ChoiceChip(
-                        label: const Text('يوم'),
+                      ...[1, 5, 15, 30, 60].map(
+                        (mins) => _buildDurationChip(
+                          label: '$mins د',
+                          selected: _timeoutSeconds == mins * 60,
+                          onTap: () => _setTimeoutMinutes(mins),
+                        ),
+                      ),
+                      _buildDurationChip(
+                        label: 'يوم',
                         selected: _timeoutSeconds == 24 * 60 * 60,
-                        onSelected: (_) =>
+                        onTap: () =>
                             _setTimeoutMinutes(24 * 60, customLabel: 'يوم'),
                       ),
-                      ChoiceChip(
-                        label: const Text('3 ايام'),
+                      _buildDurationChip(
+                        label: '3 ايام',
                         selected: _timeoutSeconds == 3 * 24 * 60 * 60,
-                        onSelected: (_) =>
+                        onTap: () =>
                             _setTimeoutMinutes(3 * 24 * 60, customLabel: '3 ايام'),
                       ),
-                      ChoiceChip(
-                        label: const Text('7 ايام'),
+                      _buildDurationChip(
+                        label: '7 ايام',
                         selected: _timeoutSeconds == 7 * 24 * 60 * 60,
-                        onSelected: (_) =>
+                        onTap: () =>
                             _setTimeoutMinutes(7 * 24 * 60, customLabel: '7 ايام'),
                       ),
                     ],
@@ -746,102 +957,182 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(14),
-              ),
+            const SizedBox(height: 16),
+            _buildSectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'البلد والمدينة والمنطقة والاحداثيات',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _locationStatus,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  const Divider(color: Colors.white12, height: 20),
-                  const Text(
-                    'قالب نداء الاستغاثة الثابت وغير القابل للتعديل',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    'تفاصيل الموقع وبيانات الاستغاثة',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const SizedBox(height: 8),
-                  SelectableText(
-                    _buildStructuredPayload(_lastKnownPosition),
-                    style: const TextStyle(
-                      color: Colors.amberAccent,
-                      fontSize: 12.5,
-                      height: 1.45,
+                  _buildDetailRow(
+                    label: 'البلد والمدينة والمنطقة',
+                    value: _placeSummaryForDisplay(),
+                    valueColor: Colors.white,
+                  ),
+                  const Divider(color: Colors.white10, height: 10),
+                  _buildDetailRow(
+                    label: 'الاحداثيات والدقة',
+                    value: _coordinatesSummaryForDisplay(_lastKnownPosition),
+                    valueColor: _accentTeal,
+                  ),
+                  const Divider(color: Colors.white10, height: 10),
+                  _buildDetailRow(
+                    label: 'اخر تحديث وبيانات الحركة',
+                    value:
+                        'اخر تحديث: $_lastUpdatedTime - ${_movementSummaryForDisplay(_lastKnownPosition)}',
+                    valueColor: Colors.white70,
+                  ),
+                  const Divider(color: Colors.white10, height: 10),
+                  _buildDetailRow(
+                    label: 'رابط الوصول للخريطة',
+                    value: _mapLinkForDisplay(_lastKnownPosition),
+                    valueColor: _accentAmber,
+                    selectable: true,
+                  ),
+                  const Divider(color: Colors.white10, height: 14),
+                  const Text(
+                    'قالب الرسالة الثابتة عند البث',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: _surfaceColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white10),
+                    ),
+                    child: SelectableText(
+                      _buildStructuredPayload(_lastKnownPosition),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                        height: 1.55,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(14),
-              ),
+            const SizedBox(height: 16),
+            _buildSectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
                     'تنبيهات الجهاز اثناء الانذار والطوارئ',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
+                  const SizedBox(height: 6),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('صوت تنبيه', style: TextStyle(color: Colors.white)),
+                    activeTrackColor: _accentTeal.withValues(alpha: 0.45),
+                    thumbColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? _accentTeal
+                          : Colors.grey,
+                    ),
+                    title: const Text(
+                      'صوت تنبيه',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
                     value: _enableSound,
                     onChanged: (v) => setState(() => _enableSound = v),
                   ),
+                  const Divider(color: Colors.white10, height: 1),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('اهتزاز', style: TextStyle(color: Colors.white)),
+                    activeTrackColor: _accentTeal.withValues(alpha: 0.45),
+                    thumbColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? _accentTeal
+                          : Colors.grey,
+                    ),
+                    title: const Text(
+                      'اهتزاز',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
                     value: _enableVibration,
                     onChanged: (v) => setState(() => _enableVibration = v),
                   ),
+                  const Divider(color: Colors.white10, height: 1),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('فلاش الكاميرا', style: TextStyle(color: Colors.white)),
+                    activeTrackColor: _accentTeal.withValues(alpha: 0.45),
+                    thumbColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? _accentTeal
+                          : Colors.grey,
+                    ),
+                    title: const Text(
+                      'فلاش الكاميرا',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
                     value: _enableFlash,
                     onChanged: (v) => setState(() => _enableFlash = v),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
-                borderRadius: BorderRadius.circular(14),
-              ),
+            const SizedBox(height: 16),
+            _buildSectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
                     'سجل الحالة',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   if (_logs.isEmpty)
-                    const Text('لا توجد احداث مسجلة بعد.', style: TextStyle(color: Colors.white54))
+                    const Text(
+                      'لا توجد احداث مسجلة بعد.',
+                      style: TextStyle(color: Colors.white54, fontSize: 13),
+                    )
                   else
-                    ..._logs.map(
-                      (l) => Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Text(
-                          l,
-                          style: const TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 180),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _surfaceColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white10),
+                      ),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: _logs.length,
+                        itemBuilder: (context, index) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2.5),
+                            child: Text(
+                              _logs[index],
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
                 ],
