@@ -26,7 +26,7 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
-    <!-- ✨ جديد: استثناء تحسين البطارية (ضروري لعمل Watchdog على MIUI/EMUI/ColorOS) -->
+    <!-- ✨ استثناء تحسين البطارية (ضروري لعمل Watchdog على MIUI/EMUI/ColorOS) -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- اذونات البلوتوث -->
@@ -56,6 +56,7 @@
         android:label="elnaseh_app"
         android:icon="@mipmap/ic_launcher"
         android:networkSecurityConfig="@xml/network_security_config">
+        
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -74,11 +75,13 @@
             </intent-filter>
         </activity>
 
+        <!-- ✨ التعديل الأهم هنا: إضافة android:stopWithTask="false" -->
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:exported="true"
             android:foregroundServiceType="location|dataSync"
-            tools:replace="android:foregroundServiceType,android:exported" />
+            android:stopWithTask="false"
+            tools:replace="android:foregroundServiceType,android:exported,android:stopWithTask" />
 
         <receiver
             android:name="id.flutter.flutter_background_service.BootBroadcastReceiver"
