@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
+import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -34,6 +35,7 @@ const String _dmsChannelId = 'elnaseh_dms_channel';
 const String _dmsChannelName = 'مراقبة عدم التفاعل';
 const String _dmsChannelDescription = 'اشعار خدمة مراقبة عدم التفاعل في الخلفية';
 const int _dmsNotificationId = 8841;
+const int _dmsAlarmId = 8842;
 
 Future<void> _ensureDmsNotificationChannel() async {
   try {
@@ -46,7 +48,7 @@ Future<void> _ensureDmsNotificationChannel() async {
       _dmsChannelId,
       _dmsChannelName,
       description: _dmsChannelDescription,
-      importance: Importance.low,
+      importance: Importance.high,
       playSound: false,
       enableVibration: false,
     );
@@ -105,9 +107,67 @@ Future<void> _queuePendingSos(
   }
 }
 
+Future<void> scheduleDeadMansSwitchSystemAlarm() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+    final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+
+    await AndroidAlarmManager.cancel(_dmsAlarmId);
+
+    if (enabled && deadlineMs != null) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final triggerTime = deadlineMs > nowMs
+          ? DateTime.fromMillisecondsSinceEpoch(deadlineMs)
+          : DateTime.now().add(const Duration(seconds: 1));
+
+      await AndroidAlarmManager.oneShotAt(
+        triggerTime,
+        _dmsAlarmId,
+        onDeadMansSwitchExactAlarmCallback,
+        exact: true,
+        wakeup: true,
+        rescheduleOnReboot: true,
+        alarmClock: true,
+      );
+    }
+  } catch (e) {
+    debugPrint('[DMS] schedule exact alarm error: $e');
+  }
+}
+
+@pragma('vm:entry-point')
+Future<void> onDeadMansSwitchExactAlarmCallback() async {
+  DartPluginRegistrant.ensureInitialized();
+  try {
+    await _ensureDmsNotificationChannel();
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+    final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+    if (!enabled || deadlineMs == null) return;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs < deadlineMs) {
+      await scheduleDeadMansSwitchSystemAlarm();
+      return;
+    }
+
+    final client = http.Client();
+    try {
+      await _executeDeadlineSos(prefs, client, null);
+    } finally {
+      client.close();
+    }
+    await scheduleDeadMansSwitchSystemAlarm();
+  } catch (e) {
+    debugPrint('[DMS] exact alarm callback error: $e');
+  }
+}
+
 Future<void> initializeDeadMansSwitchService() async {
   try {
     await _ensureDmsNotificationChannel();
+    await AndroidAlarmManager.initialize();
 
     final service = FlutterBackgroundService();
     await service.configure(
@@ -118,7 +178,7 @@ Future<void> initializeDeadMansSwitchService() async {
         isForegroundMode: true,
         notificationChannelId: _dmsChannelId,
         initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
-        initialNotificationContent: 'الخدمة تعمل حتى والشاشة مغلقة',
+        initialNotificationContent: 'الخدمة نشطة وتعمل حتى والشاشة مغلقة',
         foregroundServiceNotificationId: _dmsNotificationId,
         foregroundServiceTypes: [
           AndroidForegroundType.location,
@@ -136,6 +196,7 @@ Future<void> initializeDeadMansSwitchService() async {
     if (!isRunning) {
       await service.startService();
     }
+    await scheduleDeadMansSwitchSystemAlarm();
   } catch (e) {
     debugPrint('[DMS] initialize error: $e');
   }
@@ -151,6 +212,7 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
 void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
   await _ensureDmsNotificationChannel();
+  await AndroidAlarmManager.initialize();
 
   bool isProcessing = false;
   Timer? deadlineTimer;
@@ -161,14 +223,13 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
       await service.setAsForegroundService();
       await service.setForegroundNotificationInfo(
         title: 'الناصح - مراقبة عدم التفاعل',
-        content: 'الخدمة تعمل حتى والشاشة مغلقة',
+        content: 'الخدمة نشطة وتعمل حتى والشاشة مغلقة',
       );
     } catch (e) {
       debugPrint('[DMS] setForegroundNotificationInfo init error: $e');
     }
   }
 
-  // تم تعريف الدالة بشكل صريح كـ Future<void> لإصلاح خطأ return
   Future<void> scheduleNextCheck() async {
     deadlineTimer?.cancel();
     try {
@@ -177,51 +238,56 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
       final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
       if (!enabled || deadlineMs == null) {
+        await AndroidAlarmManager.cancel(_dmsAlarmId);
         if (service is AndroidServiceInstance) {
           try {
             await service.setForegroundNotificationInfo(
-              title: 'الناصح - الخدمة متوقفة',
-              content: 'تم ايقاف المراقبة',
+              title: 'الناصح - مراقبة عدم التفاعل',
+              content: 'الخدمة في وضع الانتظار وتعمل في الخلفية',
             );
           } catch (_) {}
         }
-        return null; // تم التعديل من return; إلى return null;
-      }
-
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final remainingMs = deadlineMs - nowMs;
-
-      if (remainingMs <= 0) {
-        if (!isProcessing) {
-          isProcessing = true;
-          try {
-            final prefs2 = await SharedPreferences.getInstance();
-            await _handleDeadlineReached(service, prefs2, httpClient);
-          } finally {
-            isProcessing = false;
-          }
-        }
-        deadlineTimer = Timer(const Duration(seconds: 2), () {
+        deadlineTimer = Timer(const Duration(seconds: 20), () {
           unawaited(scheduleNextCheck());
         });
       } else {
-        final stepMs = remainingMs > 45000 ? 45000 : remainingMs;
-        deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
-          unawaited(scheduleNextCheck());
-        });
+        await scheduleDeadMansSwitchSystemAlarm();
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final remainingMs = deadlineMs - nowMs;
+
+        if (remainingMs <= 0) {
+          if (!isProcessing) {
+            isProcessing = true;
+            try {
+              final prefs2 = await SharedPreferences.getInstance();
+              await _executeDeadlineSos(prefs2, httpClient, service);
+            } finally {
+              isProcessing = false;
+            }
+          }
+          deadlineTimer = Timer(const Duration(seconds: 3), () {
+            unawaited(scheduleNextCheck());
+          });
+        } else {
+          final stepMs = remainingMs > 30000 ? 30000 : remainingMs;
+          deadlineTimer = Timer(Duration(milliseconds: stepMs), () {
+            unawaited(scheduleNextCheck());
+          });
+        }
       }
     } catch (e) {
       debugPrint('[DMS] scheduleNextCheck error: $e');
-      deadlineTimer = Timer(const Duration(seconds: 30), () {
+      deadlineTimer = Timer(const Duration(seconds: 20), () {
         unawaited(scheduleNextCheck());
       });
     }
-    return null; // إضافة return null لضمان عدم وجود خطأ في نهاية الدالة
   }
 
+  // لا يتم إيقاف الخدمة إلا عند طلب المستخدم الصريح عبر stopService
   service.on('stopService').listen((event) async {
     try {
       deadlineTimer?.cancel();
+      await AndroidAlarmManager.cancel(_dmsAlarmId);
       httpClient.close();
       await service.stopSelf();
     } catch (_) {}
@@ -242,10 +308,10 @@ void onDeadMansSwitchBackgroundStart(ServiceInstance service) async {
   await scheduleNextCheck();
 }
 
-Future<void> _handleDeadlineReached(
-  ServiceInstance service,
+Future<void> _executeDeadlineSos(
   SharedPreferences prefs,
   http.Client client,
+  ServiceInstance? service,
 ) async {
   try {
     final alreadySent = prefs.getBool(DmsPrefsKeys.broadcastSent) ?? false;
@@ -311,24 +377,45 @@ Future<void> _handleDeadlineReached(
 
       await prefs.setBool(DmsPrefsKeys.lastSuccess, success);
 
+      try {
+        final plugin = FlutterLocalNotificationsPlugin();
+        const androidDetails = AndroidNotificationDetails(
+          _dmsChannelId,
+          _dmsChannelName,
+          channelDescription: _dmsChannelDescription,
+          importance: Importance.max,
+          priority: Priority.high,
+        );
+        await plugin.show(
+          _dmsNotificationId + 10,
+          success
+              ? 'تم بث نداء الاستغاثة رقم $count'
+              : 'تنبيه بث نداء الاستغاثة رقم $count',
+          'تم تشغيل النداء في الموعد المحدد حتى والشاشة مغلقة',
+          const NotificationDetails(android: androidDetails),
+        );
+      } catch (_) {}
+
       if (service is AndroidServiceInstance) {
         try {
           await service.setForegroundNotificationInfo(
             title: success
                 ? 'تم بث نداء الاستغاثة رقم $count'
                 : 'تنبيه بث نداء الاستغاثة رقم $count',
-            content: 'تم تجهيز النداء حتى والشاشة مغلقة',
+            content: 'الخدمة مستمرة وتعمل حتى والشاشة مغلقة',
           );
         } catch (_) {}
       }
 
-      try {
-        service.invoke('deadlineReached', {
-          'broadcastCount': count,
-          'success': success,
-          'payload': payload,
-        });
-      } catch (_) {}
+      if (service != null) {
+        try {
+          service.invoke('deadlineReached', {
+            'broadcastCount': count,
+            'success': success,
+            'payload': payload,
+          });
+        } catch (_) {}
+      }
 
       final timeoutSec = prefs.getInt(DmsPrefsKeys.timeoutSec) ?? 300;
       await prefs.setInt(
@@ -337,9 +424,7 @@ Future<void> _handleDeadlineReached(
       );
       await prefs.setBool(DmsPrefsKeys.broadcastSent, false);
     }
-    return null; // تم إضافة return null لإصلاح الخطأ
   } catch (e) {
-    debugPrint('[DMS] _handleDeadlineReached error: $e');
-    return null; // تم إضافة return null لإصلاح الخطأ
+    debugPrint('[DMS] _executeDeadlineSos error: $e');
   }
 }
