@@ -10,7 +10,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:permission_handler/permission_handler.dart'; // ✅ مهم جداً
+import 'package:permission_handler/permission_handler.dart'; // ✅ ضروري جداً
 
 class DmsPrefsKeys {
   static const String enabled = 'dms_is_enabled';
@@ -194,7 +194,7 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
   }
 }
 
-// ✅ الحل النهائي: استخدام permission_handler بدلاً من AndroidAlarmManager
+// ✅ دالة الإذن المصححة (تستخدم permission_handler)
 Future<void> checkAndRequestExactAlarmPermission() async {
   if (!Platform.isAndroid) return;
   try {
@@ -332,7 +332,6 @@ Future<void> initializeDeadMansSwitchService() async {
       autoStart: true,
       autoStartOnBoot: true,
       isForegroundMode: true,
-      // ✅ تم حذف stopWithTask
       foregroundServiceTypes: [
         AndroidForegroundType.location,
         AndroidForegroundType.dataSync,
