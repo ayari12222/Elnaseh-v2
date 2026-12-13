@@ -89,12 +89,16 @@ class DmsStatusSnapshot {
   }
 }
 
-const String _kDmsNotificationChannelId = 'elnaseh_dms_channel';
-const String _kDmsNotificationChannelName = 'مراقبة عدم التفاعل (DMS)';
+// ✅ معرفات القنوات (قناة صامتة + قناة طوارئ)
+const String _kDmsSilentChannelId = 'elnaseh_dms_silent_channel';
+const String _kDmsAlertChannelId = 'elnaseh_dms_alert_channel';
+const String _kDmsSilentChannelName = 'خدمة المراقبة (صامت)';
+const String _kDmsAlertChannelName = 'نداء الاستغاثة (طارئ)';
+
 const int _kDmsForegroundNotificationId = 8841;
 const int _kDmsAlertNotificationId = 8842;
 const int _kDmsExactAlarmId = 9041;
-const Duration _kWatchdogTickInterval = Duration(seconds: 5);
+const Duration _kWatchdogTickInterval = Duration(seconds: 30); // قللنا التكرار
 const int _kSosLockTtlMs = 25000;
 const int _kMaxPendingMeshItems = 50;
 
@@ -113,6 +117,7 @@ Future<void> _recordDmsTrace(String step) async {
   } catch (_) {}
 }
 
+// ✅ إنشاء قناتين: صامتة للخدمة، وصاخبة للطوارئ
 Future<void> _ensureDmsNotificationChannel() async {
   if (!Platform.isAndroid) return;
   try {
@@ -128,22 +133,35 @@ Future<void> _ensureDmsNotificationChannel() async {
         _dmsLocalNotifications.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
     if (androidPlugin != null) {
-      const channel = AndroidNotificationChannel(
-        _kDmsNotificationChannelId,
-        _kDmsNotificationChannelName,
-        description:
-            'خدمة مراقبة عدم التفاعل وإطلاق نداء الطوارئ عند انتهاء المهلة',
-        importance: Importance.high,
+      // قناة صامتة للخدمة
+      const silentChannel = AndroidNotificationChannel(
+        _kDmsSilentChannelId,
+        _kDmsSilentChannelName,
+        description: 'إشعار ثابت لبقاء الخدمة نشطة دون إزعاج',
+        importance: Importance.low,
+        playSound: false,
+        enableVibration: false,
+        showBadge: false,
+      );
+      await androidPlugin.createNotificationChannel(silentChannel);
+
+      // قناة صاخبة لنداء الاستغاثة
+      const alertChannel = AndroidNotificationChannel(
+        _kDmsAlertChannelId,
+        _kDmsAlertChannelName,
+        description: 'تنبيه بصوت عالٍ واهتزاز عند انتهاء المهلة',
+        importance: Importance.max,
         playSound: true,
         enableVibration: true,
       );
-      await androidPlugin.createNotificationChannel(channel);
+      await androidPlugin.createNotificationChannel(alertChannel);
     }
   } catch (e) {
     debugPrint('[DMS] notification channel error: $e');
   }
 }
 
+// ✅ إشعار الطوارئ الصاخب
 Future<void> _showDmsAlertNotification({
   required String title,
   required String body,
@@ -152,16 +170,16 @@ Future<void> _showDmsAlertNotification({
   try {
     await _ensureDmsNotificationChannel();
     const androidDetails = AndroidNotificationDetails(
-      _kDmsNotificationChannelId,
-      _kDmsNotificationChannelName,
-      channelDescription:
-          'خدمة مراقبة عدم التفاعل وإطلاق نداء الطوارئ عند انتهاء المهلة',
+      _kDmsAlertChannelId,
+      _kDmsAlertChannelName,
+      channelDescription: 'تنبيه بصوت عالٍ واهتزاز عند انتهاء المهلة',
       importance: Importance.max,
       priority: Priority.high,
       playSound: true,
       enableVibration: true,
       category: AndroidNotificationCategory.alarm,
       visibility: NotificationVisibility.public,
+      fullScreenIntent: true,
     );
     const details = NotificationDetails(android: androidDetails);
     await _dmsLocalNotifications.show(
@@ -194,7 +212,7 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
   }
 }
 
-// ✅ دالة الإذن المصححة (تستخدم permission_handler)
+// ✅ طلب إذن المنبهات الدقيقة باستخدام permission_handler
 Future<void> checkAndRequestExactAlarmPermission() async {
   if (!Platform.isAndroid) return;
   try {
@@ -336,7 +354,7 @@ Future<void> initializeDeadMansSwitchService() async {
         AndroidForegroundType.location,
         AndroidForegroundType.dataSync,
       ],
-      notificationChannelId: _kDmsNotificationChannelId,
+      notificationChannelId: _kDmsSilentChannelId, // ✅ القناة الصامتة
       initialNotificationTitle: 'الناصح - مراقبة عدم التفاعل',
       initialNotificationContent: 'الخدمة تعمل في الخلفية لمتابعة المؤقت',
       foregroundServiceNotificationId: _kDmsForegroundNotificationId,
@@ -368,7 +386,6 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
 
   final httpClient = http.Client();
   Timer? watchdogTimer;
-  int? lastShownNotificationSecond;
 
   service.on('stopService').listen((event) async {
     await _recordDmsTrace('explicit_stop_requested');
@@ -382,8 +399,6 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     await scheduleDeadMansSwitchSystemAlarm();
-    lastShownNotificationSecond = null;
-    await _updateForegroundNotification(service, prefs);
   });
 
   service.on('confirmAlive').listen((event) async {
@@ -391,8 +406,6 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     await scheduleDeadMansSwitchSystemAlarm();
-    lastShownNotificationSecond = null;
-    await _updateForegroundNotification(service, prefs);
   });
 
   Future<void> tick() async {
@@ -403,28 +416,11 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
       final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
       final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
-      if (!enabled || deadlineMs == null) {
-        if (lastShownNotificationSecond != -1) {
-          lastShownNotificationSecond = -1;
-          await _updateForegroundNotification(service, prefs);
-        }
-      } else {
-        final remSec =
-            ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000)
-                .ceil();
-        final displaySecond =
-            remSec > 60 ? (remSec ~/ 60) * 60 : remSec;
-        if (lastShownNotificationSecond != displaySecond) {
-          lastShownNotificationSecond = displaySecond;
-          await _updateForegroundNotification(service, prefs);
-        }
-      }
-
-      if (!enabled || deadlineMs == null) {
-        return;
-      }
+      if (!enabled || deadlineMs == null) return;
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      
+      // ✅ فحص آمن: إذا كان الوقت قد حان، نفذ SOS (شبكة أمان إضافية)
       if (nowMs >= deadlineMs) {
         await _recordDmsTrace('watchdog_deadline_reached');
         await _executeDeadlineSos(prefs, httpClient, service);
@@ -437,43 +433,10 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
   }
 
   await tick();
+  // ✅ نستخدم مؤقتاً كل 30 ثانية لتقليل استهلاك البطارية
   watchdogTimer = Timer.periodic(_kWatchdogTickInterval, (_) async {
     await tick();
   });
-}
-
-Future<void> _updateForegroundNotification(
-  ServiceInstance service,
-  SharedPreferences prefs,
-) async {
-  if (service is! AndroidServiceInstance) return;
-  try {
-    final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
-    final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
-    final count = prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0;
-
-    String content;
-    if (!enabled || deadlineMs == null) {
-      content = 'الخدمة في وضع الانتظار وتعمل في الخلفية';
-    } else {
-      final remSec =
-          ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil();
-      if (remSec > 0) {
-        final mins = remSec ~/ 60;
-        final secs = remSec % 60;
-        final formatted =
-            '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
-        content = 'المراقبة نشطة • المتبقي: $formatted • البث: $count';
-      } else {
-        content = 'تم بلوغ الموعد • البث: $count';
-      }
-    }
-
-    await service.setForegroundNotificationInfo(
-      title: 'الناصح - مراقبة عدم التفاعل',
-      content: content,
-    );
-  } catch (_) {}
 }
 
 Future<void> _executeDeadlineSos(
@@ -577,6 +540,7 @@ Future<void> _executeDeadlineSos(
 
     await _recordDmsTrace('sos_executed_count_$newCount');
 
+    // ✅ استخدم إشعار الطوارئ الصاخب
     await _showDmsAlertNotification(
       title: 'نداء استغاثة DMS (#$newCount)',
       body: lat != null && lng != null
@@ -585,7 +549,8 @@ Future<void> _executeDeadlineSos(
     );
 
     if (service != null) {
-      await _updateForegroundNotification(service, prefs);
+      // ✅ تحديث الإشعار الأمامي (إذا كان الخدمة نشطة) ليظهر الحالة
+      // لكننا نستخدم الإشعار الصاخب الأساسي أعلاه.
       service.invoke('dmsBroadcastTriggered', {
         'broadcastCount': newCount,
         'triggeredAt': now.toIso8601String(),
