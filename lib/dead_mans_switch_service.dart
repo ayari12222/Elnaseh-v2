@@ -146,8 +146,13 @@ Future<void> _handleDmsNotificationAction(String? actionId) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     if (actionId == _kDmsActionIamOk || actionId == null) {
-      await _recordDmsTrace('notif_iam_ok_stop_app');
-      await stopDeadMansSwitchAndExitApp();
+      await _recordDmsTrace('notif_iam_ok_reset_and_keep_bg');
+      await confirmAliveAndResetDeadMansSwitch();
+      try {
+        await _dmsLocalNotifications.cancel(_kDmsAlertNotificationId);
+      } catch (_) {}
+      await _reviveBackgroundServiceIfStopped();
+      await scheduleDeadMansSwitchSystemAlarm();
     }
   } catch (e) {
     debugPrint('[DMS] notification action error: $e');
@@ -236,7 +241,7 @@ Future<void> _showDmsControlNotification({
         AndroidNotificationAction(
           _kDmsActionIamOk,
           'أنا بخير',
-          cancelNotification: true,
+          cancelNotification: false,
           showsUserInterface: true,
         ),
       ],
@@ -244,8 +249,8 @@ Future<void> _showDmsControlNotification({
     const details = NotificationDetails(android: androidDetails);
     await _dmsLocalNotifications.show(
       _kDmsControlNotificationId,
-      'أنا بخير — اضغط لإيقاف التطبيق',
-      'المهلة: $timeoutMinutes د • عدد البث: $broadcastCount',
+      'الناصح - مراقبة عدم التفاعل نشطة',
+      'أنا بخير • المهلة: $timeoutMinutes د • عدد البث: $broadcastCount',
       details,
     );
   } catch (e) {
@@ -331,8 +336,8 @@ Future<void> _showDmsAlertNotification({
     const details = NotificationDetails(android: androidDetails);
     await _dmsLocalNotifications.show(
       _kDmsAlertNotificationId,
-      'أنا بخير — اضغط لإيقاف التطبيق',
-      '$title • $body',
+      title,
+      'أنا بخير • $body',
       details,
     );
   } catch (e) {
