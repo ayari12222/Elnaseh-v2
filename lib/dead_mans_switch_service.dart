@@ -102,8 +102,11 @@ const String _kDmsSilentChannelName = 'خدمة المراقبة (صامت)';
 const String _kDmsAlertChannelName = 'نداء الاستغاثة (طارئ)';
 const String _kDmsSosSoundAsset = 'war-alarm-sound-long.mp3';
 
+const String _kDmsActionIamOk = 'dms_action_iam_ok';
+
 const int _kDmsForegroundNotificationId = 8841;
 const int _kDmsAlertNotificationId = 8842;
+const int _kDmsControlNotificationId = 8843;
 const int _kDmsExactAlarmId = 9041;
 const int _kSosLockTtlMs = 25000;
 const int _kMaxPendingMeshItems = 50;
@@ -112,6 +115,7 @@ final FlutterLocalNotificationsPlugin _dmsLocalNotifications =
     FlutterLocalNotificationsPlugin();
 
 AudioPlayer? _dmsAlertPlayer;
+StreamSubscription<PlayerState>? _dmsPlayerStateSub;
 Timer? _dmsVibrationTimer;
 Timer? _dmsFlashTimer;
 bool _dmsFlashState = false;
@@ -130,6 +134,41 @@ Future<void> _recordDmsTrace(String step) async {
   } catch (_) {}
 }
 
+@pragma('vm:entry-point')
+void onDmsNotificationResponse(NotificationResponse details) {
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+  unawaited(_handleDmsNotificationAction(details.actionId));
+}
+
+Future<void> _handleDmsNotificationAction(String? actionId) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (actionId == _kDmsActionIamOk || actionId == null) {
+      await _recordDmsTrace('notif_iam_ok_stop_app');
+      await stopDeadMansSwitchAndExitApp();
+    }
+  } catch (e) {
+    debugPrint('[DMS] notification action error: $e');
+  }
+}
+
+Future<void> stopDeadMansSwitchAndExitApp() async {
+  await disableDeadMansSwitch();
+  try {
+    final service = FlutterBackgroundService();
+    if (await service.isRunning()) {
+      service.invoke('stopService');
+    }
+  } catch (_) {}
+  try {
+    await _dmsLocalNotifications.cancelAll();
+  } catch (_) {}
+  await Future.delayed(const Duration(milliseconds: 200));
+  exit(0);
+}
+
 Future<void> _ensureDmsNotificationChannel() async {
   if (!Platform.isAndroid) return;
   try {
@@ -137,7 +176,11 @@ Future<void> _ensureDmsNotificationChannel() async {
       const androidSettings =
           AndroidInitializationSettings('@mipmap/ic_launcher');
       const initSettings = InitializationSettings(android: androidSettings);
-      await _dmsLocalNotifications.initialize(initSettings);
+      await _dmsLocalNotifications.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: onDmsNotificationResponse,
+        onDidReceiveBackgroundNotificationResponse: onDmsNotificationResponse,
+      );
       _notifInitialized = true;
     }
 
@@ -171,6 +214,93 @@ Future<void> _ensureDmsNotificationChannel() async {
   }
 }
 
+Future<void> _showDmsControlNotification({
+  required int timeoutMinutes,
+  required int broadcastCount,
+}) async {
+  if (!Platform.isAndroid) return;
+  try {
+    await _ensureDmsNotificationChannel();
+    const androidDetails = AndroidNotificationDetails(
+      _kDmsSilentChannelId,
+      _kDmsSilentChannelName,
+      channelDescription: 'إشعار التحكم السريع في مراقبة عدم التفاعل',
+      importance: Importance.high,
+      priority: Priority.high,
+      visibility: NotificationVisibility.public,
+      ongoing: true,
+      autoCancel: false,
+      playSound: false,
+      enableVibration: false,
+      actions: <AndroidNotificationAction>[
+        AndroidNotificationAction(
+          _kDmsActionIamOk,
+          'أنا بخير',
+          cancelNotification: true,
+          showsUserInterface: true,
+        ),
+      ],
+    );
+    const details = NotificationDetails(android: androidDetails);
+    await _dmsLocalNotifications.show(
+      _kDmsControlNotificationId,
+      'أنا بخير — اضغط لإيقاف التطبيق',
+      'المهلة: $timeoutMinutes د • عدد البث: $broadcastCount',
+      details,
+    );
+  } catch (e) {
+    debugPrint('[DMS] control notification error: $e');
+  }
+}
+
+Future<void> _dismissDmsControlNotification() async {
+  if (!Platform.isAndroid) return;
+  try {
+    await _dmsLocalNotifications.cancel(_kDmsControlNotificationId);
+  } catch (_) {}
+}
+
+Future<void> _startSosAudioLoop() async {
+  _dmsAlertPlayer ??= AudioPlayer();
+  _dmsPlayerStateSub ??=
+      _dmsAlertPlayer!.onPlayerStateChanged.listen((state) async {
+    if (state == PlayerState.stopped || state == PlayerState.completed) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        final shouldRing = prefs.getBool(DmsPrefsKeys.alarmRinging) ?? false;
+        if (shouldRing && _dmsAlertPlayer != null) {
+          await _dmsAlertPlayer!.setReleaseMode(ReleaseMode.loop);
+          await _dmsAlertPlayer!.setVolume(1.0);
+          await _dmsAlertPlayer!.play(AssetSource(_kDmsSosSoundAsset));
+        }
+      } catch (_) {}
+    }
+  });
+
+  await _dmsAlertPlayer!.stop();
+  await _dmsAlertPlayer!.setAudioContext(
+    AudioContext(
+      android: AudioContextAndroid(
+        isSpeakerphoneOn: true,
+        stayAwake: true,
+        contentType: AndroidContentType.sonification,
+        usageType: AndroidUsageType.alarm,
+        audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+      ),
+      iOS: AudioContextIOS(
+        category: AVAudioSessionCategory.playback,
+        options: {
+          AVAudioSessionOptions.duckOthers,
+        },
+      ),
+    ),
+  );
+  await _dmsAlertPlayer!.setReleaseMode(ReleaseMode.loop);
+  await _dmsAlertPlayer!.setVolume(1.0);
+  await _dmsAlertPlayer!.play(AssetSource(_kDmsSosSoundAsset));
+}
+
 Future<void> _showDmsAlertNotification({
   required String title,
   required String body,
@@ -189,12 +319,20 @@ Future<void> _showDmsAlertNotification({
       category: AndroidNotificationCategory.alarm,
       visibility: NotificationVisibility.public,
       fullScreenIntent: true,
+      actions: <AndroidNotificationAction>[
+        AndroidNotificationAction(
+          _kDmsActionIamOk,
+          'أنا بخير',
+          cancelNotification: true,
+          showsUserInterface: true,
+        ),
+      ],
     );
     const details = NotificationDetails(android: androidDetails);
     await _dmsLocalNotifications.show(
       _kDmsAlertNotificationId,
-      title,
-      body,
+      'أنا بخير — اضغط لإيقاف التطبيق',
+      '$title • $body',
       details,
     );
   } catch (e) {
@@ -206,28 +344,7 @@ Future<void> _triggerDmsSoundVibrationFlash(SharedPreferences prefs) async {
   await prefs.setBool(DmsPrefsKeys.alarmRinging, true);
 
   try {
-    _dmsAlertPlayer ??= AudioPlayer();
-    await _dmsAlertPlayer!.stop();
-    await _dmsAlertPlayer!.setAudioContext(
-      AudioContext(
-        android: AudioContextAndroid(
-          isSpeakerphoneOn: true,
-          stayAwake: true,
-          contentType: AndroidContentType.sonification,
-          usageType: AndroidUsageType.alarm,
-          audioFocus: AndroidAudioFocus.gainTransientMayDuck,
-        ),
-        iOS: AudioContextIOS(
-          category: AVAudioSessionCategory.playback,
-          options: {
-            AVAudioSessionOptions.duckOthers,
-          },
-        ),
-      ),
-    );
-    await _dmsAlertPlayer!.setReleaseMode(ReleaseMode.loop);
-    await _dmsAlertPlayer!.setVolume(1.0);
-    await _dmsAlertPlayer!.play(AssetSource(_kDmsSosSoundAsset));
+    await _startSosAudioLoop();
     await _recordDmsTrace('dms_sound_started_alarm_ctx');
   } catch (e) {
     debugPrint('[DMS] sound play error: $e');
@@ -266,7 +383,7 @@ Future<void> _triggerDmsSoundVibrationFlash(SharedPreferences prefs) async {
         _dmsFlashFailures = 0;
       } catch (e) {
         _dmsFlashFailures++;
-        if (_dmsFlashFailures >= 5) {
+        if (_dmsFlashFailures >= 3) {
           _dmsFlashTimer?.cancel();
           _dmsFlashTimer = null;
           _dmsFlashState = false;
@@ -291,9 +408,14 @@ Future<void> silenceDeadMansSwitchAlert() async {
     await _dmsAlertPlayer?.stop();
   } catch (_) {}
 
-  try {
-    await Vibration.cancel();
-  } catch (_) {}
+  for (int i = 0; i < 3; i++) {
+    try {
+      await Vibration.cancel();
+    } catch (_) {}
+    if (i < 2) {
+      await Future.delayed(const Duration(milliseconds: 140));
+    }
+  }
 
   if (Platform.isAndroid) {
     try {
@@ -305,6 +427,15 @@ Future<void> silenceDeadMansSwitchAlert() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(DmsPrefsKeys.alarmRinging, false);
     await _recordDmsTrace('dms_alert_silenced');
+  } catch (_) {}
+
+  try {
+    if (Platform.isAndroid) {
+      final service = FlutterBackgroundService();
+      if (await service.isRunning()) {
+        service.invoke('silenceAlertLocal');
+      }
+    }
   } catch (_) {}
 }
 
@@ -451,6 +582,7 @@ Future<void> initializeDeadMansSwitchService() async {
 
   if (Platform.isAndroid) {
     try {
+      await Permission.notification.request();
       await AndroidAlarmManager.initialize();
       await checkAndRequestExactAlarmPermission();
       await Permission.ignoreBatteryOptimizations.request();
@@ -508,6 +640,7 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
 
   service.on('stopService').listen((event) async {
     await _recordDmsTrace('explicit_stop_requested');
+    await _dismissDmsControlNotification();
     await service.stopSelf();
   });
 
@@ -515,10 +648,32 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     await silenceDeadMansSwitchAlert();
   });
 
+  service.on('silenceAlertLocal').listen((event) async {
+    _dmsVibrationTimer?.cancel();
+    _dmsVibrationTimer = null;
+    _dmsFlashTimer?.cancel();
+    _dmsFlashTimer = null;
+    try {
+      await _dmsAlertPlayer?.stop();
+    } catch (_) {}
+    try {
+      await Vibration.cancel();
+    } catch (_) {}
+  });
+
   service.on('updateConfig').listen((event) async {
     await _recordDmsTrace('update_config_received');
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
+    final isEnabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+    if (isEnabled) {
+      await _showDmsControlNotification(
+        timeoutMinutes: prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15,
+        broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
+      );
+    } else {
+      await _dismissDmsControlNotification();
+    }
     await scheduleDeadMansSwitchSystemAlarm();
   });
 
@@ -527,6 +682,10 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     await silenceDeadMansSwitchAlert();
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
+    await _showDmsControlNotification(
+      timeoutMinutes: prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15,
+      broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
+    );
     await scheduleDeadMansSwitchSystemAlarm();
   });
 
@@ -534,6 +693,13 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
   await prefs.reload();
   final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
   final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+
+  if (enabled) {
+    await _showDmsControlNotification(
+      timeoutMinutes: prefs.getInt(DmsPrefsKeys.timeoutMinutes) ?? 15,
+      broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
+    );
+  }
 
   if (enabled && deadlineMs != null) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -658,6 +824,11 @@ Future<void> _executeDeadlineSos(
 
     await _triggerDmsSoundVibrationFlash(prefs);
 
+    await _showDmsControlNotification(
+      timeoutMinutes: safeMinutes,
+      broadcastCount: newCount,
+    );
+
     await _showDmsAlertNotification(
       title: 'نداء استغاثة DMS (#$newCount)',
       body: lat != null && lng != null
@@ -686,6 +857,7 @@ Future<DmsStatusSnapshot> enableDeadMansSwitch({
 }) async {
   await initializeDeadMansSwitchService();
   final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
   final safeMinutes = timeoutMinutes < 1 ? 1 : timeoutMinutes;
   final deadlineMs = DateTime.now().millisecondsSinceEpoch +
       Duration(minutes: safeMinutes).inMilliseconds;
@@ -708,6 +880,10 @@ Future<DmsStatusSnapshot> enableDeadMansSwitch({
 
   await _recordDmsTrace(
     'enabled_${safeMinutes}m_addr_${addrReused ? "reused" : "new"}',
+  );
+  await _showDmsControlNotification(
+    timeoutMinutes: safeMinutes,
+    broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
   );
   await _reviveBackgroundServiceIfStopped();
   await scheduleDeadMansSwitchSystemAlarm();
@@ -750,6 +926,10 @@ Future<DmsStatusSnapshot> confirmAliveAndResetDeadMansSwitch({
   }
 
   await _recordDmsTrace('confirmed_alive_reset');
+  await _showDmsControlNotification(
+    timeoutMinutes: safeMinutes,
+    broadcastCount: prefs.getInt(DmsPrefsKeys.broadcastCount) ?? 0,
+  );
   await _reviveBackgroundServiceIfStopped();
   await scheduleDeadMansSwitchSystemAlarm();
 
@@ -764,7 +944,9 @@ Future<DmsStatusSnapshot> confirmAliveAndResetDeadMansSwitch({
 
 Future<DmsStatusSnapshot> disableDeadMansSwitch() async {
   await silenceDeadMansSwitchAlert();
+  await _dismissDmsControlNotification();
   final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
   await prefs.setBool(DmsPrefsKeys.enabled, false);
   await prefs.remove(DmsPrefsKeys.deadlineMs);
   await _recordDmsTrace('disabled_by_user');
@@ -773,6 +955,7 @@ Future<DmsStatusSnapshot> disableDeadMansSwitch() async {
   final service = FlutterBackgroundService();
   if (await service.isRunning()) {
     service.invoke('updateConfig');
+    service.invoke('stopService');
   }
 
   await prefs.reload();
