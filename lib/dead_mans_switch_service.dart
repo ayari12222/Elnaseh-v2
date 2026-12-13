@@ -242,7 +242,7 @@ Future<void> _showDmsControlNotification({
           _kDmsActionIamOk,
           'أنا بخير',
           cancelNotification: false,
-          showsUserInterface: true,
+          showsUserInterface: false,
         ),
       ],
     );
@@ -329,7 +329,7 @@ Future<void> _showDmsAlertNotification({
           _kDmsActionIamOk,
           'أنا بخير',
           cancelNotification: true,
-          showsUserInterface: true,
+          showsUserInterface: false,
         ),
       ],
     );
