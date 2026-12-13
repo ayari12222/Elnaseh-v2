@@ -453,6 +453,7 @@ Future<void> initializeDeadMansSwitchService() async {
     try {
       await AndroidAlarmManager.initialize();
       await checkAndRequestExactAlarmPermission();
+      await Permission.ignoreBatteryOptimizations.request();
     } catch (e) {
       debugPrint('[DMS] AndroidAlarmManager initialize error: $e');
     }
@@ -497,6 +498,11 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
 @pragma('vm:entry-point')
 void onDeadMansSwitchServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
+
+  if (service is AndroidServiceInstance) {
+    await service.setAsForegroundService();
+  }
+
   await _ensureDmsNotificationChannel();
   await _recordDmsTrace('foreground_service_started');
 
