@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:vibration/vibration.dart';
+import 'dead_mans_switch_service.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
   final Future<dynamic> Function(String message)? onBroadcastSos;
@@ -95,6 +96,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   Timer? _sensoryPulseTimer;
   Timer? _autoStopSensoryTimer;
   StreamSubscription? _serviceEventSub;
+  StreamSubscription? _broadcastTriggeredSub;
   bool _torchOn = false;
   final AudioPlayer _audioPlayer = AudioPlayer();
 
@@ -118,6 +120,7 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     _sensoryPulseTimer?.cancel();
     _autoStopSensoryTimer?.cancel();
     unawaited(_serviceEventSub?.cancel());
+    unawaited(_broadcastTriggeredSub?.cancel());
     unawaited(_stopSensoryAlerts());
     unawaited(_audioPlayer.dispose());
     _mapController.dispose();
@@ -134,25 +137,61 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
       return;
     }
 
-    if (state == AppLifecycleState.resumed && _isEnabled) {
-      _syncRemainingWithClock();
-      _startCountdown();
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_syncExternalAlarmState());
+      if (_isEnabled) {
+        _syncRemainingWithClock();
+        _startCountdown();
+      }
     }
   }
 
   void _listenToBackgroundEvents() {
     try {
-      _serviceEventSub = FlutterBackgroundService()
-          .on('deadlineReached')
-          .listen((event) {
+      final service = FlutterBackgroundService();
+      _serviceEventSub = service.on('deadlineReached').listen((event) {
         if (!mounted || !_isEnabled) return;
+        unawaited(_syncExternalAlarmState());
         _syncRemainingWithClock();
       });
+      _broadcastTriggeredSub = service.on('dmsBroadcastTriggered').listen((event) {
+        if (!mounted) return;
+        unawaited(_syncExternalAlarmState());
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _syncExternalAlarmState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final extCount = prefs.getInt(_prefBroadcastCountKey) ?? _broadcastCount;
+      final extDeadlineMs = prefs.getInt(_prefDeadlineMsKey);
+      final extRinging = prefs.getBool(DmsPrefsKeys.alarmRinging) ?? false;
+
+      if (!mounted) return;
+      final shouldTriggerAlert = extRinging && !_isAlertSoundAndFlashActive;
+
+      setState(() {
+        if (extCount > _broadcastCount) {
+          _broadcastCount = extCount;
+        }
+        if (_isEnabled && extDeadlineMs != null) {
+          _cycleDeadline = DateTime.fromMillisecondsSinceEpoch(extDeadlineMs);
+        }
+      });
+
+      if (shouldTriggerAlert &&
+          (_enableSound || _enableVibration || _enableFlash)) {
+        _startSensoryAlerts();
+        _addLog('تم رصد انطلاق نداء الاستغاثة وتشغيل التنبيهات.');
+      }
     } catch (_) {}
   }
 
   Future<void> _bootstrap() async {
     await _restorePersistedState();
+    await _syncExternalAlarmState();
     await _refreshLocation(silent: true);
     if (_isEnabled) {
       _syncRemainingWithClock();
@@ -935,6 +974,12 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
   Future<void> _stopSensoryAlerts() async {
     _sensoryPulseTimer?.cancel();
     _autoStopSensoryTimer?.cancel();
+    try {
+      await silenceDeadMansSwitchAlert();
+    } catch (_) {}
+    try {
+      FlutterBackgroundService().invoke('silenceAlert');
+    } catch (_) {}
     try {
       await Vibration.cancel();
     } catch (_) {}
