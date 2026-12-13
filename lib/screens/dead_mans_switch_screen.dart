@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:vibration/vibration.dart';
-import 'dead_mans_switch_service.dart';
+import '../dead_mans_switch_service.dart';
 
 class DeadMansSwitchScreen extends StatefulWidget {
   final Future<dynamic> Function(String message)? onBroadcastSos;
