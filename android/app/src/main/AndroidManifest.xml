@@ -72,6 +72,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+                <!-- ✅ هذا السطر يسمح للتطبيق بالظهور في قائمة المنبهات والتذكيرات -->
+                <category android:name="android.intent.category.ALARM" />
             </intent-filter>
         </activity>
 
@@ -79,8 +81,7 @@
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:exported="true"
             android:foregroundServiceType="location|dataSync"
-            android:stopWithTask="false"
-            tools:replace="android:foregroundServiceType,android:exported,android:stopWithTask" />
+            tools:replace="android:foregroundServiceType,android:exported" />
 
         <receiver
             android:name="id.flutter.flutter_background_service.BootBroadcastReceiver"
@@ -103,9 +104,10 @@
             android:name="dev.fluttercommunity.plus.androidalarmmanager.AlarmBroadcastReceiver"
             android:exported="false" />
 
+        <!-- ✅ تم تغيير enabled إلى true ليعمل المنبه بعد إعادة التشغيل -->
         <receiver
             android:name="dev.fluttercommunity.plus.androidalarmmanager.RebootBroadcastReceiver"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
