@@ -10,7 +10,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:permission_handler/permission_handler.dart'; // ✅ ضروري جداً
+import 'package:permission_handler/permission_handler.dart';
 
 class DmsPrefsKeys {
   static const String enabled = 'dms_is_enabled';
@@ -98,7 +98,6 @@ const String _kDmsAlertChannelName = 'نداء الاستغاثة (طارئ)';
 const int _kDmsForegroundNotificationId = 8841;
 const int _kDmsAlertNotificationId = 8842;
 const int _kDmsExactAlarmId = 9041;
-const Duration _kWatchdogTickInterval = Duration(seconds: 30); // قللنا التكرار
 const int _kSosLockTtlMs = 25000;
 const int _kMaxPendingMeshItems = 50;
 
@@ -212,7 +211,7 @@ Future<void> _reviveBackgroundServiceIfStopped() async {
   }
 }
 
-// ✅ طلب إذن المنبهات الدقيقة باستخدام permission_handler
+// ✅ طلب إذن المنبهات الدقيقة
 Future<void> checkAndRequestExactAlarmPermission() async {
   if (!Platform.isAndroid) return;
   try {
@@ -274,6 +273,7 @@ Future<void> scheduleDeadMansSwitchSystemAlarm() async {
       onDeadMansSwitchExactAlarmCallback,
       exact: true,
       wakeup: true,
+      allowWhileIdle: true, // ✅ ضروري للعمل في السبات
       rescheduleOnReboot: true,
     );
     await _recordDmsTrace(
@@ -297,6 +297,7 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
     await prefs.reload();
     final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
     final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
+    
     if (!enabled || deadlineMs == null) {
       await _recordDmsTrace('alarm_ignored_not_enabled');
       return;
@@ -305,7 +306,9 @@ Future<void> onDeadMansSwitchExactAlarmCallback() async {
     await _reviveBackgroundServiceIfStopped();
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (nowMs < deadlineMs) {
+    
+    // ✅ هامش أمان: ثانية واحدة فقط لمنع التنفيذ المبكر
+    if (nowMs < deadlineMs - 1000) {
       final remMs = deadlineMs - nowMs;
       await _recordDmsTrace('alarm_too_early_rem_${remMs}ms');
       await scheduleDeadMansSwitchSystemAlarm();
@@ -378,19 +381,15 @@ Future<bool> onIosBackgroundFetch(ServiceInstance service) async {
   return true;
 }
 
+// ✅ دالة الخدمة: لا تحتوي على Timer.periodic
 @pragma('vm:entry-point')
 void onDeadMansSwitchServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
   await _ensureDmsNotificationChannel();
   await _recordDmsTrace('foreground_service_started');
 
-  final httpClient = http.Client();
-  Timer? watchdogTimer;
-
   service.on('stopService').listen((event) async {
     await _recordDmsTrace('explicit_stop_requested');
-    watchdogTimer?.cancel();
-    httpClient.close();
     await service.stopSelf();
   });
 
@@ -408,35 +407,25 @@ void onDeadMansSwitchServiceStart(ServiceInstance service) async {
     await scheduleDeadMansSwitchSystemAlarm();
   });
 
-  Future<void> tick() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
+  // ✅ عند بدء الخدمة، نتحقق فقط إذا كان الوقت قد حان (لحالة إعادة التشغيل)
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
+  final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
 
-      final enabled = prefs.getBool(DmsPrefsKeys.enabled) ?? false;
-      final deadlineMs = prefs.getInt(DmsPrefsKeys.deadlineMs);
-
-      if (!enabled || deadlineMs == null) return;
-
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      
-      // ✅ فحص آمن: إذا كان الوقت قد حان، نفذ SOS (شبكة أمان إضافية)
-      if (nowMs >= deadlineMs) {
-        await _recordDmsTrace('watchdog_deadline_reached');
-        await _executeDeadlineSos(prefs, httpClient, service);
-        await scheduleDeadMansSwitchSystemAlarm();
+  if (enabled && deadlineMs != null) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs >= deadlineMs) {
+      await _recordDmsTrace('service_started_deadline_passed');
+      final client = http.Client();
+      try {
+        await _executeDeadlineSos(prefs, client, service);
+      } finally {
+        client.close();
       }
-    } catch (e) {
-      debugPrint('[DMS] watchdog tick error: $e');
-      await _recordDmsTrace('watchdog_tick_error:$e');
     }
+    await scheduleDeadMansSwitchSystemAlarm();
   }
-
-  await tick();
-  // ✅ نستخدم مؤقتاً كل 30 ثانية لتقليل استهلاك البطارية
-  watchdogTimer = Timer.periodic(_kWatchdogTickInterval, (_) async {
-    await tick();
-  });
 }
 
 Future<void> _executeDeadlineSos(
@@ -455,10 +444,16 @@ Future<void> _executeDeadlineSos(
     final now = DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
 
-    if (!enabled || deadlineMs == null || nowMs < deadlineMs) {
-      await _recordDmsTrace(
-        'sos_blocked_early_or_disabled_rem_${deadlineMs != null ? (deadlineMs - nowMs) : -1}ms',
-      );
+    // حارس صارم: لا تنفيذ إلا إذا حان الوقت
+    if (!enabled || deadlineMs == null) {
+      await _recordDmsTrace('sos_blocked_disabled');
+      return;
+    }
+
+    if (nowMs < deadlineMs - 1000) {
+      final remMs = deadlineMs - nowMs;
+      await _recordDmsTrace('sos_blocked_early_rem_${remMs}ms');
+      await scheduleDeadMansSwitchSystemAlarm();
       return;
     }
 
@@ -540,7 +535,6 @@ Future<void> _executeDeadlineSos(
 
     await _recordDmsTrace('sos_executed_count_$newCount');
 
-    // ✅ استخدم إشعار الطوارئ الصاخب
     await _showDmsAlertNotification(
       title: 'نداء استغاثة DMS (#$newCount)',
       body: lat != null && lng != null
@@ -549,8 +543,6 @@ Future<void> _executeDeadlineSos(
     );
 
     if (service != null) {
-      // ✅ تحديث الإشعار الأمامي (إذا كان الخدمة نشطة) ليظهر الحالة
-      // لكننا نستخدم الإشعار الصاخب الأساسي أعلاه.
       service.invoke('dmsBroadcastTriggered', {
         'broadcastCount': newCount,
         'triggeredAt': now.toIso8601String(),
