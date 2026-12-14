@@ -321,7 +321,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
             ),
       };
 
-      // محاولة استخراج قائمة أصدقاء مخزّنة محلياً إن وجدت
       for (final key in prefs.getKeys()) {
         final lower = key.toLowerCase();
         if (key == _prefDmsFriendsListKey) continue;
@@ -361,7 +360,6 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
         }
       }
 
-      // محاولة جلب الأصدقاء من Firestore (مجموعة friend_messages أو friends)
       if (uid.isNotEmpty) {
         try {
           final fs = FirebaseFirestore.instance;
@@ -456,13 +454,13 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
           _selectedDmsFriends.where((f) => f.enabled).toList();
       if (activeFriends.isNotEmpty) {
         await prefs.setString(
-            DmsPrefsKeys.targetFriendId, activeFriends.first.friendId);
+            'dms_target_friend_id', activeFriends.first.friendId);
         await prefs.setString(
-            DmsPrefsKeys.targetFriendName, activeFriends.first.friendName);
+            'dms_target_friend_name', activeFriends.first.friendName);
       }
       if (_resolvedUserId.isNotEmpty) {
-        await prefs.setString(DmsPrefsKeys.senderId, _resolvedUserId);
-        await prefs.setString(DmsPrefsKeys.senderName, _resolvedUserName);
+        await prefs.setString('dms_sender_id', _resolvedUserId);
+        await prefs.setString('dms_sender_name', _resolvedUserName);
       }
 
       if (_cycleDeadline != null) {
@@ -681,7 +679,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('اغلاق', style: TextStyle(color: Colors.white60)),
+                child: const Text('اغلاق',
+                    style: TextStyle(color: Colors.white60)),
               ),
             ],
           ),
@@ -782,8 +781,9 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
     }
 
     final senderId = _resolvedUserId.trim().toUpperCase();
-    final senderName =
-        _resolvedUserName.trim().isNotEmpty ? _resolvedUserName.trim() : 'مستخدم';
+    final senderName = _resolvedUserName.trim().isNotEmpty
+        ? _resolvedUserName.trim()
+        : 'مستخدم';
     final now = DateTime.now();
     int sentCount = 0;
 
@@ -1702,14 +1702,16 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
               padding: EdgeInsets.symmetric(vertical: 6),
               child: Text(
                 'لم تقم باختيار اصدقاء بعد. اضغط اضافة لاختيار صديق من قائمة اصدقائك (بحد اقصى 10 اصدقاء) ويمكنك غلق الميزة عن اي منهم.',
-                style: TextStyle(color: Colors.white54, fontSize: 12.5, height: 1.45),
+                style: TextStyle(
+                    color: Colors.white54, fontSize: 12.5, height: 1.45),
               ),
             )
           else
             ..._selectedDmsFriends.map(
               (friend) => Container(
                 margin: const EdgeInsets.only(top: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: _surfaceColor,
                   borderRadius: BorderRadius.circular(12),
@@ -1728,7 +1730,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
                           Text(
                             friend.friendName,
                             style: TextStyle(
-                              color: friend.enabled ? Colors.white : Colors.white54,
+                              color:
+                                  friend.enabled ? Colors.white : Colors.white54,
                               fontSize: 13.5,
                               fontWeight: FontWeight.bold,
                             ),
@@ -1921,7 +1924,8 @@ class _DeadMansSwitchScreenState extends State<DeadMansSwitchScreen>
             ),
           ),
           ClipRRect(
-            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
+            borderRadius:
+                const BorderRadius.vertical(bottom: Radius.circular(18)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
