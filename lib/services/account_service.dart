@@ -1,12 +1,36 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/user_account.dart';
+
+enum PinVerifyStatus { success, wrong, locked, noAccount }
+
+class PinVerifyResult {
+  final PinVerifyStatus status;
+  final int remainingAttempts;
+  final Duration lockDuration;
+
+  const PinVerifyResult._(
+    this.status, {
+    this.remainingAttempts = 0,
+    this.lockDuration = Duration.zero,
+  });
+
+  const PinVerifyResult.success() : this._(PinVerifyStatus.success);
+  const PinVerifyResult.noAccount() : this._(PinVerifyStatus.noAccount);
+
+  PinVerifyResult.wrong({required int remainingAttempts})
+      : this._(PinVerifyStatus.wrong, remainingAttempts: remainingAttempts);
+
+  PinVerifyResult.locked(Duration d)
+      : this._(PinVerifyStatus.locked, lockDuration: d);
+
+  bool get isSuccess => status == PinVerifyStatus.success;
+}
 
 class AccountService {
   AccountService._();
@@ -47,7 +71,7 @@ class AccountService {
   Future<UserAccount> createAccountOnce({
     required String displayName,
     required String pin,
-    String? avatarBase64, // ✅ جديد: صورة الحساب
+    String? avatarBase64,
   }) async {
     final existing = await loadExistingAccount();
     if (existing != null) return existing;
@@ -64,7 +88,7 @@ class AccountService {
 
     final deviceLockId = await _getOrCreateDeviceLockId();
     final salt = _randomCode(16);
-    final hash = await _hashPin(cleanedPin, salt); // ✅ PBKDF2
+    final hash = await _hashPin(cleanedPin, salt);
     final now = DateTime.now();
 
     final account = UserAccount(
@@ -84,16 +108,14 @@ class AccountService {
   }
 
   // ============================================================
-  // VERIFY PIN (مع Rate Limiting)
+  // VERIFY PIN
   // ============================================================
   Future<PinVerifyResult> verifyPin(String pin) async {
-    // 1) هل الحساب مقفل؟
     final lockedUntilStr = await _storage.read(key: _lockedUntilKey);
     if (lockedUntilStr != null) {
       final lockedUntil = DateTime.tryParse(lockedUntilStr);
       if (lockedUntil != null && DateTime.now().isBefore(lockedUntil)) {
-        final remaining = lockedUntil.difference(DateTime.now());
-        return PinVerifyResult.locked(remaining);
+        return PinVerifyResult.locked(lockedUntil.difference(DateTime.now()));
       } else {
         await _storage.delete(key: _lockedUntilKey);
         await _storage.write(key: _failedAttemptsKey, value: '0');
@@ -113,7 +135,6 @@ class AccountService {
       return const PinVerifyResult.success();
     }
 
-    // فشل → زد العداد
     final attemptsStr = await _storage.read(key: _failedAttemptsKey) ?? '0';
     final attempts = (int.tryParse(attemptsStr) ?? 0) + 1;
 
@@ -128,7 +149,7 @@ class AccountService {
     return PinVerifyResult.wrong(remainingAttempts: _maxFailedAttempts - attempts);
   }
 
-  /// نسخة مبسطة للتوافق مع الكود القديم
+  /// نسخة بسيطة ترجع bool (للتوافق مع الكود القديم إن وجد)
   Future<bool> verifyPinSimple(String pin) async {
     final result = await verifyPin(pin);
     return result.status == PinVerifyStatus.success;
@@ -168,7 +189,6 @@ class AccountService {
     return updated;
   }
 
-  /// تغيير الـ PIN (يتطلب الـ PIN الحالي)
   Future<bool> changePin({
     required String currentPin,
     required String newPin,
@@ -176,7 +196,6 @@ class AccountService {
     final account = await loadExistingAccount();
     if (account == null) return false;
 
-    // التحقق من الحالي
     final currentHash = await _hashPin(currentPin.trim(), account.pinSalt);
     if (currentHash != account.pinHash) return false;
 
@@ -206,8 +225,6 @@ class AccountService {
   // ============================================================
   // PRIVATE HELPERS
   // ============================================================
-
-  /// ✅ PBKDF2 بدلاً من SHA-256 (أقوى ضد brute-force)
   Future<String> _hashPin(String pin, String salt) async {
     final pbkdf2 = Pbkdf2(
       macAlgorithm: Hmac.sha256(),
@@ -245,39 +262,10 @@ class AccountService {
     return List.generate(length, (_) => chars[rand.nextInt(chars.length)]).join();
   }
 
-  /// مسح الحساب (للاختبار فقط)
   Future<void> clearAccount() async {
     await _storage.delete(key: _accountKey);
     await _storage.delete(key: _failedAttemptsKey);
     await _storage.delete(key: _lockedUntilKey);
     _cachedAccount = null;
   }
-}
-
-// ============================================================
-// PinVerifyResult
-// ============================================================
-enum PinVerifyStatus { success, wrong, locked, noAccount }
-
-class PinVerifyResult {
-  final PinVerifyStatus status;
-  final int remainingAttempts;
-  final Duration lockDuration;
-
-  const PinVerifyResult._(
-    this.status, {
-    this.remainingAttempts = 0,
-    this.lockDuration = Duration.zero,
-  });
-
-  const PinVerifyResult.success() : this._(PinVerifyStatus.success);
-  const PinVerifyResult.noAccount() : this._(PinVerifyStatus.noAccount);
-
-  PinVerifyResult.wrong({required int remainingAttempts})
-      : this._(PinVerifyStatus.wrong, remainingAttempts: remainingAttempts);
-
-  PinVerifyResult.locked(Duration d)
-      : this._(PinVerifyStatus.locked, lockDuration: d);
-
-  bool get isSuccess => status == PinVerifyStatus.success;
 }
