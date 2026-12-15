@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../main.dart';
 import '../models/user_account.dart';
@@ -42,29 +43,124 @@ class FriendRequestsService {
   static const String _reqPrefix = 'NS_FRIEND_REQ:';
   static const String _accPrefix = 'NS_FRIEND_ACC:';
 
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final List<FriendRequestItem> _incoming = [];
   final List<FriendRequestItem> _outgoing = [];
   final StreamController<void> _changesController =
       StreamController<void>.broadcast();
 
   StreamSubscription? _meshSubscription;
+  StreamSubscription<QuerySnapshot>>? _cloudInSub;
+  StreamSubscription<QuerySnapshot>>? _cloudOutSub;
   UserAccount? _currentAccount;
 
   Stream<void> get onChanges => _changesController.stream;
   List<FriendRequestItem> get incomingRequests => List.unmodifiable(_incoming);
   List<FriendRequestItem> get outgoingRequests => List.unmodifiable(_outgoing);
 
+  String _normId(String id) => id.trim().toUpperCase();
+
+  String _pairDocId(String a, String b) => '${_normId(a)}__${_normId(b)}';
+
+  FriendRequestStatus _parseStatus(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'accepted':
+        return FriendRequestStatus.accepted;
+      case 'rejected':
+        return FriendRequestStatus.rejected;
+      default:
+        return FriendRequestStatus.pending;
+    }
+  }
+
   void attachToMesh(UserAccount account) {
     _currentAccount = account;
-    if (_meshSubscription != null) return;
+    final me = _normId(account.userId);
 
+    _meshSubscription ??= _listenMesh();
+    _cloudInSub?.cancel();
+    _cloudOutSub?.cancel();
+
+    if (me.isEmpty) return;
+
+    _cloudInSub = _firestore
+        .collection('friend_requests')
+        .where('toUserId', isEqualTo: me)
+        .snapshots()
+        .listen((snap) {
+      for (final doc in snap.docs) {
+        final d = doc.data();
+        final fromId = _normId((d['fromUserId'] ?? '').toString());
+        final fromName = (d['fromUserName'] ?? fromId).toString().trim();
+        final toId = _normId((d['toUserId'] ?? '').toString());
+        if (fromId.isEmpty || fromId == me) continue;
+
+        final ms = d['sentAtMs'] is int
+            ? d['sentAtMs'] as int
+            : int.tryParse('${d['sentAtMs'] ?? 0}') ?? 0;
+
+        final item = FriendRequestItem(
+          fromUserId: fromId,
+          fromUserName: fromName.isNotEmpty ? fromName : fromId,
+          toUserId: toId,
+          status: _parseStatus((d['status'] ?? 'pending').toString()),
+          timestamp: ms > 0
+              ? DateTime.fromMillisecondsSinceEpoch(ms)
+              : DateTime.now(),
+        );
+
+        _incoming.removeWhere((r) => r.fromUserId == fromId);
+        _incoming.insert(0, item);
+      }
+      _changesController.add(null);
+    }, onError: (e) {
+      debugPrint('⚠️ FriendRequestsService incoming cloud error: $e');
+    });
+
+    _cloudOutSub = _firestore
+        .collection('friend_requests')
+        .where('fromUserId', isEqualTo: me)
+        .snapshots()
+        .listen((snap) {
+      for (final doc in snap.docs) {
+        final d = doc.data();
+        final fromId = _normId((d['fromUserId'] ?? '').toString());
+        final fromName = (d['fromUserName'] ?? fromId).toString().trim();
+        final toId = _normId((d['toUserId'] ?? '').toString());
+        if (toId.isEmpty || toId == me) continue;
+
+        final ms = d['sentAtMs'] is int
+            ? d['sentAtMs'] as int
+            : int.tryParse('${d['sentAtMs'] ?? 0}') ?? 0;
+
+        final item = FriendRequestItem(
+          fromUserId: fromId,
+          fromUserName: fromName.isNotEmpty ? fromName : fromId,
+          toUserId: toId,
+          status: _parseStatus((d['status'] ?? 'pending').toString()),
+          timestamp: ms > 0
+              ? DateTime.fromMillisecondsSinceEpoch(ms)
+              : DateTime.now(),
+        );
+
+        _outgoing.removeWhere((r) => r.toUserId == toId);
+        _outgoing.insert(0, item);
+      }
+      _changesController.add(null);
+    }, onError: (e) {
+      debugPrint('⚠️ FriendRequestsService outgoing cloud error: $e');
+    });
+  }
+
+  StreamSubscription? _listenMesh() {
     try {
       final dynamic net = meshNetwork;
-      _meshSubscription = (net.onMessage as Stream).listen((msg) {
-        _handleRawMessage(msg);
+      return (net.onMessage as Stream).listen((msg) {
+        unawaited(_handleRawMessage(msg));
       });
     } catch (e) {
       debugPrint('❌ FriendRequestsService listen error: $e');
+      return null;
     }
   }
 
@@ -75,28 +171,48 @@ class FriendRequestsService {
     final me = _currentAccount;
     if (me == null) return;
 
-    final cleanTarget = targetUserId.trim().toUpperCase();
-    if (cleanTarget.isEmpty || cleanTarget == me.userId.toUpperCase()) return;
+    final myId = _normId(me.userId);
+    final cleanTarget = _normId(targetUserId);
+    if (myId.isEmpty || cleanTarget.isEmpty || cleanTarget == myId) return;
 
+    final now = DateTime.now();
     final item = FriendRequestItem(
-      fromUserId: me.userId,
+      fromUserId: myId,
       fromUserName: me.displayName,
       toUserId: cleanTarget,
       status: FriendRequestStatus.pending,
-      timestamp: DateTime.now(),
+      timestamp: now,
     );
 
     _outgoing.removeWhere((r) => r.toUserId == cleanTarget);
     _outgoing.insert(0, item);
     _changesController.add(null);
 
+    try {
+      await _firestore
+          .collection('friend_requests')
+          .doc(_pairDocId(myId, cleanTarget))
+          .set({
+        'id': _pairDocId(myId, cleanTarget),
+        'fromUserId': myId,
+        'fromUserName': me.displayName,
+        'toUserId': cleanTarget,
+        'suggestedName': suggestedName.trim(),
+        'status': 'pending',
+        'sentAtMs': now.millisecondsSinceEpoch,
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true)).timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('⚠️ Friend request cloud write error: $e');
+    }
+
     final envelope = jsonEncode({
       'type': 'friend_request',
-      'fromUserId': me.userId,
+      'fromUserId': myId,
       'fromUserName': me.displayName,
       'toUserId': cleanTarget,
       'suggestedName': suggestedName.trim(),
-      'sentAt': DateTime.now().toIso8601String(),
+      'sentAt': now.toIso8601String(),
     });
 
     await _rawSend('$_reqPrefix$envelope');
@@ -106,15 +222,19 @@ class FriendRequestsService {
     final me = _currentAccount;
     if (me == null) return;
 
+    final myId = _normId(me.userId);
+    final peerId = _normId(request.fromUserId);
+    if (myId.isEmpty || peerId.isEmpty) return;
+
     await ContactsService.instance.addOrUpdateContact(
-      ownerUserId: me.userId,
-      friendId: request.fromUserId,
+      ownerUserId: myId,
+      friendId: peerId,
       displayName: request.fromUserName,
       isTrusted: true,
     );
 
     final index = _incoming.indexWhere(
-      (r) => r.fromUserId == request.fromUserId && r.toUserId == request.toUserId,
+      (r) => _normId(r.fromUserId) == peerId && _normId(r.toUserId) == myId,
     );
     if (index != -1) {
       _incoming[index] = _incoming[index].copyWith(
@@ -123,26 +243,88 @@ class FriendRequestsService {
     }
     _changesController.add(null);
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    try {
+      final batch = _firestore.batch();
+      batch.set(
+        _firestore.collection('friend_requests').doc(_pairDocId(peerId, myId)),
+        {
+          'status': 'accepted',
+          'respondedAtMs': nowMs,
+        },
+        SetOptions(merge: true),
+      );
+      batch.set(
+        _firestore
+            .collection('users')
+            .doc(myId)
+            .collection('friends')
+            .doc(peerId),
+        {
+          'friendId': peerId,
+          'friendName': request.fromUserName,
+          'status': 'accepted',
+          'acceptedAtMs': nowMs,
+        },
+        SetOptions(merge: true),
+      );
+      batch.set(
+        _firestore
+            .collection('users')
+            .doc(peerId)
+            .collection('friends')
+            .doc(myId),
+        {
+          'friendId': myId,
+          'friendName': me.displayName,
+          'status': 'accepted',
+          'acceptedAtMs': nowMs,
+        },
+        SetOptions(merge: true),
+      );
+      await batch.commit().timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('⚠️ Friend accept cloud batch error: $e');
+    }
+
     final envelope = jsonEncode({
       'type': 'friend_accept',
-      'fromUserId': me.userId,
+      'fromUserId': myId,
       'fromUserName': me.displayName,
-      'toUserId': request.fromUserId,
+      'toUserId': peerId,
       'acceptedAt': DateTime.now().toIso8601String(),
     });
 
     await _rawSend('$_accPrefix$envelope');
   }
 
-  void rejectRequest(FriendRequestItem request) {
+  Future<void> rejectRequest(FriendRequestItem request) async {
+    final me = _currentAccount;
+    final myId = _normId(me?.userId ?? request.toUserId);
+    final peerId = _normId(request.fromUserId);
+
     final index = _incoming.indexWhere(
-      (r) => r.fromUserId == request.fromUserId && r.toUserId == request.toUserId,
+      (r) => _normId(r.fromUserId) == peerId && _normId(r.toUserId) == myId,
     );
     if (index != -1) {
       _incoming[index] = _incoming[index].copyWith(
         status: FriendRequestStatus.rejected,
       );
       _changesController.add(null);
+    }
+
+    if (myId.isNotEmpty && peerId.isNotEmpty) {
+      try {
+        await _firestore
+            .collection('friend_requests')
+            .doc(_pairDocId(peerId, myId))
+            .set({
+          'status': 'rejected',
+          'respondedAtMs': DateTime.now().millisecondsSinceEpoch,
+        }, SetOptions(merge: true)).timeout(const Duration(seconds: 6));
+      } catch (e) {
+        debugPrint('⚠️ Friend reject cloud update error: $e');
+      }
     }
   }
 
@@ -163,20 +345,21 @@ class FriendRequestsService {
     final me = _currentAccount;
     if (me == null || msg == null) return;
 
+    final myId = _normId(me.userId);
     final String payload = (msg.payload ?? '').toString();
     if (payload.startsWith(_reqPrefix)) {
       try {
         final data = jsonDecode(payload.substring(_reqPrefix.length))
             as Map<String, dynamic>;
-        final toUserId = (data['toUserId'] ?? '').toString().toUpperCase();
-        if (toUserId != me.userId.toUpperCase()) return;
+        final toUserId = _normId((data['toUserId'] ?? '').toString());
+        if (toUserId != myId) return;
 
         final fromUserId =
-            (data['fromUserId'] ?? msg.senderId ?? '').toString().toUpperCase();
+            _normId((data['fromUserId'] ?? msg.senderId ?? '').toString());
         final fromUserName =
             (data['fromUserName'] ?? msg.senderName ?? 'صديق').toString();
 
-        if (fromUserId.isEmpty || fromUserId == me.userId.toUpperCase()) return;
+        if (fromUserId.isEmpty || fromUserId == myId) return;
 
         final item = FriendRequestItem(
           fromUserId: fromUserId,
@@ -186,7 +369,7 @@ class FriendRequestsService {
           timestamp: DateTime.now(),
         );
 
-        _incoming.removeWhere((r) => r.fromUserId == fromUserId);
+        _incoming.removeWhere((r) => _normId(r.fromUserId) == fromUserId);
         _incoming.insert(0, item);
         _changesController.add(null);
       } catch (e) {
@@ -196,24 +379,25 @@ class FriendRequestsService {
       try {
         final data = jsonDecode(payload.substring(_accPrefix.length))
             as Map<String, dynamic>;
-        final toUserId = (data['toUserId'] ?? '').toString().toUpperCase();
-        if (toUserId != me.userId.toUpperCase()) return;
+        final toUserId = _normId((data['toUserId'] ?? '').toString());
+        if (toUserId != myId) return;
 
         final fromUserId =
-            (data['fromUserId'] ?? msg.senderId ?? '').toString().toUpperCase();
+            _normId((data['fromUserId'] ?? msg.senderId ?? '').toString());
         final fromUserName =
             (data['fromUserName'] ?? msg.senderName ?? 'صديق').toString();
 
         if (fromUserId.isEmpty) return;
 
         await ContactsService.instance.addOrUpdateContact(
-          ownerUserId: me.userId,
+          ownerUserId: myId,
           friendId: fromUserId,
           displayName: fromUserName,
           isTrusted: true,
         );
 
-        final outIndex = _outgoing.indexWhere((r) => r.toUserId == fromUserId);
+        final outIndex =
+            _outgoing.indexWhere((r) => _normId(r.toUserId) == fromUserId);
         if (outIndex != -1) {
           _outgoing[outIndex] = _outgoing[outIndex].copyWith(
             status: FriendRequestStatus.accepted,
