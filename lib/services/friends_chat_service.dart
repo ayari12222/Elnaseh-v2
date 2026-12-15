@@ -260,7 +260,7 @@ class FriendsChatService {
   }
 }
 
-class FriendChatScreen extends StatefulWidget {
+class FriendChatScreenWidget extends StatefulWidget {
   final Map session;
   final dynamic friend;
   final String? ownerUserId;
@@ -269,7 +269,7 @@ class FriendChatScreen extends StatefulWidget {
   final String? friendName;
   final String? openedPin;
 
-  const FriendChatScreen({
+  const FriendChatScreenWidget({
     super.key,
     this.session = const {},
     this.friend,
@@ -281,34 +281,32 @@ class FriendChatScreen extends StatefulWidget {
   });
 
   @override
-  State createState() => _FriendChatScreenState();
+  State createState() => _FriendChatScreenWidgetState();
 }
 
-extension FriendsChatScreenStateBridge on State {
-  Widget FriendsChatScreen({
-    Key? key,
-    Map session = const {},
-    dynamic friend,
-    String? ownerUserId,
-    String? ownerName,
-    String? friendUserId,
-    String? friendName,
-    String? openedPin,
-  }) {
-    return FriendChatScreen(
-      key: key,
-      session: session,
-      friend: friend,
-      ownerUserId: ownerUserId,
-      ownerName: ownerName,
-      friendUserId: friendUserId,
-      friendName: friendName,
-      openedPin: openedPin,
-    );
-  }
+Widget FriendsChatScreen({
+  Key? key,
+  Map session = const {},
+  dynamic friend,
+  String? ownerUserId,
+  String? ownerName,
+  String? friendUserId,
+  String? friendName,
+  String? openedPin,
+}) {
+  return FriendChatScreenWidget(
+    key: key,
+    session: session,
+    friend: friend,
+    ownerUserId: ownerUserId,
+    ownerName: ownerName,
+    friendUserId: friendUserId,
+    friendName: friendName,
+    openedPin: openedPin,
+  );
 }
 
-class _FriendChatScreenState extends State {
+class _FriendChatScreenWidgetState extends State {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
