@@ -50,8 +50,8 @@ class FriendRequestsService {
       StreamController<void>.broadcast();
 
   StreamSubscription? _meshSubscription;
-  StreamSubscription<QuerySnapshot>>? _cloudInSub;
-  StreamSubscription<QuerySnapshot>>? _cloudOutSub;
+  StreamSubscription<QuerySnapshot>? _cloudInSub;
+  StreamSubscription<QuerySnapshot>? _cloudOutSub;
   UserAccount? _currentAccount;
 
   Stream<void> get onChanges => _changesController.stream;
@@ -114,7 +114,7 @@ class FriendRequestsService {
       }
       _changesController.add(null);
     }, onError: (e) {
-      debugPrint('⚠️ FriendRequestsService incoming cloud error: $e');
+      debugPrint('FriendRequestsService incoming cloud error: $e');
     });
 
     _cloudOutSub = _firestore
@@ -148,7 +148,7 @@ class FriendRequestsService {
       }
       _changesController.add(null);
     }, onError: (e) {
-      debugPrint('⚠️ FriendRequestsService outgoing cloud error: $e');
+      debugPrint('FriendRequestsService outgoing cloud error: $e');
     });
   }
 
@@ -159,7 +159,7 @@ class FriendRequestsService {
         unawaited(_handleRawMessage(msg));
       });
     } catch (e) {
-      debugPrint('❌ FriendRequestsService listen error: $e');
+      debugPrint('FriendRequestsService listen error: $e');
       return null;
     }
   }
@@ -203,7 +203,7 @@ class FriendRequestsService {
         'createdAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true)).timeout(const Duration(seconds: 8));
     } catch (e) {
-      debugPrint('⚠️ Friend request cloud write error: $e');
+      debugPrint('Friend request cloud write error: $e');
     }
 
     final envelope = jsonEncode({
@@ -284,7 +284,7 @@ class FriendRequestsService {
       );
       await batch.commit().timeout(const Duration(seconds: 8));
     } catch (e) {
-      debugPrint('⚠️ Friend accept cloud batch error: $e');
+      debugPrint('Friend accept cloud batch error: $e');
     }
 
     final envelope = jsonEncode({
@@ -323,7 +323,7 @@ class FriendRequestsService {
           'respondedAtMs': DateTime.now().millisecondsSinceEpoch,
         }, SetOptions(merge: true)).timeout(const Duration(seconds: 6));
       } catch (e) {
-        debugPrint('⚠️ Friend reject cloud update error: $e');
+        debugPrint('Friend reject cloud update error: $e');
       }
     }
   }
@@ -337,7 +337,7 @@ class FriendRequestsService {
         await net.send(payload);
       }
     } catch (e) {
-      debugPrint('❌ Friend request send error: $e');
+      debugPrint('Friend request send error: $e');
     }
   }
 
@@ -373,7 +373,7 @@ class FriendRequestsService {
         _incoming.insert(0, item);
         _changesController.add(null);
       } catch (e) {
-        debugPrint('❌ Parse incoming friend request error: $e');
+        debugPrint('Parse incoming friend request error: $e');
       }
     } else if (payload.startsWith(_accPrefix)) {
       try {
@@ -405,7 +405,7 @@ class FriendRequestsService {
         }
         _changesController.add(null);
       } catch (e) {
-        debugPrint('❌ Parse friend accept error: $e');
+        debugPrint('Parse friend accept error: $e');
       }
     }
   }
