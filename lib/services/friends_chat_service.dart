@@ -1,9 +1,682 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../models/friend_direct_message.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/trusted_contact.dart';
-import '../services/friends_chat_service.dart';
+
+class FriendDirectMessage {
+  final String id;
+  final String senderId;
+  final String senderName;
+  final String receiverId;
+  final String text;
+  final DateTime sentAt;
+  final bool isOutgoing;
+  final bool isLiked;
+  final String? reaction;
+  final String? replyToId;
+  final String? replyToSender;
+  final String? replyToText;
+  final bool isPinned;
+  final bool isDeletedForMe;
+  final bool isUnsent;
+  final bool isRead;
+
+  const FriendDirectMessage({
+    required this.id,
+    required this.senderId,
+    required this.senderName,
+    required this.receiverId,
+    required this.text,
+    required this.sentAt,
+    required this.isOutgoing,
+    this.isLiked = false,
+    this.reaction,
+    this.replyToId,
+    this.replyToSender,
+    this.replyToText,
+    this.isPinned = false,
+    this.isDeletedForMe = false,
+    this.isUnsent = false,
+    this.isRead = false,
+  });
+
+  FriendDirectMessage copyWith({
+    bool? isLiked,
+    String? reaction,
+    bool clearReaction = false,
+    String? replyToId,
+    String? replyToSender,
+    String? replyToText,
+    bool? isPinned,
+    bool? isDeletedForMe,
+    bool? isUnsent,
+    bool? isRead,
+  }) {
+    return FriendDirectMessage(
+      id: id,
+      senderId: senderId,
+      senderName: senderName,
+      receiverId: receiverId,
+      text: text,
+      sentAt: sentAt,
+      isOutgoing: isOutgoing,
+      isLiked: isLiked ?? this.isLiked,
+      reaction: clearReaction ? null : (reaction ?? this.reaction),
+      replyToId: replyToId ?? this.replyToId,
+      replyToSender: replyToSender ?? this.replyToSender,
+      replyToText: replyToText ?? this.replyToText,
+      isPinned: isPinned ?? this.isPinned,
+      isDeletedForMe: isDeletedForMe ?? this.isDeletedForMe,
+      isUnsent: isUnsent ?? this.isUnsent,
+      isRead: isRead ?? this.isRead,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'senderId': senderId,
+        'senderName': senderName,
+        'receiverId': receiverId,
+        'text': text,
+        'sentAt': sentAt.toIso8601String(),
+        'isLiked': isLiked,
+        'reaction': reaction,
+        'replyToId': replyToId,
+        'replyToSender': replyToSender,
+        'replyToText': replyToText,
+        'isPinned': isPinned,
+        'isDeletedForMe': isDeletedForMe,
+        'isUnsent': isUnsent,
+        'isRead': isRead,
+      };
+
+  factory FriendDirectMessage.fromMap(
+    Map<String, dynamic> map, {
+    required String currentUserId,
+  }) {
+    final sender = (map['senderId'] ?? '').toString().trim().toUpperCase();
+    final receiver = (map['receiverId'] ?? '').toString().trim().toUpperCase();
+    final me = currentUserId.trim().toUpperCase();
+    final parsedDate =
+        DateTime.tryParse((map['sentAt'] ?? '').toString()) ?? DateTime.now();
+
+    final rawReaction = (map['reaction'] ?? '').toString().trim();
+    final likedFlag = map['isLiked'] == true || rawReaction == 'like';
+
+    return FriendDirectMessage(
+      id: (map['id'] ?? '').toString(),
+      senderId: sender,
+      senderName: (map['senderName'] ?? 'صديق').toString().trim(),
+      receiverId: receiver,
+      text: (map['text'] ?? '').toString(),
+      sentAt: parsedDate,
+      isOutgoing: sender == me,
+      isLiked: likedFlag,
+      reaction: rawReaction.isNotEmpty
+          ? rawReaction
+          : (likedFlag ? 'like' : null),
+      replyToId: (map['replyToId'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToId'] ?? '').toString().trim(),
+      replyToSender: (map['replyToSender'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToSender'] ?? '').toString().trim(),
+      replyToText: (map['replyToText'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToText'] ?? '').toString().trim(),
+      isPinned: map['isPinned'] == true,
+      isDeletedForMe: map['isDeletedForMe'] == true,
+      isUnsent: map['isUnsent'] == true,
+      isRead: map['isRead'] == true,
+    );
+  }
+}
+
+class FriendsChatService {
+  FriendsChatService._();
+  static final FriendsChatService instance = FriendsChatService._();
+
+  static const String _storagePrefix = 'elnaseh_friend_chat_v1_';
+  static const String _metaPrefix = 'elnaseh_friend_chat_meta_v1_';
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final StreamController<String> _threadUpdatesController =
+      StreamController<String>.broadcast();
+
+  Stream<String> get onThreadUpdated => _threadUpdatesController.stream;
+
+  String buildThreadId(String userA, String userB) {
+    final cleanA = userA.trim().toUpperCase();
+    final cleanB = userB.trim().toUpperCase();
+    final sorted = [cleanA, cleanB]..sort();
+    return '${sorted[0]}__${sorted[1]}';
+  }
+
+  String _prefsKey(String ownerId, String friendId) {
+    return '$_storagePrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
+  }
+
+  String _metaKey(String ownerId, String friendId) {
+    return '$_metaPrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
+  }
+
+  Future> loadThreadPreferences({
+    required String ownerUserId,
+    required String friendUserId,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_metaKey(ownerUserId, friendUserId));
+      if (raw == null || raw.trim().isEmpty) {
+        return {
+          'bubbleColor': 0xFF1E88E5,
+          'muted': false,
+          'pinnedTop': false,
+        };
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return {
+          'bubbleColor': decoded['bubbleColor'] is int
+              ? decoded['bubbleColor'] as int
+              : 0xFF1E88E5,
+          'muted': decoded['muted'] == true,
+          'pinnedTop': decoded['pinnedTop'] == true,
+        };
+      }
+    } catch (_) {}
+    return {
+      'bubbleColor': 0xFF1E88E5,
+      'muted': false,
+      'pinnedTop': false,
+    };
+  }
+
+  Future<void> saveThreadPreferences({
+    required String ownerUserId,
+    required String friendUserId,
+    required int bubbleColor,
+    required bool muted,
+    required bool pinnedTop,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _metaKey(ownerUserId, friendUserId),
+        jsonEncode({
+          'bubbleColor': bubbleColor,
+          'muted': muted,
+          'pinnedTop': pinnedTop,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  List<FriendDirectMessage> _parseMessagesList(
+    String raw, {
+    required String ownerUserId,
+  }) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+
+    final list = <FriendDirectMessage>[];
+    for (final item in decoded) {
+      if (item is Map) {
+        final normalizedMap = <String, dynamic>{};
+        item.forEach((k, v) {
+          normalizedMap['$k'] = v;
+        });
+        list.add(
+          FriendDirectMessage.fromMap(
+            normalizedMap,
+            currentUserId: ownerUserId,
+          ),
+        );
+      }
+    }
+    return list;
+  }
+
+  Future<List<FriendDirectMessage>> loadLocalMessages({
+    required String ownerUserId,
+    required String friendUserId,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsKey(ownerUserId, friendUserId));
+      if (raw == null || raw.trim().isEmpty) return const [];
+
+      final list = _parseMessagesList(raw, ownerUserId: ownerUserId)
+          .where((m) => !m.isDeletedForMe)
+          .toList()
+        ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
+
+      return list;
+    } catch (e) {
+      debugPrint('FriendsChatService.loadLocalMessages error: $e');
+      return const [];
+    }
+  }
+
+  Future<void> _saveLocalMessages({
+    required String ownerUserId,
+    required String friendUserId,
+    required List<FriendDirectMessage> messages,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = jsonEncode(messages.map((m) => m.toMap()).toList());
+      await prefs.setString(_prefsKey(ownerUserId, friendUserId), encoded);
+    } catch (e) {
+      debugPrint('FriendsChatService._saveLocalMessages error: $e');
+    }
+  }
+
+  Stream<List<FriendDirectMessage>> watchCloudMessages({
+    required String ownerUserId,
+    required String friendUserId,
+  }) {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+    final threadId = buildThreadId(me, peer);
+
+    return _firestore
+        .collection('friend_messages')
+        .where('threadId', isEqualTo: threadId)
+        .limit(120)
+        .snapshots()
+        .asyncMap((snap) async {
+      final localList = await loadLocalMessages(
+        ownerUserId: me,
+        friendUserId: peer,
+      );
+      final localDeletedIds = localList
+          .where((m) => m.isDeletedForMe)
+          .map((m) => m.id)
+          .toSet();
+
+      final list = <FriendDirectMessage>[];
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final sId = (data['senderId'] ?? '').toString().trim().toUpperCase();
+        final rId = (data['receiverId'] ?? '').toString().trim().toUpperCase();
+        final isBetweenUs =
+            (sId == me && rId == peer) || (sId == peer && rId == me);
+        if (!isBetweenUs) continue;
+
+        final msgId = (data['id'] ?? doc.id).toString();
+        if (localDeletedIds.contains(msgId)) continue;
+
+        final ms = data['sentAtMs'] is int
+            ? data['sentAtMs'] as int
+            : int.tryParse('${data['sentAtMs'] ?? 0}') ?? 0;
+        final sentDate = ms > 0
+            ? DateTime.fromMillisecondsSinceEpoch(ms)
+            : (DateTime.tryParse((data['sentAtIso'] ?? '').toString()) ??
+                DateTime.now());
+
+        list.add(
+          FriendDirectMessage.fromMap(
+            {
+              'id': msgId,
+              'senderId': sId,
+              'senderName': data['senderName'],
+              'receiverId': rId,
+              'text': data['text'],
+              'sentAt': sentDate.toIso8601String(),
+              'isLiked': data['isLiked'] == true,
+              'reaction': data['reaction'],
+              'replyToId': data['replyToId'],
+              'replyToSender': data['replyToSender'],
+              'replyToText': data['replyToText'],
+              'isPinned': data['isPinned'] == true,
+              'isUnsent': data['isUnsent'] == true,
+              'isRead': data['isRead'] == true,
+            },
+            currentUserId: me,
+          ),
+        );
+      }
+
+      list.sort((a, b) => a.sentAt.compareTo(b.sentAt));
+
+      if (list.isNotEmpty) {
+        unawaited(
+          _saveLocalMessages(
+            ownerUserId: me,
+            friendUserId: peer,
+            messages: list,
+          ),
+        );
+      }
+      return list;
+    });
+  }
+
+  String? validateSendConditions({
+    required String text,
+    required TrustedContact friend,
+    required bool allowMessages,
+    required bool messagesFromFriendsOnly,
+    required List<String> blockedUsers,
+  }) {
+    if (text.trim().isEmpty) return 'اكتب نص الرسالة أولا';
+    if (!allowMessages) return 'استقبال وإرسال الرسائل متوقف في الإعدادات';
+
+    final normalizedFriendId = friend.friendId.trim().toUpperCase();
+    final normalizedFriendName = friend.displayName.trim().toLowerCase();
+
+    final isBlocked = blockedUsers.any((b) {
+      final cleanB = b.trim();
+      return cleanB.toUpperCase() == normalizedFriendId ||
+          cleanB.toLowerCase() == normalizedFriendName;
+    });
+    if (isBlocked) return 'هذا المستخدم موجود في قائمة الحظر';
+
+    if (messagesFromFriendsOnly && !friend.isTrusted) {
+      return 'تم تقييد الرسائل لتكون للأصدقاء الموثوقين فقط';
+    }
+
+    return null;
+  }
+
+  Future<bool> sendMessageToFriend({
+    required String ownerUserId,
+    required String ownerName,
+    required TrustedContact friend,
+    required String text,
+    required bool allowMessages,
+    required bool messagesFromFriendsOnly,
+    required List<String> blockedUsers,
+    FriendDirectMessage? replyTo,
+  }) async {
+    final validationError = validateSendConditions(
+      text: text,
+      friend: friend,
+      allowMessages: allowMessages,
+      messagesFromFriendsOnly: messagesFromFriendsOnly,
+      blockedUsers: blockedUsers,
+    );
+    if (validationError != null) return false;
+
+    final cleanText = text.trim();
+    final normalizedFriendId = friend.friendId.trim().toUpperCase();
+    final now = DateTime.now();
+    final msgId = '${now.microsecondsSinceEpoch}';
+    final cleanOwnerId = ownerUserId.trim().toUpperCase();
+    final cleanOwnerName =
+        ownerName.trim().isNotEmpty ? ownerName.trim() : 'مستخدم';
+    final threadId = buildThreadId(cleanOwnerId, normalizedFriendId);
+
+    final replySender = replyTo == null
+        ? null
+        : (replyTo.isOutgoing ? cleanOwnerName : replyTo.senderName);
+    final replyText = replyTo == null
+        ? null
+        : (replyTo.isUnsent ? 'تم سحب الرسالة' : replyTo.text);
+
+    final localMsg = FriendDirectMessage(
+      id: msgId,
+      senderId: cleanOwnerId,
+      senderName: cleanOwnerName,
+      receiverId: normalizedFriendId,
+      text: cleanText,
+      sentAt: now,
+      isOutgoing: true,
+      isLiked: false,
+      replyToId: replyTo?.id,
+      replyToSender: replySender,
+      replyToText: replyText,
+    );
+
+    final existing = List<FriendDirectMessage>.from(
+      await loadLocalMessages(
+        ownerUserId: cleanOwnerId,
+        friendUserId: normalizedFriendId,
+      ),
+    )..add(localMsg);
+
+    await _saveLocalMessages(
+      ownerUserId: cleanOwnerId,
+      friendUserId: normalizedFriendId,
+      messages: existing,
+    );
+    _threadUpdatesController.add(threadId);
+
+    try {
+      await _firestore.collection('friend_messages').doc(msgId).set({
+        'id': msgId,
+        'threadId': threadId,
+        'senderId': cleanOwnerId,
+        'senderName': cleanOwnerName,
+        'receiverId': normalizedFriendId,
+        'receiverName': friend.displayName,
+        'text': cleanText,
+        'isRead': false,
+        'isLiked': false,
+        'reaction': null,
+        'replyToId': replyTo?.id,
+        'replyToSender': replySender,
+        'replyToText': replyText,
+        'isPinned': false,
+        'isUnsent': false,
+        'sentAtMs': now.millisecondsSinceEpoch,
+        'sentAtIso': now.toUtc().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      }).timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('FriendsChatService cloud sync queued/skipped: $e');
+    }
+
+    return true;
+  }
+
+  Future<void> setMessageReaction({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required String? reaction,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+    final cleanReaction =
+        (reaction != null && reaction.trim().isNotEmpty) ? reaction.trim() : null;
+    final liked = cleanReaction == 'like';
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map(
+          (m) => m.id == messageId
+              ? m.copyWith(
+                  reaction: cleanReaction,
+                  clearReaction: cleanReaction == null,
+                  isLiked: liked,
+                )
+              : m,
+        )
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore.collection('friend_messages').doc(messageId).set({
+        'reaction': cleanReaction,
+        'isLiked': liked,
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('FriendsChatService setMessageReaction error: $e');
+    }
+  }
+
+  Future<void> toggleMessageLike({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required bool nextLiked,
+  }) async {
+    await setMessageReaction(
+      ownerUserId: ownerUserId,
+      friendUserId: friendUserId,
+      messageId: messageId,
+      reaction: nextLiked ? 'like' : null,
+    );
+  }
+
+  Future<void> togglePinMessage({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required bool nextPinned,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map((m) => m.id == messageId ? m.copyWith(isPinned: nextPinned) : m)
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore
+          .collection('friend_messages')
+          .doc(messageId)
+          .set({'isPinned': nextPinned}, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('FriendsChatService togglePinMessage error: $e');
+    }
+  }
+
+  Future<void> deleteMessageForMe({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefsKey(me, peer));
+    if (raw != null && raw.trim().isNotEmpty) {
+      try {
+        final updated = _parseMessagesList(raw, ownerUserId: me)
+            .map(
+              (m) => m.id == messageId ? m.copyWith(isDeletedForMe: true) : m,
+            )
+            .toList();
+        await prefs.setString(
+          _prefsKey(me, peer),
+          jsonEncode(updated.map((m) => m.toMap()).toList()),
+        );
+      } catch (e) {
+        debugPrint('FriendsChatService deleteMessageForMe local error: $e');
+      }
+    }
+  }
+
+  Future<void> unsendMessage({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map(
+          (m) => m.id == messageId
+              ? m.copyWith(
+                  isUnsent: true,
+                  isPinned: false,
+                  clearReaction: true,
+                  isLiked: false,
+                )
+              : m,
+        )
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore.collection('friend_messages').doc(messageId).set({
+        'isUnsent': true,
+        'isPinned': false,
+        'reaction': null,
+        'isLiked': false,
+        'text': '',
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('FriendsChatService unsendMessage error: $e');
+    }
+  }
+
+  Future<void> retryUnsentMessages({
+    required String ownerUserId,
+    required String friendUserId,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+    if (me.isEmpty || peer.isEmpty) {
+      return;
+    }
+
+    final list = await loadLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+    );
+    for (final m in list) {
+      if (!m.isOutgoing || m.isUnsent) continue;
+      try {
+        await _firestore.collection('friend_messages').doc(m.id).set({
+          'id': m.id,
+          'threadId': buildThreadId(me, peer),
+          'senderId': m.senderId,
+          'senderName': m.senderName,
+          'receiverId': m.receiverId,
+          'text': m.text,
+          'isLiked': m.isLiked,
+          'reaction': m.reaction,
+          'replyToId': m.replyToId,
+          'replyToSender': m.replyToSender,
+          'replyToText': m.replyToText,
+          'isPinned': m.isPinned,
+          'sentAtMs': m.sentAt.millisecondsSinceEpoch,
+        }, SetOptions(merge: true));
+      } catch (_) {}
+    }
+  }
+}
+
+class _ReactionOption {
+  final String key;
+  final String label;
+  final IconData icon;
+
+  const _ReactionOption({
+    required this.key,
+    required this.label,
+    required this.icon,
+  });
+}
 
 class FriendsChatScreen extends StatefulWidget {
   final String ownerUserId;
@@ -28,13 +701,31 @@ class FriendsChatScreen extends StatefulWidget {
 }
 
 class _FriendsChatScreenState extends State<FriendsChatScreen> {
-  // ─── Design Tokens ───
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
-  static const List<String> _quickEmojis = ['❤️', '😂', '😭', '👍', '😡', '🤔'];
+  static const List<_ReactionOption> _quickReactions = [
+    _ReactionOption(key: 'like', label: 'إعجاب', icon: Icons.favorite),
+    _ReactionOption(
+      key: 'laugh',
+      label: 'مضحك',
+      icon: Icons.sentiment_satisfied_alt,
+    ),
+    _ReactionOption(
+      key: 'sad',
+      label: 'تأثر',
+      icon: Icons.sentiment_dissatisfied,
+    ),
+    _ReactionOption(key: 'agree', label: 'تأييد', icon: Icons.thumb_up),
+    _ReactionOption(
+      key: 'angry',
+      label: 'غضب',
+      icon: Icons.sentiment_very_dissatisfied,
+    ),
+    _ReactionOption(key: 'think', label: 'تفكير', icon: Icons.help_outline),
+  ];
   static const List<int> _bubbleColors = [
     0xFF1E88E5,
     0xFF6A1B9A,
@@ -42,12 +733,10 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     0xFF2E7D32,
   ];
 
-  // ─── Controllers ───
   final TextEditingController _msgCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  // ─── State ───
   List<FriendDirectMessage> _localMessages = const [];
   FriendDirectMessage? _replyingTo;
   int _lastRenderedCount = 0;
@@ -57,63 +746,20 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
   bool _searching = false;
   String _searchQuery = '';
   bool _isSending = false;
-  String? _restrictionMessage;
-  StreamSubscription<String>? _threadSub;
 
   @override
   void initState() {
     super.initState();
-    _recomputeRestriction();
     _loadCached();
     _loadThreadPrefs();
-    _markAsRead();
-    _retryPending();
-
-    _threadSub =
-        FriendsChatService.instance.onThreadUpdated.listen((threadId) {
-      final myThread = FriendsChatService.instance.buildThreadId(
-        widget.ownerUserId,
-        widget.friend.friendId,
-      );
-      if (threadId == myThread && mounted) _loadCached();
-    });
   }
 
-  @override
-  void dispose() {
-    _threadSub?.cancel();
-    _msgCtrl.dispose();
-    _searchCtrl.dispose();
-    _scrollCtrl.dispose();
-    super.dispose();
-  }
-
-  // ─── Init Helpers ───
-
-  void _recomputeRestriction() {
-    _restrictionMessage = FriendsChatService.instance.validateSendConditions(
-      text: 'check',
-      friend: widget.friend,
-      allowMessages: widget.allowMessages,
-      messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
-      blockedUsers: widget.blockedUsers,
-    );
-  }
-
-  Future<void> _markAsRead() async {
-    await FriendsChatService.instance.markIncomingAsRead(
-      ownerUserId: widget.ownerUserId,
-      friendUserId: widget.friend.friendId,
-    );
-  }
-
-  Future<void> _retryPending() async {
-    await FriendsChatService.instance.retryPendingMessages(
-      ownerUserId: widget.ownerUserId,
-      friendUserId: widget.friend.friendId,
-      ownerName: widget.ownerName,
-      friendName: widget.friend.displayName,
-    );
+  _ReactionOption? _findReaction(String? key) {
+    if (key == null || key.trim().isEmpty) return null;
+    for (final opt in _quickReactions) {
+      if (opt.key == key.trim()) return opt;
+    }
+    return null;
   }
 
   Future<void> _loadThreadPrefs() async {
@@ -123,8 +769,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
     if (!mounted) return;
     setState(() {
-      _bubbleColorValue =
-          (prefs['bubbleColor'] as int?) ?? _bubbleColorValue;
+      _bubbleColorValue = (prefs['bubbleColor'] as int?) ?? 0xFF1E88E5;
       _muted = prefs['muted'] == true;
       _pinnedTop = prefs['pinnedTop'] == true;
     });
@@ -159,14 +804,15 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
     if (!mounted) return;
     setState(() {
-      _localMessages = msgs.where((m) => !m.isDeletedForMe).toList();
+      _localMessages = msgs;
+      _lastRenderedCount = msgs.length;
     });
-    _scheduleScrollToBottom();
+    _scrollToBottom();
   }
 
-  void _scheduleScrollToBottom() {
+  void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (!_scrollCtrl.hasClients) return;
       _scrollCtrl.animateTo(
         _scrollCtrl.position.maxScrollExtent + 140,
         duration: const Duration(milliseconds: 240),
@@ -174,8 +820,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
       );
     });
   }
-
-  // ─── Formatting ───
 
   String _formatDateBadge(DateTime dt) {
     final now = DateTime.now();
@@ -195,8 +839,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
       SnackBar(content: Text(text), backgroundColor: bg),
     );
   }
-
-  // ─── Dropdown Menu ───
 
   Future<void> _openThreadDropdownMenu() async {
     if (!mounted) return;
@@ -248,7 +890,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                             onTap: () {
                               Navigator.pop(ctx);
                               _showNotice(
-                                  '${widget.friend.displayName} • ${widget.friend.friendId}');
+                                '${widget.friend.displayName} - ${widget.friend.friendId}',
+                              );
                             },
                           ),
                           _QuickActionCircle(
@@ -300,7 +943,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                       ),
                       SwitchListTile(
                         value: _muted,
-                        activeThumbColor: _accentCyan,
+                        activeColor: _accentCyan,
                         secondary: const Icon(
                           Icons.notifications_off_outlined,
                           color: _accentCyan,
@@ -316,7 +959,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                       ),
                       SwitchListTile(
                         value: _pinnedTop,
-                        activeThumbColor: _accentCyan,
+                        activeColor: _accentCyan,
                         secondary: const Icon(
                           Icons.push_pin_outlined,
                           color: _accentCyan,
@@ -358,8 +1001,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
   }
 
-  // ─── Send ───
-
   Future<void> _handleSend() async {
     final text = _msgCtrl.text.trim();
     if (_isSending) return;
@@ -388,7 +1029,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
         allowMessages: widget.allowMessages,
         messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
         blockedUsers: widget.blockedUsers,
-        cachedMessages: _localMessages,
         replyTo: currentReply,
       );
 
@@ -408,8 +1048,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
       if (mounted) setState(() => _isSending = false);
     }
   }
-
-  // ─── Message Actions ───
 
   Future<void> _openMessageActionSheet(FriendDirectMessage msg) async {
     if (!mounted) return;
@@ -443,8 +1081,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: _quickEmojis.map((emoji) {
-                          final selected = currentReaction == emoji;
+                        children: _quickReactions.map((opt) {
+                          final selected = currentReaction == opt.key;
                           return GestureDetector(
                             onTap: () async {
                               Navigator.pop(ctx);
@@ -453,12 +1091,12 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                 ownerUserId: widget.ownerUserId,
                                 friendUserId: widget.friend.friendId,
                                 messageId: msg.id,
-                                reaction: selected ? null : emoji,
+                                reaction: selected ? null : opt.key,
                               );
                               await _loadCached();
                             },
                             child: Container(
-                              padding: const EdgeInsets.all(6),
+                              padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
                                 color: selected
                                     ? Color(_bubbleColorValue)
@@ -466,9 +1104,10 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                     : Colors.transparent,
                                 shape: BoxShape.circle,
                               ),
-                              child: Text(
-                                emoji,
-                                style: const TextStyle(fontSize: 22),
+                              child: Icon(
+                                opt.icon,
+                                size: 20,
+                                color: selected ? _accentCyan : Colors.white70,
                               ),
                             ),
                           );
@@ -505,9 +1144,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   if (!msg.isUnsent)
                     ListTile(
                       leading: Icon(
-                        msg.isPinned
-                            ? Icons.push_pin
-                            : Icons.push_pin_outlined,
+                        msg.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
                         color: _accentCyan,
                       ),
                       title: Text(
@@ -547,7 +1184,10 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   ),
                   if (msg.isOutgoing && !msg.isUnsent)
                     ListTile(
-                      leading: const Icon(Icons.undo_rounded, color: _sosRed),
+                      leading: const Icon(
+                        Icons.undo_rounded,
+                        color: _sosRed,
+                      ),
                       title: const Text(
                         'سحب الرسالة',
                         style: TextStyle(
@@ -575,12 +1215,24 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
   }
 
-  // ─── Build ───
+  @override
+  void dispose() {
+    _msgCtrl.dispose();
+    _searchCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final activeBubbleColor = Color(_bubbleColorValue);
-    final activeRestriction = _restrictionMessage;
+    final activeRestriction = FriendsChatService.instance.validateSendConditions(
+      text: 'check',
+      friend: widget.friend,
+      allowMessages: widget.allowMessages,
+      messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
+      blockedUsers: widget.blockedUsers,
+    );
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -616,7 +1268,11 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   ],
                   if (_pinnedTop) ...[
                     const SizedBox(width: 4),
-                    const Icon(Icons.push_pin, color: _accentCyan, size: 14),
+                    const Icon(
+                      Icons.push_pin,
+                      color: _accentCyan,
+                      size: 14,
+                    ),
                   ],
                 ],
               ),
@@ -726,10 +1382,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   friendUserId: widget.friend.friendId,
                 ),
                 builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    debugPrint('Stream error: ${snapshot.error}');
-                  }
-
                   final rawList =
                       (snapshot.hasData && snapshot.data!.isNotEmpty)
                           ? snapshot.data!
@@ -742,9 +1394,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
 
                   if (messages.length != _lastRenderedCount) {
                     _lastRenderedCount = messages.length;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _scheduleScrollToBottom();
-                    });
+                    _scrollToBottom();
                   }
 
                   final pinnedMsg =
@@ -790,8 +1440,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                             const SizedBox(height: 6),
                             Text(
                               _searchQuery.isNotEmpty
-                                  ? 'جرّب كلمة أخرى للبحث'
-                                  : 'اضغط مطولاً على أي رسالة للتفاعل أو الرد أو النسخ',
+                                  ? 'جرب كلمة أخرى للبحث'
+                                  : 'اضغط مطولا على أي رسالة للتفاعل أو الرد أو النسخ',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white54,
@@ -834,7 +1484,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                 ),
                               ),
                               GestureDetector(
-                                behavior: HitTestBehavior.opaque,
                                 onTap: () async {
                                   await FriendsChatService.instance
                                       .togglePinMessage(
@@ -868,14 +1517,15 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                             final hasQuote = !m.isUnsent &&
                                 m.replyToText != null &&
                                 m.replyToText!.trim().isNotEmpty;
+                            final reactionOpt = _findReaction(m.reaction);
 
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 if (showDateChip)
                                   Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 8),
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 8),
                                     child: Center(
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -886,8 +1536,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                           color: _cardDark,
                                           borderRadius:
                                               BorderRadius.circular(12),
-                                          border: Border.all(
-                                              color: Colors.white12),
+                                          border:
+                                              Border.all(color: Colors.white12),
                                         ),
                                         child: Text(
                                           _formatDateBadge(m.sentAt),
@@ -904,7 +1554,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                       ? Alignment.centerRight
                                       : Alignment.centerLeft,
                                   child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
                                     onLongPress: () =>
                                         _openMessageActionSheet(m),
                                     onDoubleTap: m.isUnsent
@@ -1056,15 +1705,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                                     ),
                                                     const SizedBox(width: 4),
                                                   ],
-                                                  if (m.isPendingSync &&
-                                                      !m.isUnsent) ...[
-                                                    const Icon(
-                                                      Icons.cloud_upload_outlined,
-                                                      size: 12,
-                                                      color: Colors.amberAccent,
-                                                    ),
-                                                    const SizedBox(width: 4),
-                                                  ],
                                                   Text(
                                                     '${m.sentAt.hour.toString().padLeft(2, '0')}:${m.sentAt.minute.toString().padLeft(2, '0')}',
                                                     style: const TextStyle(
@@ -1075,7 +1715,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                                   if (outgoing) ...[
                                                     const SizedBox(width: 4),
                                                     Text(
-                                                      m.isRead ? 'Vu' : '✓',
+                                                      m.isRead ? 'Vu' : 'OK',
                                                       style: TextStyle(
                                                         color: m.isRead
                                                             ? Colors.white
@@ -1091,15 +1731,13 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                             ],
                                           ),
                                         ),
-                                        if (!m.isUnsent &&
-                                            m.reaction != null &&
-                                            m.reaction!.isNotEmpty)
+                                        if (!m.isUnsent && reactionOpt != null)
                                           Container(
                                             margin: const EdgeInsets.only(
                                                 bottom: 4),
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 8,
-                                              vertical: 2,
+                                              vertical: 3,
                                             ),
                                             decoration: BoxDecoration(
                                               color: _cardDark,
@@ -1108,10 +1746,23 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                               border: Border.all(
                                                   color: Colors.white12),
                                             ),
-                                            child: Text(
-                                              m.reaction!,
-                                              style:
-                                                  const TextStyle(fontSize: 13),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  reactionOpt.icon,
+                                                  size: 13,
+                                                  color: _accentCyan,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  reactionOpt.label,
+                                                  style: const TextStyle(
+                                                    color: Colors.white70,
+                                                    fontSize: 10,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
                                         const SizedBox(height: 6),
@@ -1136,7 +1787,11 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: Row(
                   children: [
-                    Container(width: 3, height: 32, color: _accentCyan),
+                    Container(
+                      width: 3,
+                      height: 32,
+                      color: _accentCyan,
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
@@ -1167,7 +1822,6 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                       ),
                     ),
                     GestureDetector(
-                      behavior: HitTestBehavior.opaque,
                       onTap: () => setState(() => _replyingTo = null),
                       child: const Icon(
                         Icons.close,
@@ -1225,7 +1879,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                               color: Colors.white,
                               size: 18,
                             ),
-                      onPressed: _isSending ? null : _handleSend,
+                      onPressed: _handleSend,
                     ),
                   ),
                 ],
@@ -1252,7 +1906,6 @@ class _QuickActionCircle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Column(
         mainAxisSize: MainAxisSize.min,
