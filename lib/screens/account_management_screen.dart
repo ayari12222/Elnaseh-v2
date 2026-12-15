@@ -11,6 +11,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/user_account.dart';
+import 'friend_requests_service.dart';
 import 'friend_sync_service.dart';
 
 class AccountManagementScreen extends StatefulWidget {
@@ -28,24 +30,27 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   static const Color _royalBlue = Color(0xFF1E88E5);
   static const Color _cyanAccent = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
+  static const int _maxSosFriends = 10;
 
   final ImagePicker _picker = ImagePicker();
-  final TextEditingController _searchFriendsCtrl = TextEditingController();
   final Random _secureRandom = Random.secure();
 
   Map _identityData = {};
   String _displayName = '';
   String _normalizedName = '';
   String _userId = '';
+  String _accountPin = '';
+  bool _revealAccountPin = false;
   String _pinHash = '';
   String _pinSalt = '';
   String _avatarBase64 = '';
   Uint8List? _avatarBytes;
 
   String _radarVisibilityMode = 'all';
-
   List _friends = [];
-  String _friendSearchQuery = '';
+  int _pendingRequestsCount = 0;
+  StreamSubscription<void>? _requestsSub;
+
   bool _loading = true;
   bool _busy = false;
   String? _statusMessage;
@@ -77,13 +82,42 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   @override
   void initState() {
     super.initState();
+    _requestsSub = FriendRequestsService.instance.onChanges.listen((_) {
+      if (!mounted) return;
+      _refreshPendingCount();
+    });
     _loadAccountAndFriends();
   }
 
   @override
   void dispose() {
-    _searchFriendsCtrl.dispose();
+    _requestsSub?.cancel();
     super.dispose();
+  }
+
+  void _refreshPendingCount() {
+    final count = FriendRequestsService.instance.incomingRequests
+        .where((r) => r.status == FriendRequestStatus.pending)
+        .length;
+    setState(() => _pendingRequestsCount = count);
+  }
+
+  void _attachRequestsService() {
+    final effectiveId =
+        _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
+    final effectiveName =
+        _displayName.trim().isNotEmpty ? _displayName.trim() : 'احمد 11';
+
+    FriendRequestsService.instance.attachToMesh(
+      UserAccount(
+        userId: effectiveId,
+        displayName: effectiveName,
+        pinHash: _pinHash,
+        avatarBase64: _avatarBase64,
+        createdAt: DateTime.now(),
+      ),
+    );
+    _refreshPendingCount();
   }
 
   Uint8List? _decodeBase64(String raw) {
@@ -173,6 +207,27 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return result;
   }
 
+  List get _sosFriendsList {
+    final list = [];
+    for (final item in _friends) {
+      if (item is! Map) continue;
+      final blocked = (item['blocked'] as bool?) ?? false;
+      final sosOn = (item['sosEnabled'] as bool?) ?? false;
+      final id = (item['id'] ?? '').toString().trim().toUpperCase();
+      if (!blocked && sosOn && id.isNotEmpty && list.length < _maxSosFriends) {
+        list.add(Map.from(item));
+      }
+    }
+    return list;
+  }
+
+  int get _activeSosCount => _sosFriendsList.length;
+
+  List<String> get _activeSosFriendIds => _sosFriendsList
+      .map((m) => (m['id'] ?? '').toString().trim().toUpperCase())
+      .where((id) => id.isNotEmpty)
+      .toList();
+
   String _radarModeLabel() {
     switch (_radarVisibilityMode) {
       case 'selected':
@@ -224,6 +279,28 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     } catch (_) {}
   }
 
+  void _sortFriends() {
+    _friends.sort((a, b) {
+      final mapA = a is Map ? a : const {};
+      final mapB = b is Map ? b : const {};
+
+      final aPinned = (mapA['pinned'] as bool?) ?? false;
+      final bPinned = (mapB['pinned'] as bool?) ?? false;
+      if (aPinned != bPinned) {
+        return aPinned ? -1 : 1;
+      }
+
+      final nameA = _normalizeArabicForSort((mapA['name'] ?? '').toString());
+      final nameB = _normalizeArabicForSort((mapB['name'] ?? '').toString());
+      final byName = nameA.compareTo(nameB);
+      if (byName != 0) return byName;
+
+      final idA = (mapA['id'] ?? '').toString().toLowerCase();
+      final idB = (mapB['id'] ?? '').toString().toLowerCase();
+      return idA.compareTo(idB);
+    });
+  }
+
   Future<void> _loadAccountAndFriends() async {
     if (mounted) setState(() => _loading = true);
     try {
@@ -241,6 +318,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
               _normalizedName = _normalizeName(_displayName);
             }
             _userId = (decoded['userId'] ?? '').toString().trim().toUpperCase();
+            _accountPin = (decoded['accountPin'] ??
+                    decoded['pin'] ??
+                    decoded['secretPin'] ??
+                    '')
+                .toString()
+                .trim();
             _pinHash = (decoded['pinHash'] ?? '').toString().trim();
             _pinSalt = (decoded['pinSalt'] ?? '').toString().trim();
             _avatarBase64 = (decoded['avatarBase64'] ?? '').toString().trim();
@@ -267,10 +350,19 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           final fDecoded = jsonDecode(fRaw);
           if (fDecoded is List) {
             final loaded = [];
+            int sosKept = 0;
             for (final e in fDecoded) {
               if (e is Map) {
                 final map = Map.from(e);
                 map.putIfAbsent('canSeeMeOnRadar', () => true);
+                final blocked = (map['blocked'] as bool?) ?? false;
+                final wantsSos = (map['sosEnabled'] as bool?) ?? false;
+                if (!blocked && wantsSos && sosKept < _maxSosFriends) {
+                  map['sosEnabled'] = true;
+                  sosKept++;
+                } else {
+                  map['sosEnabled'] = false;
+                }
                 loaded.add(map);
               }
             }
@@ -281,33 +373,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       }
     } catch (_) {}
 
+    _attachRequestsService();
     await _syncWithFriendService();
 
     if (mounted) {
       setState(() => _loading = false);
     }
-  }
-
-  void _sortFriends() {
-    _friends.sort((a, b) {
-      final mapA = a is Map ? a : const {};
-      final mapB = b is Map ? b : const {};
-
-      final aPinned = (mapA['pinned'] as bool?) ?? false;
-      final bPinned = (mapB['pinned'] as bool?) ?? false;
-      if (aPinned != bPinned) {
-        return aPinned ? -1 : 1;
-      }
-
-      final nameA = _normalizeArabicForSort((mapA['name'] ?? '').toString());
-      final nameB = _normalizeArabicForSort((mapB['name'] ?? '').toString());
-      final byName = nameA.compareTo(nameB);
-      if (byName != 0) return byName;
-
-      final idA = (mapA['id'] ?? '').toString().toLowerCase();
-      final idB = (mapB['id'] ?? '').toString().toLowerCase();
-      return idA.compareTo(idB);
-    });
   }
 
   Future<void> _saveIdentityLocal() async {
@@ -324,12 +395,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         'normalizedName': _normalizedName.isNotEmpty
             ? _normalizedName
             : _normalizeName(_displayName),
+        'accountPin': _accountPin,
         'pinHash': _pinHash,
         'pinSalt': _pinSalt,
         'avatarBase64': _avatarBase64,
         'radarVisible': isVisible,
         'radarVisibilityMode': _radarVisibilityMode,
         'allowedRadarFriendIds': allowedIds,
+        'sosFriendIds': _activeSosFriendIds,
         'updatedAt': DateTime.now().toIso8601String(),
       };
       _identityData = updated;
@@ -364,7 +437,141 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     await _syncCloudIdentity({
       'radarVisibilityMode': _radarVisibilityMode,
       'allowedRadarFriendIds': _allowedRadarFriendIds,
+      'sosFriendIds': _activeSosFriendIds,
     });
+  }
+
+  Future<void> _toggleSosForFriendId(String friendId, bool enable) async {
+    final targetId = friendId.trim().toUpperCase();
+    final idx = _friends.indexWhere(
+      (f) => f is Map && (f['id'] ?? '').toString().trim().toUpperCase() == targetId,
+    );
+    if (idx < 0) return;
+
+    final cur = Map.from(_friends[idx] as Map);
+    final name = (cur['name'] ?? targetId).toString();
+
+    if (enable) {
+      if ((cur['blocked'] as bool?) ?? false) {
+        _setFeedback(
+          'ارفع الحظر عن $name أولاً لتفعيله في نداء الاستغاثة',
+          isError: true,
+        );
+        return;
+      }
+      final alreadyEnabled = (cur['sosEnabled'] as bool?) ?? false;
+      final currentCount = _activeSosCount;
+      if (!alreadyEnabled && currentCount >= _maxSosFriends) {
+        _setFeedback(
+          'لا يمكن فتح الميزة للشخص الـ 11؛ الحد الأقصى $_maxSosFriends أصدقاء فقط',
+          isError: true,
+        );
+        return;
+      }
+      cur['sosEnabled'] = true;
+    } else {
+      cur['sosEnabled'] = false;
+    }
+
+    setState(() => _friends[idx] = cur);
+    await _saveFriendsLocal();
+    _setFeedback(
+      enable
+          ? 'تم فتح نداء الاستغاثة لـ $name ($_activeSosCount/$_maxSosFriends)'
+          : 'تم غلق نداء الاستغاثة عن $name ($_activeSosCount/$_maxSosFriends)',
+    );
+  }
+
+  Future<void> _openPickSosFriendSheet() async {
+    if (_activeSosCount >= _maxSosFriends) {
+      _setFeedback(
+        'الحد الأقصى لنداء الاستغاثة هو $_maxSosFriends أصدقاء؛ أغلق الميزة عن صديق أولاً',
+        isError: true,
+      );
+      return;
+    }
+
+    final candidates = _friends
+        .whereType()
+        .where((f) =>
+            !((f['blocked'] as bool?) ?? false) &&
+            !((f['sosEnabled'] as bool?) ?? false))
+        .toList();
+
+    if (candidates.isEmpty) {
+      _setFeedback(
+        'لا يوجد أصدقاء إضافيون متاحون للاختيار، أضف أصدقاء من شاشة الأصدقاء أولاً',
+        isError: true,
+      );
+      return;
+    }
+
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'اختر صديقاً لنداء الاستغاثة ($_activeSosCount/$_maxSosFriends)',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: candidates.length,
+                  itemBuilder: (_, i) {
+                    final f = candidates[i];
+                    final name = (f['name'] ?? '').toString();
+                    final id = (f['id'] ?? '').toString();
+                    return ListTile(
+                      leading: const Icon(Icons.person_add, color: _cyanAccent),
+                      title: Text(
+                        name,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        id,
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                      trailing: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _accentRed,
+                        ),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _toggleSosForFriendId(id, true);
+                        },
+                        child: const Text(
+                          'تفعيل',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _setRadarVisibilityMode(String mode) async {
@@ -382,37 +589,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       final count = _allowedRadarFriendIds.length;
       _setFeedback(
         count == 0
-            ? 'اختر الأصدقاء المسموح لهم برؤيتك من القائمة بالأسفل'
+            ? 'اختر الأصدقاء المسموح لهم برؤيتك من شاشة الأصدقاء'
             : 'أنت ظاهر الآن لـ $count من أصدقائك فقط على الرادار',
       );
     } else {
       _setFeedback('تم إخفاؤك عن الجميع على الرادار');
     }
-  }
-
-  Future<void> _toggleFriendRadarVisibility(int index) async {
-    final cur = Map.from(_friends[index] as Map);
-    if ((cur['blocked'] as bool?) ?? false) {
-      _setFeedback('ارفع الحظر عن الصديق أولاً لتفعيل ظهوره', isError: true);
-      return;
-    }
-    final currentCanSee = (cur['canSeeMeOnRadar'] as bool?) ?? false;
-    cur['canSeeMeOnRadar'] = !currentCanSee;
-
-    setState(() {
-      _friends[index] = cur;
-      if (!currentCanSee && _radarVisibilityMode != 'selected') {
-        _radarVisibilityMode = 'selected';
-      }
-    });
-
-    await _saveFriendsLocal();
-    final count = _allowedRadarFriendIds.length;
-    _setFeedback(
-      !currentCanSee
-          ? 'تم السماح لـ ${cur['name']} برؤيتك على الرادار ($count من ${_friends.length})'
-          : 'تم إخفاء ظهورك عن ${cur['name']} على الرادار ($count من ${_friends.length})',
-    );
   }
 
   Future<void> _changeAvatar() async {
@@ -550,6 +732,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           'avatarBase64': _avatarBase64,
                           'radarVisibilityMode': _radarVisibilityMode,
                           'allowedRadarFriendIds': _allowedRadarFriendIds,
+                          'sosFriendIds': _activeSosFriendIds,
                         });
 
                         if (oldNorm.isNotEmpty && oldNorm != norm) {
@@ -589,7 +772,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   Future<void> _openChangePinDialog() async {
-    final currentCtrl = TextEditingController();
+    final currentCtrl = TextEditingController(text: _accountPin);
     final newCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
     bool hideCurrent = true;
@@ -608,7 +791,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
               borderRadius: BorderRadius.circular(18),
             ),
             title: const Text(
-              'تغيير الرمز السري',
+              'تغيير الرقم السري للحساب',
               style: TextStyle(color: Colors.white, fontSize: 16),
             ),
             content: SingleChildScrollView(
@@ -620,7 +803,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     obscureText: hideCurrent,
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
-                      labelText: 'الرمز السري الحالي',
+                      labelText: 'الرقم السري الحالي',
                       labelStyle: const TextStyle(color: Colors.white60),
                       suffixIcon: IconButton(
                         icon: Icon(
@@ -638,7 +821,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     obscureText: hideNew,
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
-                      labelText: 'الرمز السري الجديد (حروف + أرقام، 6+)',
+                      labelText: 'الرقم السري الجديد (حروف + أرقام، 6+)',
                       labelStyle: const TextStyle(color: _cyanAccent),
                       suffixIcon: IconButton(
                         icon: Icon(
@@ -655,7 +838,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     obscureText: hideConfirm,
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
-                      labelText: 'تأكيد الرمز السري الجديد',
+                      labelText: 'تأكيد الرقم السري الجديد',
                       labelStyle: const TextStyle(color: Colors.white60),
                       suffixIcon: IconButton(
                         icon: Icon(
@@ -699,10 +882,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   if (_pinHash.isNotEmpty && _pinSalt.isNotEmpty) {
                     if (_hashPin(cur, _pinSalt) != _pinHash) {
                       setLocal(
-                        () => dialogError = 'الرمز السري الحالي غير صحيح',
+                        () => dialogError = 'الرقم السري الحالي غير صحيح',
                       );
                       return;
                     }
+                  } else if (_accountPin.isNotEmpty && cur != _accountPin) {
+                    setLocal(
+                      () => dialogError = 'الرقم السري الحالي غير صحيح',
+                    );
+                    return;
                   }
 
                   final validationErr = _validateStrongPin(nextPin);
@@ -713,7 +901,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
                   if (nextPin != conf) {
                     setLocal(
-                      () => dialogError = 'تأكيد الرمز السري غير متطابق',
+                      () => dialogError = 'تأكيد الرقم السري غير متطابق',
                     );
                     return;
                   }
@@ -722,6 +910,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   final newHash = _hashPin(nextPin, newSalt);
 
                   setState(() {
+                    _accountPin = nextPin;
                     _pinSalt = newSalt;
                     _pinHash = newHash;
                   });
@@ -733,10 +922,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   });
 
                   if (ctx.mounted) Navigator.pop(ctx);
-                  _setFeedback('تم تغيير الرمز السري بنجاح');
+                  _setFeedback('تم تحديث الرقم السري وحفظه بنجاح');
                 },
                 child: const Text(
-                  'حفظ الرمز',
+                  'حفظ الرقم السري',
                   style: TextStyle(color: Colors.white),
                 ),
               ),
@@ -751,177 +940,45 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     confirmCtrl.dispose();
   }
 
-  Future<void> _openAddFriendDialog() async {
-    final nameCtrl = TextEditingController();
-    final idCtrl = TextEditingController();
-    bool allowRadar = true;
-    String? err;
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            backgroundColor: _cardDark,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-            title: const Text(
-              'إضافة صديق',
-              style: TextStyle(color: Colors.white, fontSize: 16),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'اسم الصديق',
-                    labelStyle: TextStyle(color: _cyanAccent),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: idCtrl,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'المعرّف (مثل NS-1234)',
-                    labelStyle: TextStyle(color: Colors.white60),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: allowRadar,
-                  activeColor: _cyanAccent,
-                  title: const Text(
-                    'السماح له برؤيتي على الرادار',
-                    style: TextStyle(color: Colors.white, fontSize: 13),
-                  ),
-                  onChanged: (v) => setLocal(() => allowRadar = v),
-                ),
-                if (err != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    err!,
-                    style: const TextStyle(
-                      color: Colors.redAccent,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text(
-                  'إلغاء',
-                  style: TextStyle(color: Colors.white54),
-                ),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
-                onPressed: () async {
-                  final n = nameCtrl.text.trim();
-                  if (n.isEmpty) {
-                    setLocal(() => err = 'اكتب اسم الصديق أولاً');
-                    return;
-                  }
-                  final suffix = _secureRandom.nextInt(9000) + 1000;
-                  final friendId = idCtrl.text.trim().isNotEmpty
-                      ? idCtrl.text.trim().toUpperCase()
-                      : 'FR-$suffix';
-
-                  setState(() {
-                    _friends.add({
-                      'id': friendId,
-                      'name': n,
-                      'blocked': false,
-                      'pinned': false,
-                      'canSeeMeOnRadar': allowRadar,
-                    });
-                    _sortFriends();
-                  });
-                  await _saveFriendsLocal();
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  _setFeedback('تمت إضافة $n إلى قائمة الأصدقاء');
-                },
-                child: const Text(
-                  'إضافة',
-                  style: TextStyle(color: Colors.white),
-                ),
-              ),
-            ],
-          ),
+  Future<void> _openFriendsScreen() async {
+    _attachRequestsService();
+    final updatedFriends = await Navigator.push<List>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => FriendsListScreen(
+          myUserId: _userId,
+          myDisplayName: _displayName,
+          initialFriends: List.from(_friends),
+          maxSosFriends: _maxSosFriends,
         ),
       ),
     );
 
-    nameCtrl.dispose();
-    idCtrl.dispose();
-  }
+    if (!mounted) return;
+    _refreshPendingCount();
 
-  Future<void> _toggleFriendPin(int index) async {
-    final cur = Map.from(_friends[index] as Map);
-    final isPinned = (cur['pinned'] as bool?) ?? false;
-    cur['pinned'] = !isPinned;
-    setState(() {
-      _friends[index] = cur;
-      _sortFriends();
-    });
-    await _saveFriendsLocal();
-    _setFeedback(
-      !isPinned
-          ? 'تم تثبيت ${cur['name']} في الأعلى'
-          : 'تم إلغاء تثبيت ${cur['name']}',
-    );
-  }
-
-  Future<void> _toggleFriendBlock(int index) async {
-    final cur = Map.from(_friends[index] as Map);
-    final isBlocked = (cur['blocked'] as bool?) ?? false;
-    cur['blocked'] = !isBlocked;
-    if (!isBlocked) {
-      cur['canSeeMeOnRadar'] = false;
-    }
-    setState(() {
-      _friends[index] = cur;
-      _sortFriends();
-    });
-    await _saveFriendsLocal();
-    _setFeedback(
-      !isBlocked
-          ? 'تم حظر ${cur['name']} وإخفاء ظهورك عنه'
-          : 'تم رفع الحظر عن ${cur['name']}',
-    );
-  }
-
-  Future<void> _removeFriend(int index) async {
-    final map = _friends[index] is Map ? _friends[index] as Map : const {};
-    final removedName = (map['name'] ?? '').toString();
-    setState(() => _friends.removeAt(index));
-    await _saveFriendsLocal();
-    _setFeedback('تمت إزالة $removedName من الأصدقاء');
-  }
-
-  List get _filteredFriends {
-    final q = _friendSearchQuery.trim().toLowerCase();
-    if (q.isEmpty) return _friends;
-    final result = [];
-    for (final f in _friends) {
-      if (f is Map) {
-        final name = (f['name'] ?? '').toString().toLowerCase();
-        final id = (f['id'] ?? '').toString().toLowerCase();
-        if (name.contains(q) || id.contains(q)) {
-          result.add(f);
+    if (updatedFriends != null) {
+      int sosKept = 0;
+      final sanitized = [];
+      for (final item in updatedFriends) {
+        if (item is Map) {
+          final m = Map.from(item);
+          final blocked = (m['blocked'] as bool?) ?? false;
+          final wantsSos = (m['sosEnabled'] as bool?) ?? false;
+          if (!blocked && wantsSos && sosKept < _maxSosFriends) {
+            m['sosEnabled'] = true;
+            sosKept++;
+          } else {
+            m['sosEnabled'] = false;
+          }
+          sanitized.add(m);
         }
       }
+
+      setState(() => _friends = sanitized);
+      await _saveFriendsLocal();
+      _setFeedback('تم حفظ تحديثات الأصدقاء ونداء الاستغاثة');
     }
-    return result;
   }
 
   Widget _buildStatPill({
@@ -956,8 +1013,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final visibleFriends = _filteredFriends;
     final allowedCount = _allowedRadarFriendIds.length;
+    final sosFriends = _sosFriendsList;
+    final sosCount = sosFriends.length;
     final radarColor = _radarVisibilityMode == 'none'
         ? Colors.amberAccent
         : _cyanAccent;
@@ -998,13 +1056,6 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       border: Border.all(
                         color: _cyanAccent.withValues(alpha: 0.3),
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
-                          blurRadius: 14,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1124,6 +1175,82 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             ),
                           ],
                         ),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _bgDark,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.key,
+                                color: Colors.amberAccent,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _accountPin.isNotEmpty
+                                      ? (_revealAccountPin
+                                          ? 'الرقم السري للحساب: $_accountPin'
+                                          : 'الرقم السري للحساب: ••••••')
+                                      : 'الرقم السري للحساب: غير محفوظ محلياً بعد',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (_accountPin.isNotEmpty) ...[
+                                IconButton(
+                                  tooltip: _revealAccountPin ? 'إخفاء' : 'إظهار',
+                                  icon: Icon(
+                                    _revealAccountPin
+                                        ? Icons.visibility_off
+                                        : Icons.visibility,
+                                    color: _cyanAccent,
+                                    size: 20,
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _revealAccountPin = !_revealAccountPin,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'نسخ',
+                                  icon: const Icon(
+                                    Icons.copy,
+                                    color: Colors.white70,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: _accountPin),
+                                    );
+                                    _setFeedback('تم نسخ الرقم السري للحساب');
+                                  },
+                                ),
+                              ],
+                              TextButton(
+                                onPressed: _openChangePinDialog,
+                                child: const Text(
+                                  'تغيير',
+                                  style: TextStyle(
+                                    color: Colors.amberAccent,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 14),
                         Wrap(
                           spacing: 8,
@@ -1136,9 +1263,13 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             ),
                             _buildStatPill(
                               icon: Icons.people_alt_outlined,
-                              label:
-                                  'الأصدقاء: $allowedCount/${_friends.length}',
+                              label: 'الأصدقاء: ${_friends.length}',
                               color: Colors.lightGreenAccent,
+                            ),
+                            _buildStatPill(
+                              icon: Icons.sos,
+                              label: 'الاستغاثة: $sosCount/$_maxSosFriends',
+                              color: Colors.redAccent,
                             ),
                           ],
                         ),
@@ -1191,6 +1322,169 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _royalBlue,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      onPressed: _openFriendsScreen,
+                      icon: const Icon(Icons.people_alt, color: Colors.white),
+                      label: Text(
+                        _pendingRequestsCount > 0
+                            ? 'فتح قائمة الأصدقاء (${_friends.length}) • طلبات جديدة ($_pendingRequestsCount)'
+                            : 'فتح قائمة الأصدقاء (${_friends.length}) والطلبات',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'أصدقاء نداء الاستغاثة (حتى $_maxSosFriends أصدقاء)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _accentRed,
+                              ),
+                              onPressed: _openPickSosFriendSheet,
+                              icon: const Icon(
+                                Icons.person_add_alt_1,
+                                color: Colors.white,
+                                size: 17,
+                              ),
+                              label: Text(
+                                'إضافة ($sosCount/$_maxSosFriends)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'مفعّل: $sosCount من $_maxSosFriends • يمكنك غلق أو فتح الميزة عن أي صديق (ولا يمكن إضافة شخص رقم 11)',
+                          style: const TextStyle(
+                            color: Colors.white60,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (sosFriends.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _bgDark,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Text(
+                              'لم تقم باختيار أصدقاء بعد. اضغط إضافة لاختيار صديق من قائمة أصدقائك (بحد أقصى 10 أصدقاء)',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          )
+                        else
+                          ...sosFriends.map((sf) {
+                            final name = (sf['name'] ?? '').toString();
+                            final id = (sf['id'] ?? '').toString();
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _bgDark,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: Colors.redAccent.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.sos,
+                                    color: Colors.redAccent,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          name,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                          id,
+                                          style: const TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => unawaited(
+                                      _toggleSosForFriendId(id, false),
+                                    ),
+                                    child: const Text(
+                                      'غلق الميزة',
+                                      style: TextStyle(color: Colors.redAccent),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 18),
                   const Text(
                     'الظهور على الرادار والخصوصية',
@@ -1246,7 +1540,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             ),
                           ),
                           subtitle: const Text(
-                            'يراك فقط الأصدقاء المفعّلة لهم أيقونة العين بالأسفل',
+                            'يراك فقط الأصدقاء المفعّلون من شاشة الأصدقاء',
                             style: TextStyle(
                               color: _cyanAccent,
                               fontSize: 12,
@@ -1313,13 +1607,6 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             'تغيير صورة الملف الشخصي',
                             style: TextStyle(color: Colors.white),
                           ),
-                          subtitle: const Text(
-                            'اختيار صورة جديدة من الهاتف وتحديثها',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 12,
-                            ),
-                          ),
                           trailing: const Icon(
                             Icons.chevron_left,
                             color: Colors.white54,
@@ -1336,13 +1623,6 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             'تغيير اسم الحساب',
                             style: TextStyle(color: Colors.white),
                           ),
-                          subtitle: const Text(
-                            'تحديث الاسم الفريد وحجزه بدلاً من السابق',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 12,
-                            ),
-                          ),
                           trailing: const Icon(
                             Icons.chevron_left,
                             color: Colors.white54,
@@ -1356,15 +1636,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             color: Colors.amberAccent,
                           ),
                           title: const Text(
-                            'تغيير الرمز السري',
+                            'تغيير الرقم السري',
                             style: TextStyle(color: Colors.white),
-                          ),
-                          subtitle: const Text(
-                            'تحديث الرمز السري القوي وحفظ التشفير',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 12,
-                            ),
                           ),
                           trailing: const Icon(
                             Icons.chevron_left,
@@ -1375,243 +1648,705 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 22),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class FriendsListScreen extends StatefulWidget {
+  final String myUserId;
+  final String myDisplayName;
+  final List initialFriends;
+  final int maxSosFriends;
+
+  const FriendsListScreen({
+    super.key,
+    required this.myUserId,
+    required this.myDisplayName,
+    required this.initialFriends,
+    this.maxSosFriends = 10,
+  });
+
+  @override
+  State<FriendsListScreen> createState() => _FriendsListScreenState();
+}
+
+class _FriendsListScreenState extends State<FriendsListScreen> {
+  static const Color _bgDark = Color(0xFF121212);
+  static const Color _surfaceDark = Color(0xFF181818);
+  static const Color _cardDark = Color(0xFF1E1E1E);
+  static const Color _royalBlue = Color(0xFF1E88E5);
+  static const Color _cyanAccent = Color(0xFF00E5FF);
+  static const Color _accentRed = Color(0xFFFE2C55);
+
+  final TextEditingController _searchCtrl = TextEditingController();
+  late List _friends;
+  List<FriendRequestItem> _incoming = [];
+  StreamSubscription<void>? _requestsSub;
+  String _query = '';
+  String? _bannerText;
+  bool _bannerError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _friends = List.from(widget.initialFriends);
+    _reloadRequests();
+    _requestsSub = FriendRequestsService.instance.onChanges.listen((_) {
+      if (!mounted) return;
+      _reloadRequests();
+    });
+  }
+
+  @override
+  void dispose() {
+    _requestsSub?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _reloadRequests() {
+    final list = FriendRequestsService.instance.incomingRequests
+        .where((r) => r.status == FriendRequestStatus.pending)
+        .toList();
+    setState(() => _incoming = list);
+  }
+
+  void _showBanner(String text, {bool isError = false}) {
+    setState(() {
+      _bannerText = text;
+      _bannerError = isError;
+    });
+  }
+
+  int _countActiveSos({String? excludeId}) {
+    int count = 0;
+    for (final item in _friends) {
+      if (item is! Map) continue;
+      final blocked = (item['blocked'] as bool?) ?? false;
+      final sosOn = (item['sosEnabled'] as bool?) ?? false;
+      final id = (item['id'] ?? '').toString().trim().toUpperCase();
+      if (excludeId != null && id == excludeId) continue;
+      if (!blocked && sosOn && id.isNotEmpty) {
+        count++;
+        if (count >= widget.maxSosFriends) return widget.maxSosFriends;
+      }
+    }
+    return count;
+  }
+
+  Future<void> _toggleSos(int index) async {
+    if (index < 0 || index >= _friends.length) return;
+    final cur = Map.from(_friends[index] as Map);
+    final id = (cur['id'] ?? '').toString().trim().toUpperCase();
+    final name = (cur['name'] ?? id).toString();
+    final currentlyOn = (cur['sosEnabled'] as bool?) ?? false;
+
+    if (!currentlyOn) {
+      if ((cur['blocked'] as bool?) ?? false) {
+        _showBanner(
+          'ارفع الحظر عن $name أولاً لتفعيله في نداء الاستغاثة',
+          isError: true,
+        );
+        return;
+      }
+
+      final activeOthers = _countActiveSos(excludeId: id);
+      if (activeOthers >= widget.maxSosFriends) {
+        _showBanner(
+          'لا يمكن فتح الميزة للشخص الـ 11؛ الحد الأقصى ${widget.maxSosFriends} أصدقاء فقط',
+          isError: true,
+        );
+        return;
+      }
+    }
+
+    final nextState = !currentlyOn;
+    cur['sosEnabled'] = nextState;
+    setState(() => _friends[index] = cur);
+
+    final total = _countActiveSos();
+    _showBanner(
+      nextState
+          ? 'تم ربط $name بنداء الاستغاثة ($total من ${widget.maxSosFriends})'
+          : 'تم إيقاف ربط $name بنداء الاستغاثة ($total من ${widget.maxSosFriends})',
+    );
+  }
+
+  Future<void> _toggleRadar(int index) async {
+    final cur = Map.from(_friends[index] as Map);
+    if ((cur['blocked'] as bool?) ?? false) {
+      _showBanner('ارفع الحظر عن الصديق أولاً لتفعيل ظهوره', isError: true);
+      return;
+    }
+    final currentCanSee = (cur['canSeeMeOnRadar'] as bool?) ?? false;
+    cur['canSeeMeOnRadar'] = !currentCanSee;
+    setState(() => _friends[index] = cur);
+    _showBanner(
+      !currentCanSee
+          ? 'تم السماح لـ ${cur['name']} برؤيتك على الرادار'
+          : 'تم إخفاء ظهورك عن ${cur['name']} على الرادار',
+    );
+  }
+
+  Future<void> _togglePin(int index) async {
+    final cur = Map.from(_friends[index] as Map);
+    cur['pinned'] = !((cur['pinned'] as bool?) ?? false);
+    setState(() => _friends[index] = cur);
+  }
+
+  Future<void> _toggleBlock(int index) async {
+    final cur = Map.from(_friends[index] as Map);
+    final blocked = (cur['blocked'] as bool?) ?? false;
+    cur['blocked'] = !blocked;
+    if (!blocked) {
+      cur['canSeeMeOnRadar'] = false;
+      cur['sosEnabled'] = false;
+    }
+    setState(() => _friends[index] = cur);
+    _showBanner(
+      !blocked ? 'تم حظر ${cur['name']}' : 'تم رفع الحظر عن ${cur['name']}',
+    );
+  }
+
+  Future<void> _removeFriend(int index) async {
+    final cur = Map.from(_friends[index] as Map);
+    final name = (cur['name'] ?? '').toString();
+    setState(() => _friends.removeAt(index));
+    _showBanner('تم إلغاء الصداقة مع $name');
+  }
+
+  Future?> _searchRealUser(String rawQuery) async {
+    final q = rawQuery.trim();
+    if (q.isEmpty) return null;
+    final norm = q.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final upper = q.toUpperCase();
+    final myId = widget.myUserId.trim().toUpperCase();
+
+    try {
+      final byDoc = await FirebaseFirestore.instance
+          .collection('elnaseh_usernames')
+          .doc(norm)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (byDoc.exists && byDoc.data() != null) {
+        final d = byDoc.data()!;
+        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+        final name = (d['displayName'] ?? q).toString().trim();
+        if (id.isNotEmpty && id != myId) {
+          return {'id': id, 'name': name.isNotEmpty ? name : id};
+        }
+      }
+
+      final byId = await FirebaseFirestore.instance
+          .collection('elnaseh_usernames')
+          .where('userId', isEqualTo: upper)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (byId.docs.isNotEmpty) {
+        final d = byId.docs.first.data();
+        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+        final name = (d['displayName'] ?? q).toString().trim();
+        if (id.isNotEmpty && id != myId) {
+          return {'id': id, 'name': name.isNotEmpty ? name : id};
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  Future<void> _openSearchAndSendRequestDialog() async {
+    final inputCtrl = TextEditingController();
+    Map<String, String>? foundUser;
+    bool searching = false;
+    bool sending = false;
+    String? err;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            title: const Text(
+              'بحث عن صديق وإرسال طلب',
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: inputCtrl,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(
+                    labelText: 'الاسم أو المعرّف الحقيقي',
+                    labelStyle: TextStyle(color: _cyanAccent),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: searching
+                        ? null
+                        : () async {
+                            setLocal(() {
+                              searching = true;
+                              foundUser = null;
+                              err = null;
+                            });
+                            final res = await _searchRealUser(inputCtrl.text);
+                            setLocal(() {
+                              searching = false;
+                              foundUser = res;
+                              if (res == null) {
+                                err = 'لم يُعثر على حساب مسجل بهذا الاسم أو المعرّف';
+                              }
+                            });
+                          },
+                    icon: searching
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _cyanAccent,
+                            ),
+                          )
+                        : const Icon(Icons.search, color: _cyanAccent),
+                    label: const Text(
+                      'بحث عن الحساب',
+                      style: TextStyle(color: _cyanAccent),
+                    ),
+                  ),
+                ),
+                if (foundUser != null) ...[
+                  const SizedBox(height: 10),
                   Container(
-                    padding: const EdgeInsets.all(14),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: _cardDark,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: Colors.white12),
+                      color: _bgDark,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: Colors.lightGreenAccent.withValues(alpha: 0.4),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'قائمة الأصدقاء ($allowedCount ظاهر من ${_friends.length})',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: _openAddFriendDialog,
-                              icon: const Icon(
-                                Icons.person_add,
-                                color: _accentRed,
-                                size: 18,
-                              ),
-                              label: const Text(
-                                'إضافة صديق',
-                                style: TextStyle(
-                                  color: _accentRed,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_friends.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: _searchFriendsCtrl,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                            ),
-                            onChanged: (val) =>
-                                setState(() => _friendSearchQuery = val),
-                            decoration: InputDecoration(
-                              hintText: 'ابحث باسم الصديق أو المعرّف...',
-                              hintStyle: const TextStyle(color: Colors.white38),
-                              prefixIcon: const Icon(
-                                Icons.search,
-                                color: Colors.white54,
-                                size: 20,
-                              ),
-                              filled: true,
-                              fillColor: _bgDark,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
+                        Text(
+                          foundUser!['name'] ?? '',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
                           ),
-                        ],
-                        const SizedBox(height: 10),
-                        if (visibleFriends.isEmpty)
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(18),
-                            decoration: BoxDecoration(
-                              color: _bgDark,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Center(
-                              child: Text(
-                                _friends.isEmpty
-                                    ? 'لا يوجد أصدقاء مضافون بعد، اضغط "إضافة صديق" للبدء'
-                                    : 'لا توجد نتائج مطابقة للبحث',
-                                style: const TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                          )
-                        else
-                          ...List.generate(visibleFriends.length, (i) {
-                            final f = visibleFriends[i] as Map;
-                            final actualIndex = _friends.indexOf(f);
-                            final name = (f['name'] ?? '').toString();
-                            final id = (f['id'] ?? '').toString();
-                            final blocked = (f['blocked'] as bool?) ?? false;
-                            final pinned = (f['pinned'] as bool?) ?? false;
-                            final canSeeMe = !blocked &&
-                                ((f['canSeeMeOnRadar'] as bool?) ?? false);
-
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              decoration: BoxDecoration(
-                                color: _bgDark,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: pinned
-                                      ? Colors.amberAccent.withValues(
-                                          alpha: 0.4,
-                                        )
-                                      : Colors.white10,
-                                ),
-                              ),
-                              child: ListTile(
-                                leading: CircleAvatar(
-                                  backgroundColor: blocked
-                                      ? Colors.redAccent.withValues(alpha: 0.2)
-                                      : (canSeeMe
-                                          ? _cyanAccent.withValues(alpha: 0.2)
-                                          : Colors.white10),
-                                  child: Icon(
-                                    blocked ? Icons.block : Icons.person,
-                                    color: blocked
-                                        ? Colors.redAccent
-                                        : (canSeeMe
-                                            ? _cyanAccent
-                                            : Colors.white54),
-                                  ),
-                                ),
-                                title: Row(
-                                  children: [
-                                    if (pinned) ...[
-                                      const Icon(
-                                        Icons.push_pin,
-                                        color: Colors.amberAccent,
-                                        size: 14,
-                                      ),
-                                      const SizedBox(width: 4),
-                                    ],
-                                    Expanded(
-                                      child: Text(
-                                        name,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: blocked
-                                              ? Colors.white54
-                                              : Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                subtitle: Text(
-                                  blocked
-                                      ? '$id • محظور'
-                                      : (canSeeMe
-                                          ? '$id • يراك على الرادار'
-                                          : '$id • مخفي عنه على الرادار'),
-                                  style: TextStyle(
-                                    color: blocked
-                                        ? Colors.redAccent
-                                        : (canSeeMe
-                                            ? Colors.lightGreenAccent
-                                            : Colors.white54),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      tooltip: canSeeMe
-                                          ? 'إخفاء ظهوري عنه على الرادار'
-                                          : 'السماح له برؤيتي على الرادار',
-                                      icon: Icon(
-                                        canSeeMe
-                                            ? Icons.visibility
-                                            : Icons.visibility_off,
-                                        color: canSeeMe
-                                            ? Colors.lightGreenAccent
-                                            : Colors.white38,
-                                      ),
-                                      onPressed: actualIndex >= 0
-                                          ? () => _toggleFriendRadarVisibility(
-                                              actualIndex,
-                                            )
-                                          : null,
-                                    ),
-                                    IconButton(
-                                      tooltip:
-                                          pinned ? 'إلغاء التثبيت' : 'تثبيت',
-                                      icon: Icon(
-                                        pinned
-                                            ? Icons.push_pin
-                                            : Icons.push_pin_outlined,
-                                        color: _cyanAccent,
-                                      ),
-                                      onPressed: actualIndex >= 0
-                                          ? () => _toggleFriendPin(actualIndex)
-                                          : null,
-                                    ),
-                                    IconButton(
-                                      tooltip: blocked ? 'فك الحظر' : 'حظر',
-                                      icon: Icon(
-                                        blocked ? Icons.lock_open : Icons.block,
-                                        color: Colors.amberAccent,
-                                      ),
-                                      onPressed: actualIndex >= 0
-                                          ? () =>
-                                              _toggleFriendBlock(actualIndex)
-                                          : null,
-                                    ),
-                                    IconButton(
-                                      tooltip: 'إزالة',
-                                      icon: const Icon(
-                                        Icons.delete_outline,
-                                        color: Colors.redAccent,
-                                      ),
-                                      onPressed: actualIndex >= 0
-                                          ? () => _removeFriend(actualIndex)
-                                          : null,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          }),
+                        ),
+                        Text(
+                          foundUser!['id'] ?? '',
+                          style: const TextStyle(
+                            color: _cyanAccent,
+                            fontSize: 12,
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ],
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    err!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: sending ? null : () => Navigator.pop(ctx),
+                child: const Text(
+                  'إلغاء',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
+                onPressed: (foundUser == null || sending)
+                    ? null
+                    : () async {
+                        setLocal(() => sending = true);
+                        await FriendRequestsService.instance.sendFriendRequest(
+                          targetUserId: foundUser!['id']!,
+                          suggestedName: foundUser!['name']!,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        _showBanner(
+                          'تم إرسال طلب الصداقة إلى ${foundUser!['name']} بانتظار موافقته',
+                        );
+                      },
+                child: const Text(
+                  'إرسال طلب صداقة',
+                  style: TextStyle(color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    inputCtrl.dispose();
+  }
+
+  Future<void> _acceptRequest(FriendRequestItem req) async {
+    await FriendRequestsService.instance.acceptRequest(req);
+    final id = req.fromUserId.trim().toUpperCase();
+    final name = req.fromUserName.trim().isNotEmpty ? req.fromUserName.trim() : id;
+
+    final exists = _friends.any(
+      (f) => f is Map && (f['id'] ?? '').toString().trim().toUpperCase() == id,
+    );
+    if (!exists && id.isNotEmpty) {
+      setState(() {
+        _friends.add({
+          'id': id,
+          'name': name,
+          'blocked': false,
+          'pinned': false,
+          'canSeeMeOnRadar': true,
+          'sosEnabled': false,
+        });
+      });
+    }
+    _reloadRequests();
+    _showBanner('تم قبول طلب الصداقة من $name');
+  }
+
+  Future<void> _rejectRequest(FriendRequestItem req) async {
+    await FriendRequestsService.instance.rejectRequest(req);
+    _reloadRequests();
+    _showBanner('تم رفض طلب الصداقة من ${req.fromUserName}');
+  }
+
+  List get _filtered {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return _friends;
+    return _friends.where((f) {
+      if (f is! Map) return false;
+      final n = (f['name'] ?? '').toString().toLowerCase();
+      final id = (f['id'] ?? '').toString().toLowerCase();
+      return n.contains(q) || id.contains(q);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = _filtered;
+    final sosCount = _countActiveSos();
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_forward, color: Colors.white),
+            onPressed: () => Navigator.pop(context, _friends),
+          ),
+          title: Text(
+            'الأصدقاء (${_friends.length}) • الاستغاثة $sosCount/${widget.maxSosFriends}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: _openSearchAndSendRequestDialog,
+              icon: const Icon(Icons.person_search, color: _cyanAccent, size: 18),
+              label: const Text(
+                'بحث وطلب',
+                style: TextStyle(color: _cyanAccent, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            if (_bannerText != null) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: (_bannerError ? Colors.redAccent : Colors.green)
+                      .withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_bannerError
+                            ? Colors.redAccent
+                            : Colors.greenAccent)
+                        .withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Text(
+                  _bannerText!,
+                  style: TextStyle(
+                    color: _bannerError
+                        ? Colors.redAccent
+                        : Colors.lightGreenAccent,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            if (_incoming.isNotEmpty) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: _cardDark,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: _cyanAccent.withValues(alpha: 0.4)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'طلبات الصداقة الواردة (${_incoming.length})',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ..._incoming.map(
+                      (req) => Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: _bgDark,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    req.fromUserName,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    req.fromUserId,
+                                    style: const TextStyle(
+                                      color: _cyanAccent,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => unawaited(_rejectRequest(req)),
+                              child: const Text(
+                                'رفض',
+                                style: TextStyle(color: Colors.redAccent),
+                              ),
+                            ),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _royalBlue,
+                              ),
+                              onPressed: () => unawaited(_acceptRequest(req)),
+                              child: const Text(
+                                'قبول',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            TextField(
+              controller: _searchCtrl,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              onChanged: (v) => setState(() => _query = v),
+              decoration: InputDecoration(
+                hintText: 'ابحث في أصدقائك بالاسم أو المعرّف...',
+                hintStyle: const TextStyle(color: Colors.white38),
+                prefixIcon: const Icon(Icons.search, color: Colors.white54),
+                filled: true,
+                fillColor: _cardDark,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (list.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: _cardDark,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Center(
+                  child: Text(
+                    'لا يوجد أصدقاء بعد؛ اضغط "بحث وطلب" لإرسال طلب لصديق يملك حساباً',
+                    style: TextStyle(color: Colors.white54, fontSize: 13),
+                  ),
+                ),
+              )
+            else
+              ...List.generate(list.length, (i) {
+                final f = list[i] as Map;
+                final actualIndex = _friends.indexOf(f);
+                final name = (f['name'] ?? '').toString();
+                final id = (f['id'] ?? '').toString();
+                final blocked = (f['blocked'] as bool?) ?? false;
+                final pinned = (f['pinned'] as bool?) ?? false;
+                final canSee =
+                    !blocked && ((f['canSeeMeOnRadar'] as bool?) ?? false);
+                final sosOn = !blocked && ((f['sosEnabled'] as bool?) ?? false);
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: _cardDark,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: sosOn
+                          ? Colors.redAccent.withValues(alpha: 0.45)
+                          : Colors.white10,
+                    ),
+                  ),
+                  child: ListTile(
+                    title: Row(
+                      children: [
+                        if (pinned) ...[
+                          const Icon(
+                            Icons.push_pin,
+                            color: Colors.amberAccent,
+                            size: 14,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Expanded(
+                          child: Text(
+                            name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    subtitle: Text(
+                      blocked
+                          ? '$id • محظور'
+                          : '$id • ${sosOn ? "مرتبط بالاستغاثة" : "غير مرتبط"}',
+                      style: TextStyle(
+                        color: blocked
+                            ? Colors.redAccent
+                            : (sosOn ? Colors.redAccent : Colors.white54),
+                        fontSize: 12,
+                      ),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: sosOn
+                              ? 'إغلاق نداء الاستغاثة لهذا الصديق'
+                              : 'فتح نداء الاستغاثة لهذا الصديق (حد أقصى 10)',
+                          icon: Icon(
+                            sosOn ? Icons.sos : Icons.sos_outlined,
+                            color: sosOn ? _accentRed : Colors.white38,
+                          ),
+                          onPressed: actualIndex >= 0
+                              ? () => unawaited(_toggleSos(actualIndex))
+                              : null,
+                        ),
+                        IconButton(
+                          tooltip: canSee
+                              ? 'إخفاء ظهوري عنه على الرادار'
+                              : 'السماح له برؤيتي على الرادار',
+                          icon: Icon(
+                            canSee ? Icons.visibility : Icons.visibility_off,
+                            color: canSee
+                                ? Colors.lightGreenAccent
+                                : Colors.white38,
+                          ),
+                          onPressed: actualIndex >= 0
+                              ? () => unawaited(_toggleRadar(actualIndex))
+                              : null,
+                        ),
+                        IconButton(
+                          tooltip: pinned ? 'إلغاء التثبيت' : 'تثبيت',
+                          icon: Icon(
+                            pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                            color: _cyanAccent,
+                          ),
+                          onPressed: actualIndex >= 0
+                              ? () => unawaited(_togglePin(actualIndex))
+                              : null,
+                        ),
+                        IconButton(
+                          tooltip: blocked ? 'فك الحظر' : 'حظر',
+                          icon: Icon(
+                            blocked ? Icons.lock_open : Icons.block,
+                            color: Colors.amberAccent,
+                          ),
+                          onPressed: actualIndex >= 0
+                              ? () => unawaited(_toggleBlock(actualIndex))
+                              : null,
+                        ),
+                        IconButton(
+                          tooltip: 'إلغاء الصداقة',
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.redAccent,
+                          ),
+                          onPressed: actualIndex >= 0
+                              ? () => unawaited(_removeFriend(actualIndex))
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
+        ),
       ),
     );
   }
