@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/trusted_contact.dart';
 import '../models/user_account.dart';
 import '../services/contacts_service.dart';
+import '../services/friend_requests_service.dart';
 
 class ContactsScreen extends StatefulWidget {
   final UserAccount currentAccount;
@@ -12,17 +13,26 @@ class ContactsScreen extends StatefulWidget {
   });
 
   @override
-  State<ContactsScreen> createState() => _ContactsScreenState();
+  State createState() => _ContactsScreenState();
 }
 
-class _ContactsScreenState extends State<ContactsScreen> {
+class _ContactsScreenState extends State {
   final TextEditingController _friendIdController = TextEditingController();
   final TextEditingController _friendNameController = TextEditingController();
+  final TextEditingController _lookupController = TextEditingController();
+  final TextEditingController _hiddenMsgController = TextEditingController();
 
-  List<TrustedContact> _contacts = const [];
+  List _contacts = const [];
+  final List _hiddenInbox = [];
+  final Set _blockedIds = {};
+
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isSearching = false;
   String? _errorText;
+  String? _lookupNotFoundText;
+  String? _actionStatusText;
+  Map? _foundAccount;
 
   @override
   void initState() {
@@ -30,7 +40,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
     _loadContacts();
   }
 
-  Future<void> _loadContacts() async {
+  Future _loadContacts() async {
     setState(() => _isLoading = true);
     final list = await ContactsService.instance.loadContacts(
       widget.currentAccount.userId,
@@ -42,7 +52,122 @@ class _ContactsScreenState extends State<ContactsScreen> {
     });
   }
 
-  Future<void> _handleSaveContact() async {
+  Future _handleLookupAccount() async {
+    final query = _lookupController.text.trim();
+    if (query.isEmpty) {
+      setState(() {
+        _foundAccount = null;
+        _lookupNotFoundText = 'لا يوجد حساب';
+        _actionStatusText = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isSearching = true;
+      _lookupNotFoundText = null;
+      _actionStatusText = null;
+    });
+
+    final account =
+        await FriendRequestsService.instance.findAccountByNameOrId(query);
+
+    if (!mounted) return;
+    if (account == null || account is! Map) {
+      setState(() {
+        _isSearching = false;
+        _foundAccount = null;
+        _lookupNotFoundText = 'لا يوجد حساب';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSearching = false;
+      _foundAccount = Map.from(account);
+      _lookupNotFoundText = null;
+      _friendIdController.text = (account['userId'] ?? '').toString();
+      _friendNameController.text = (account['displayName'] ?? '').toString();
+    });
+  }
+
+  Future _handleSendRequestFromCard() async {
+    final acc = _foundAccount;
+    if (acc == null) return;
+
+    final targetId = (acc['userId'] ?? '').toString().trim();
+    final targetName = (acc['displayName'] ?? '').toString().trim();
+    if (targetId.isEmpty) return;
+
+    if (_blockedIds.contains(targetId.toUpperCase())) {
+      setState(() => _actionStatusText = 'هذا الحساب محظور حالياً');
+      return;
+    }
+
+    final res = await FriendRequestsService.instance.sendFriendRequest(
+      targetUserId: targetId,
+      suggestedName: targetName,
+    );
+    if (!mounted) return;
+
+    if (res is Map && res['ok'] == true) {
+      setState(() {
+        _actionStatusText = 'تم إرسال طلب صداقة إلى $targetName ($targetId)';
+      });
+    } else {
+      setState(() {
+        _actionStatusText = (res is Map ? res['reason'] : null)?.toString() ??
+            'لا يوجد حساب';
+      });
+    }
+  }
+
+  Future _handleSendHiddenMessageFromCard() async {
+    final acc = _foundAccount;
+    if (acc == null) return;
+
+    final targetId = (acc['userId'] ?? '').toString().trim().toUpperCase();
+    final targetName = (acc['displayName'] ?? targetId).toString().trim();
+    final avatarUrl = (acc['avatarUrl'] ?? '').toString().trim();
+    final text = _hiddenMsgController.text.trim().isNotEmpty
+        ? _hiddenMsgController.text.trim()
+        : 'طلب رسالة من ${widget.currentAccount.displayName}';
+
+    if (_blockedIds.contains(targetId)) {
+      setState(() => _actionStatusText = 'لا يمكن إرسال رسالة لحساب محظور');
+      return;
+    }
+
+    _hiddenInbox.insert(0, {
+      'toUserId': targetId,
+      'toUserName': targetName,
+      'avatarUrl': avatarUrl,
+      'message': text,
+      'box': 'hidden_requests',
+    });
+    _hiddenMsgController.clear();
+
+    setState(() {
+      _actionStatusText =
+          'تم إرسال الرسالة إلى الصندوق المخفي (طلبات الرسائل) لـ $targetName';
+    });
+  }
+
+  void _handleBlockAccountFromCard() {
+    final acc = _foundAccount;
+    if (acc == null) return;
+
+    final targetId = (acc['userId'] ?? '').toString().trim().toUpperCase();
+    final targetName = (acc['displayName'] ?? targetId).toString().trim();
+    if (targetId.isEmpty) return;
+
+    setState(() {
+      _blockedIds.add(targetId);
+      _actionStatusText = 'تم حظر الحساب: $targetName ($targetId)';
+    });
+  }
+
+  Future _handleSaveContact() async {
     final friendId = _friendIdController.text.trim().toUpperCase();
     final friendName = _friendNameController.text.trim();
 
@@ -87,7 +212,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
   }
 
-  Future<void> _handleRemoveContact(String friendId) async {
+  Future _handleRemoveContact(String friendId) async {
     final updated = await ContactsService.instance.removeContact(
       ownerUserId: widget.currentAccount.userId,
       friendId: friendId,
@@ -104,10 +229,39 @@ class _ContactsScreenState extends State<ContactsScreen> {
     return '${(meters / 1000).toStringAsFixed(2)} كم';
   }
 
+  Widget _buildAvatar(String avatarUrl, String label) {
+    final cleanUrl = avatarUrl.trim();
+    final initial =
+        label.trim().isNotEmpty ? label.trim().characters.first : 'م';
+    if (cleanUrl.isNotEmpty && cleanUrl.startsWith('http')) {
+      return CircleAvatar(
+        radius: 26,
+        backgroundColor: const Color(0xFF263238),
+        backgroundImage: NetworkImage(cleanUrl),
+        onBackgroundImageError: (_, __) {},
+        child: const SizedBox.shrink(),
+      );
+    }
+    return CircleAvatar(
+      radius: 26,
+      backgroundColor: const Color(0xFF1E88E5),
+      child: Text(
+        initial,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _friendIdController.dispose();
     _friendNameController.dispose();
+    _lookupController.dispose();
+    _hiddenMsgController.dispose();
     super.dispose();
   }
 
@@ -155,6 +309,190 @@ class _ContactsScreenState extends State<ContactsScreen> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E1E1E),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'البحث عن حساب (بالاسم أو المعرّف)',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _lookupController,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(
+                        labelText: 'اسم الحساب أو المعرّف',
+                        hintText: 'مثال: NS-7122 أو اسم المستخدم',
+                        labelStyle: const TextStyle(color: Colors.white70),
+                        hintStyle: const TextStyle(color: Colors.white38),
+                        filled: true,
+                        fillColor: const Color(0xFF121212),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton(
+                      onPressed: _isSearching ? null : _handleLookupAccount,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E88E5),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: _isSearching
+                          ? const SizedBox(
+                              height: 18,
+                              width: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'بحث عن الحساب',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                    ),
+                    if (_lookupNotFoundText != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _lookupNotFoundText!,
+                        style: const TextStyle(
+                          color: Color(0xFFEF5350),
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                    if (_foundAccount != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF121212),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                _buildAvatar(
+                                  (_foundAccount!['avatarUrl'] ?? '')
+                                      .toString(),
+                                  (_foundAccount!['displayName'] ?? '')
+                                      .toString(),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (_foundAccount!['displayName'] ?? '')
+                                            .toString(),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'المعرّف: ${(_foundAccount!['userId'] ?? '').toString()}',
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _hiddenMsgController,
+                              style: const TextStyle(color: Colors.white),
+                              decoration: InputDecoration(
+                                hintText:
+                                    'اكتب رسالة تذهب للصندوق المخفي (طلبات الرسائل)...',
+                                hintStyle:
+                                    const TextStyle(color: Colors.white38),
+                                filled: true,
+                                fillColor: const Color(0xFF1E1E1E),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                ElevatedButton(
+                                  onPressed: _handleSendRequestFromCard,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF1E88E5),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  child: const Text('إرسال طلب صداقة'),
+                                ),
+                                ElevatedButton(
+                                  onPressed: _handleSendHiddenMessageFromCard,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF2E7D32),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  child: const Text('إرسال رسالة'),
+                                ),
+                                ElevatedButton(
+                                  onPressed: _handleBlockAccountFromCard,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFFC62828),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  child: const Text('حظر'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_actionStatusText != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _actionStatusText!,
+                        style: const TextStyle(
+                          color: Colors.amber,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
