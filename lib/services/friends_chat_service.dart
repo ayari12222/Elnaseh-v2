@@ -287,7 +287,7 @@ class FriendsChatService {
         .where('threadId', isEqualTo: threadId)
         .limit(120)
         .snapshots()
-        .asyncMap((snap) async {
+        .asyncMap<List<FriendDirectMessage>>((snap) async {
       final localList = await loadLocalMessages(
         ownerUserId: me,
         friendUserId: peer,
@@ -1381,12 +1381,16 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   ownerUserId: widget.ownerUserId,
                   friendUserId: widget.friend.friendId,
                 ),
-                builder: (context, snapshot) {
-                  final rawList =
+                builder: (
+                  BuildContext context,
+                  AsyncSnapshot<List<FriendDirectMessage>> snapshot,
+                ) {
+                  final List<FriendDirectMessage> rawList =
                       (snapshot.hasData && snapshot.data!.isNotEmpty)
                           ? snapshot.data!
                           : _localMessages;
-                  final messages = rawList.where((m) {
+                  final List<FriendDirectMessage> messages =
+                      rawList.where((FriendDirectMessage m) {
                     if (m.isDeletedForMe) return false;
                     if (_searchQuery.isEmpty) return true;
                     return m.text.toLowerCase().contains(_searchQuery);
@@ -1397,11 +1401,12 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                     _scrollToBottom();
                   }
 
-                  final pinnedMsg =
-                      messages.cast<FriendDirectMessage?>().lastWhere(
-                            (m) => m != null && m.isPinned && !m.isUnsent,
-                            orElse: () => null,
-                          );
+                  FriendDirectMessage? pinnedMsg;
+                  for (final FriendDirectMessage m in messages) {
+                    if (m.isPinned && !m.isUnsent) {
+                      pinnedMsg = m;
+                    }
+                  }
 
                   if (messages.isEmpty) {
                     return Center(
@@ -1489,7 +1494,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                                       .togglePinMessage(
                                     ownerUserId: widget.ownerUserId,
                                     friendUserId: widget.friend.friendId,
-                                    messageId: pinnedMsg.id,
+                                    messageId: pinnedMsg!.id,
                                     nextPinned: false,
                                   );
                                   await _loadCached();
@@ -1509,7 +1514,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
                           itemCount: messages.length,
                           itemBuilder: (context, index) {
-                            final m = messages[index];
+                            final FriendDirectMessage m = messages[index];
                             final outgoing = m.isOutgoing;
                             final showDateChip = index == 0 ||
                                 !_isSameDay(
