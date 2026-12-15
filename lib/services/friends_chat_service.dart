@@ -262,14 +262,50 @@ class FriendsChatService {
 
 class FriendChatScreen extends StatefulWidget {
   final Map session;
+  final dynamic friend;
+  final String? ownerUserId;
+  final String? ownerName;
+  final String? friendUserId;
+  final String? friendName;
+  final String? openedPin;
 
   const FriendChatScreen({
     super.key,
     this.session = const {},
+    this.friend,
+    this.ownerUserId,
+    this.ownerName,
+    this.friendUserId,
+    this.friendName,
+    this.openedPin,
   });
 
   @override
   State createState() => _FriendChatScreenState();
+}
+
+extension FriendsChatScreenStateBridge on State {
+  Widget FriendsChatScreen({
+    Key? key,
+    Map session = const {},
+    dynamic friend,
+    String? ownerUserId,
+    String? ownerName,
+    String? friendUserId,
+    String? friendName,
+    String? openedPin,
+  }) {
+    return FriendChatScreen(
+      key: key,
+      session: session,
+      friend: friend,
+      ownerUserId: ownerUserId,
+      ownerName: ownerName,
+      friendUserId: friendUserId,
+      friendName: friendName,
+      openedPin: openedPin,
+    );
+  }
 }
 
 class _FriendChatScreenState extends State {
