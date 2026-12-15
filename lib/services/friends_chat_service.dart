@@ -74,20 +74,20 @@ class FriendsChatService {
   final StreamController _changesController = StreamController.broadcast();
   Stream get onChanges => _changesController.stream;
 
-  final List _messages = [];
-  final List _hiddenInbox = [];
-  final Set _blockedIds = {};
+  final List<ChatMessageEntry> _messages = [];
+  final List<ChatMessageEntry> _hiddenInbox = [];
+  final Set<String> _blockedIds = {};
   bool _loaded = false;
 
-  List get hiddenInbox => List.unmodifiable(_hiddenInbox);
-  List get blockedIds => List.unmodifiable(_blockedIds);
+  List<ChatMessageEntry> get hiddenInbox => List.unmodifiable(_hiddenInbox);
+  List<String> get blockedIds => List.unmodifiable(_blockedIds);
 
-  Future _storageFile() async {
+  Future<File> _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_friends_chat_store.json');
   }
 
-  Future ensureLoaded() async {
+  Future<void> ensureLoaded() async {
     if (_loaded) return;
     _loaded = true;
     try {
@@ -127,14 +127,12 @@ class FriendsChatService {
     } catch (_) {}
   }
 
-  Future _persist() async {
+  Future<void> _persist() async {
     try {
       final file = await _storageFile();
       final payload = {
-        'messages':
-            _messages.map((m) => (m as ChatMessageEntry).toJson()).toList(),
-        'hiddenInbox':
-            _hiddenInbox.map((m) => (m as ChatMessageEntry).toJson()).toList(),
+        'messages': _messages.map((m) => m.toJson()).toList(),
+        'hiddenInbox': _hiddenInbox.map((m) => m.toJson()).toList(),
         'blockedIds': _blockedIds.toList(),
         'updatedAt': DateTime.now().toIso8601String(),
       };
@@ -149,18 +147,18 @@ class FriendsChatService {
     return _blockedIds.contains(userId.trim().toUpperCase());
   }
 
-  Future blockUser(String userId) async {
+  Future<void> blockUser(String userId) async {
     await ensureLoaded();
     final cleanId = userId.trim().toUpperCase();
     if (cleanId.isEmpty) return;
     _blockedIds.add(cleanId);
     _hiddenInbox.removeWhere(
-      (m) => (m as ChatMessageEntry).senderId.toUpperCase() == cleanId,
+      (m) => m.senderId.toUpperCase() == cleanId,
     );
     await _persist();
   }
 
-  Future unblockUser(String userId) async {
+  Future<void> unblockUser(String userId) async {
     await ensureLoaded();
     final cleanId = userId.trim().toUpperCase();
     if (cleanId.isEmpty) return;
@@ -168,22 +166,21 @@ class FriendsChatService {
     await _persist();
   }
 
-  List messagesForPair({
+  List<ChatMessageEntry> messagesForPair({
     required String ownerUserId,
     required String friendUserId,
   }) {
     final a = ownerUserId.trim().toUpperCase();
     final b = friendUserId.trim().toUpperCase();
     if (a.isEmpty || b.isEmpty) return const [];
-    return _messages.where((item) {
-      final m = item as ChatMessageEntry;
+    return _messages.where((m) {
       final pairMatch = (m.senderId == a && m.receiverId == b) ||
           (m.senderId == b && m.receiverId == a);
       return pairMatch && !m.isHiddenRequest;
     }).toList();
   }
 
-  Future sendDirectMessage({
+  Future<void> sendDirectMessage({
     required String ownerUserId,
     required String ownerName,
     required String friendUserId,
@@ -214,7 +211,7 @@ class FriendsChatService {
     await _persist();
   }
 
-  Future sendToHiddenInbox({
+  Future<void> sendToHiddenInbox({
     required String senderId,
     required String senderName,
     required String receiverId,
@@ -241,9 +238,9 @@ class FriendsChatService {
     await _persist();
   }
 
-  Future acceptHiddenRequest(ChatMessageEntry req) async {
+  Future<void> acceptHiddenRequest(ChatMessageEntry req) async {
     await ensureLoaded();
-    _hiddenInbox.removeWhere((m) => (m as ChatMessageEntry).id == req.id);
+    _hiddenInbox.removeWhere((m) => m.id == req.id);
     _messages.add(
       ChatMessageEntry(
         id: req.id,
@@ -269,6 +266,8 @@ class FriendChatScreenWidget extends StatefulWidget {
   final String? friendName;
   final String? openedPin;
   final dynamic allowMessages;
+  final bool? messagesFromFriendsOnly;
+  final List<dynamic>? blockedUsers;
 
   const FriendChatScreenWidget({
     super.key,
@@ -280,10 +279,13 @@ class FriendChatScreenWidget extends StatefulWidget {
     this.friendName,
     this.openedPin,
     this.allowMessages,
+    this.messagesFromFriendsOnly,
+    this.blockedUsers,
   });
 
   @override
-  State createState() => _FriendChatScreenWidgetState();
+  State<FriendChatScreenWidget> createState() =>
+      _FriendChatScreenWidgetState();
 }
 
 Widget FriendsChatScreen({
@@ -296,6 +298,8 @@ Widget FriendsChatScreen({
   String? friendName,
   String? openedPin,
   dynamic allowMessages,
+  bool? messagesFromFriendsOnly,
+  List<dynamic>? blockedUsers,
 }) {
   return FriendChatScreenWidget(
     key: key,
@@ -307,10 +311,12 @@ Widget FriendsChatScreen({
     friendName: friendName,
     openedPin: openedPin,
     allowMessages: allowMessages,
+    messagesFromFriendsOnly: messagesFromFriendsOnly,
+    blockedUsers: blockedUsers,
   );
 }
 
-class _FriendChatScreenWidgetState extends State {
+class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
@@ -327,7 +333,7 @@ class _FriendChatScreenWidgetState extends State {
   String _openedPin = '';
   bool _messagesAllowed = true;
 
-  List _thread = [];
+  List<ChatMessageEntry> _thread = [];
   ChatMessageEntry? _replyingTo;
   StreamSubscription? _sub;
   bool _loading = true;
@@ -363,25 +369,65 @@ class _FriendChatScreenWidgetState extends State {
   }
 
   void _hydrateSession() {
-    final s = const {};
-    final oId = (s['ownerUserId'] ?? s['myUserId'] ?? '').toString().trim();
-    final oName =
-        (s['ownerName'] ?? s['myDisplayName'] ?? '').toString().trim();
-    final fId = (s['friendUserId'] ?? s['friendId'] ?? s['id'] ?? '')
+    final s = widget.session;
+    final oId = (widget.ownerUserId ??
+            s['ownerUserId'] ??
+            s['myUserId'] ??
+            '')
         .toString()
         .trim();
-    final fName = (s['friendName'] ?? s['name'] ?? '').toString().trim();
-    final pin = (s['openedPin'] ?? s['accountPin'] ?? '').toString().trim();
+    final oName = (widget.ownerName ??
+            s['ownerName'] ??
+            s['myDisplayName'] ??
+            '')
+        .toString()
+        .trim();
+
+    String fId = (widget.friendUserId ??
+            s['friendUserId'] ??
+            s['friendId'] ??
+            s['id'] ??
+            '')
+        .toString()
+        .trim();
+    String fName = (widget.friendName ??
+            s['friendName'] ??
+            s['name'] ??
+            '')
+        .toString()
+        .trim();
+
+    if (widget.friend is Map) {
+      final fm = widget.friend as Map;
+      if (fId.isEmpty) {
+        fId = (fm['id'] ?? fm['userId'] ?? fm['code'] ?? '').toString().trim();
+      }
+      if (fName.isEmpty) {
+        fName = (fm['name'] ?? fm['displayName'] ?? '').toString().trim();
+      }
+    }
+
+    final pin = (widget.openedPin ??
+            s['openedPin'] ??
+            s['accountPin'] ??
+            '')
+        .toString()
+        .trim();
 
     if (oId.isNotEmpty) _ownerUserId = oId.toUpperCase();
     if (oName.isNotEmpty) _ownerName = oName;
     if (fId.isNotEmpty) _friendUserId = fId.toUpperCase();
     if (fName.isNotEmpty) _friendName = fName;
     if (pin.isNotEmpty) _openedPin = pin;
-    _messagesAllowed = true;
+
+    if (widget.allowMessages is bool) {
+      _messagesAllowed = widget.allowMessages as bool;
+    } else {
+      _messagesAllowed = true;
+    }
   }
 
-  Future _initStore() async {
+  Future<void> _initStore() async {
     await FriendsChatService.instance.ensureLoaded();
     _refreshThread();
     if (mounted) {
@@ -390,6 +436,7 @@ class _FriendChatScreenWidgetState extends State {
   }
 
   void _refreshThread() {
+    if (!mounted) return;
     final items = FriendsChatService.instance.messagesForPair(
       ownerUserId: _effectiveOwnerUserId,
       friendUserId: _effectiveFriendUserId,
@@ -408,7 +455,7 @@ class _FriendChatScreenWidgetState extends State {
     return 'رد على $labelName';
   }
 
-  Future _sendMessage() async {
+  Future<void> _sendMessage() async {
     if (!_messagesAllowed) return;
     final txt = _inputCtrl.text.trim();
     if (txt.isEmpty) return;
@@ -437,7 +484,8 @@ class _FriendChatScreenWidgetState extends State {
   @override
   Widget build(BuildContext context) {
     final blockedNow =
-        FriendsChatService.instance.isBlocked(_effectiveFriendUserId);
+        FriendsChatService.instance.isBlocked(_effectiveFriendUserId) ||
+            (widget.blockedUsers?.contains(_effectiveFriendUserId) ?? false);
     final canChat = _messagesAllowed && !blockedNow;
 
     return Directionality(
@@ -506,7 +554,7 @@ class _FriendChatScreenWidgetState extends State {
                             padding: const EdgeInsets.all(14),
                             itemCount: _thread.length,
                             itemBuilder: (_, index) {
-                              final msg = _thread[index] as ChatMessageEntry;
+                              final msg = _thread[index];
                               final outgoing = msg.isOutgoing;
 
                               return Align(
