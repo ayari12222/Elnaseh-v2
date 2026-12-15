@@ -1,18 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
+
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'dead_mans_switch_service.dart';
 import 'models/user_account.dart';
-import 'screens/create_account_screen.dart';
+import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
+import 'services/account_service.dart';
 import 'services/friend_requests_service.dart';
 import 'services/trusted_chat_service.dart';
-import 'dead_mans_switch_service.dart';
 
 late final MeshNetwork meshNetwork;
 
@@ -36,6 +36,9 @@ Future<void> main() async {
   meshNetwork = MeshNetwork(
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
+
+  // تحميل الحساب المحفوظ مسبقاً إن وجد
+  await AccountService.instance.loadExistingAccount();
 
   runApp(const ElnasehApp());
 }
@@ -73,19 +76,12 @@ class ElnasehEntryGate extends StatefulWidget {
 }
 
 class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
-  UserAccount? _account;
-  bool _loading = true;
   bool _meshStarted = false;
 
   @override
   void initState() {
     super.initState();
-    _bootstrap();
-  }
-
-  Future<void> _bootstrap() async {
-    await _requestBackgroundPermissions();
-    await _loadSavedAccount();
+    _requestBackgroundPermissions();
   }
 
   Future<void> _requestBackgroundPermissions() async {
@@ -100,47 +96,6 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     } catch (e) {
       debugPrint('Background permission error: $e');
     }
-  }
-
-  Future<void> _loadSavedAccount() async {
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/elnaseh_audience_identity.json');
-      if (await file.exists()) {
-        final raw = await file.readAsString();
-        if (raw.trim().isNotEmpty) {
-          final decoded = jsonDecode(raw);
-          if (decoded is Map<String, dynamic>) {
-            final userId =
-                (decoded['userId'] ?? '').toString().trim().toUpperCase();
-            final displayName = (decoded['displayName'] ?? '').toString().trim();
-            final pinCode = (decoded['pinCode'] ?? '').toString().trim();
-            if (userId.isNotEmpty) {
-              final loaded = UserAccount(
-                userId: userId,
-                displayName:
-                    displayName.isNotEmpty ? displayName : 'مستخدم الناصح',
-                pinHash: pinCode.isNotEmpty ? pinCode : 'local-account-created',
-                pinSalt: 'local-salt',
-                deviceLockId: 'local-device',
-                createdAt:
-                    DateTime.tryParse((decoded['createdAt'] ?? '').toString()) ??
-                        DateTime.now(),
-                updatedAt: DateTime.now(),
-              );
-              await _activateAccount(loaded);
-              return;
-            }
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-    setState(() {
-      _account = null;
-      _loading = false;
-    });
   }
 
   Future<void> _activateAccount(UserAccount account) async {
@@ -160,29 +115,29 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     TrustedChatService.instance.attachToMesh(account);
 
     if (!mounted) return;
-    setState(() {
-      _account = account;
-      _loading = false;
-    });
+    // بعد التفعيل، ننتقل إلى الشاشة الرئيسية
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const HomeScreenV9()),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(
-        backgroundColor: Color(0xFF121212),
-        body: Center(
-          child: CircularProgressIndicator(color: Color(0xFF1E88E5)),
-        ),
-      );
-    }
-
-    if (_account == null) {
-      return CreateAccountScreen(
-        onAccountCreated: _activateAccount,
-      );
-    }
-
-    return const HomeScreenV9();
+    // نستخدم AccountGateScreen الجديد (الذي يحتوي على صورة الحساب)
+    return AccountGateScreen(
+      onAuthenticatedBuilder: (account) {
+        // استدعاء التفعيل (Mesh + Services) في الخلفية
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _activateAccount(account);
+        });
+        // إرجاع شاشة مؤقتة أثناء التفعيل
+        return const Scaffold(
+          backgroundColor: Color(0xFF121212),
+          body: Center(
+            child: CircularProgressIndicator(color: Color(0xFF1E88E5)),
+          ),
+        );
+      },
+    );
   }
 }
