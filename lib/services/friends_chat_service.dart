@@ -170,7 +170,7 @@ class FriendsChatService {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_metaKey(ownerUserId, friendUserId));
       if (raw == null || raw.trim().isEmpty) {
-        return {
+        return <String, dynamic>{
           'bubbleColor': 0xFF1E88E5,
           'muted': false,
           'pinnedTop': false,
@@ -178,7 +178,7 @@ class FriendsChatService {
       }
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        return {
+        return <String, dynamic>{
           'bubbleColor': decoded['bubbleColor'] is int
               ? decoded['bubbleColor'] as int
               : 0xFF1E88E5,
@@ -187,7 +187,7 @@ class FriendsChatService {
         };
       }
     } catch (_) {}
-    return {
+    return <String, dynamic>{
       'bubbleColor': 0xFF1E88E5,
       'muted': false,
       'pinnedTop': false,
@@ -219,7 +219,7 @@ class FriendsChatService {
     required String ownerUserId,
   }) {
     final decoded = jsonDecode(raw);
-    if (decoded is! List) return const [];
+    if (decoded is! List) return const <FriendDirectMessage>[];
 
     final list = <FriendDirectMessage>[];
     for (final item in decoded) {
@@ -246,7 +246,7 @@ class FriendsChatService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefsKey(ownerUserId, friendUserId));
-      if (raw == null || raw.trim().isEmpty) return const [];
+      if (raw == null || raw.trim().isEmpty) return const <FriendDirectMessage>[];
 
       final list = _parseMessagesList(raw, ownerUserId: ownerUserId)
           .where((m) => !m.isDeletedForMe)
@@ -256,7 +256,7 @@ class FriendsChatService {
       return list;
     } catch (e) {
       debugPrint('FriendsChatService.loadLocalMessages error: $e');
-      return const [];
+      return const <FriendDirectMessage>[];
     }
   }
 
@@ -737,7 +737,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  List<FriendDirectMessage> _localMessages = const [];
+  List<FriendDirectMessage> _localMessages = const <FriendDirectMessage>[];
   FriendDirectMessage? _replyingTo;
   int _lastRenderedCount = 0;
   int _bubbleColorValue = 0xFF1E88E5;
