@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/trusted_contact.dart';
 
@@ -14,6 +15,14 @@ class FriendDirectMessage {
   final DateTime sentAt;
   final bool isOutgoing;
   final bool isLiked;
+  final String? reaction;
+  final String? replyToId;
+  final String? replyToSender;
+  final String? replyToText;
+  final bool isPinned;
+  final bool isDeletedForMe;
+  final bool isUnsent;
+  final bool isRead;
 
   const FriendDirectMessage({
     required this.id,
@@ -24,9 +33,28 @@ class FriendDirectMessage {
     required this.sentAt,
     required this.isOutgoing,
     this.isLiked = false,
+    this.reaction,
+    this.replyToId,
+    this.replyToSender,
+    this.replyToText,
+    this.isPinned = false,
+    this.isDeletedForMe = false,
+    this.isUnsent = false,
+    this.isRead = false,
   });
 
-  FriendDirectMessage copyWith({bool? isLiked}) {
+  FriendDirectMessage copyWith({
+    bool? isLiked,
+    String? reaction,
+    bool clearReaction = false,
+    String? replyToId,
+    String? replyToSender,
+    String? replyToText,
+    bool? isPinned,
+    bool? isDeletedForMe,
+    bool? isUnsent,
+    bool? isRead,
+  }) {
     return FriendDirectMessage(
       id: id,
       senderId: senderId,
@@ -36,6 +64,14 @@ class FriendDirectMessage {
       sentAt: sentAt,
       isOutgoing: isOutgoing,
       isLiked: isLiked ?? this.isLiked,
+      reaction: clearReaction ? null : (reaction ?? this.reaction),
+      replyToId: replyToId ?? this.replyToId,
+      replyToSender: replyToSender ?? this.replyToSender,
+      replyToText: replyToText ?? this.replyToText,
+      isPinned: isPinned ?? this.isPinned,
+      isDeletedForMe: isDeletedForMe ?? this.isDeletedForMe,
+      isUnsent: isUnsent ?? this.isUnsent,
+      isRead: isRead ?? this.isRead,
     );
   }
 
@@ -47,6 +83,14 @@ class FriendDirectMessage {
         'text': text,
         'sentAt': sentAt.toIso8601String(),
         'isLiked': isLiked,
+        'reaction': reaction,
+        'replyToId': replyToId,
+        'replyToSender': replyToSender,
+        'replyToText': replyToText,
+        'isPinned': isPinned,
+        'isDeletedForMe': isDeletedForMe,
+        'isUnsent': isUnsent,
+        'isRead': isRead,
       };
 
   factory FriendDirectMessage.fromMap(
@@ -59,6 +103,9 @@ class FriendDirectMessage {
     final parsedDate =
         DateTime.tryParse((map['sentAt'] ?? '').toString()) ?? DateTime.now();
 
+    final rawReaction = (map['reaction'] ?? '').toString().trim();
+    final likedFlag = map['isLiked'] == true || rawReaction == '❤️';
+
     return FriendDirectMessage(
       id: (map['id'] ?? '').toString(),
       senderId: sender,
@@ -67,7 +114,23 @@ class FriendDirectMessage {
       text: (map['text'] ?? '').toString(),
       sentAt: parsedDate,
       isOutgoing: sender == me,
-      isLiked: map['isLiked'] == true,
+      isLiked: likedFlag,
+      reaction: rawReaction.isNotEmpty
+          ? rawReaction
+          : (likedFlag ? '❤️' : null),
+      replyToId: (map['replyToId'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToId'] ?? '').toString().trim(),
+      replyToSender: (map['replyToSender'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToSender'] ?? '').toString().trim(),
+      replyToText: (map['replyToText'] ?? '').toString().trim().isEmpty
+          ? null
+          : (map['replyToText'] ?? '').toString().trim(),
+      isPinned: map['isPinned'] == true,
+      isDeletedForMe: map['isDeletedForMe'] == true,
+      isUnsent: map['isUnsent'] == true,
+      isRead: map['isRead'] == true,
     );
   }
 }
@@ -77,6 +140,7 @@ class FriendsChatService {
   static final FriendsChatService instance = FriendsChatService._();
 
   static const String _storagePrefix = 'elnaseh_friend_chat_v1_';
+  static const String _metaPrefix = 'elnaseh_friend_chat_meta_v1_';
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final StreamController<String> _threadUpdatesController =
       StreamController<String>.broadcast();
@@ -92,6 +156,62 @@ class FriendsChatService {
 
   String _prefsKey(String ownerId, String friendId) {
     return '$_storagePrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
+  }
+
+  String _metaKey(String ownerId, String friendId) {
+    return '$_metaPrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
+  }
+
+  Future> loadThreadPreferences({
+    required String ownerUserId,
+    required String friendUserId,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_metaKey(ownerUserId, friendUserId));
+      if (raw == null || raw.trim().isEmpty) {
+        return {
+          'bubbleColor': 0xFF1E88E5,
+          'muted': false,
+          'pinnedTop': false,
+        };
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return {
+          'bubbleColor': decoded['bubbleColor'] is int
+              ? decoded['bubbleColor'] as int
+              : 0xFF1E88E5,
+          'muted': decoded['muted'] == true,
+          'pinnedTop': decoded['pinnedTop'] == true,
+        };
+      }
+    } catch (_) {}
+    return {
+      'bubbleColor': 0xFF1E88E5,
+      'muted': false,
+      'pinnedTop': false,
+    };
+  }
+
+  Future<void> saveThreadPreferences({
+    required String ownerUserId,
+    required String friendUserId,
+    required int bubbleColor,
+    required bool muted,
+    required bool pinnedTop,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _metaKey(ownerUserId, friendUserId),
+        jsonEncode({
+          'bubbleColor': bubbleColor,
+          'muted': muted,
+          'pinnedTop': pinnedTop,
+        }),
+      );
+    } catch (_) {}
   }
 
   Future<List<FriendDirectMessage>> loadLocalMessages({
@@ -110,6 +230,7 @@ class FriendsChatService {
                 item.map((k, v) => MapEntry('$k', v)),
                 currentUserId: ownerUserId,
               ))
+          .where((m) => !m.isDeletedForMe)
           .toList()
         ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
 
@@ -147,7 +268,16 @@ class FriendsChatService {
         .where('threadId', isEqualTo: threadId)
         .limit(120)
         .snapshots()
-        .map((snap) {
+        .asyncMap((snap) async {
+      final localList = await loadLocalMessages(
+        ownerUserId: me,
+        friendUserId: peer,
+      );
+      final localDeletedIds = localList
+          .where((m) => m.isDeletedForMe)
+          .map((m) => m.id)
+          .toSet();
+
       final list = <FriendDirectMessage>[];
       for (final doc in snap.docs) {
         final data = doc.data();
@@ -156,6 +286,9 @@ class FriendsChatService {
         final isBetweenUs =
             (sId == me && rId == peer) || (sId == peer && rId == me);
         if (!isBetweenUs) continue;
+
+        final msgId = (data['id'] ?? doc.id).toString();
+        if (localDeletedIds.contains(msgId)) continue;
 
         final ms = data['sentAtMs'] is int
             ? data['sentAtMs'] as int
@@ -168,13 +301,20 @@ class FriendsChatService {
         list.add(
           FriendDirectMessage.fromMap(
             {
-              'id': data['id'] ?? doc.id,
+              'id': msgId,
               'senderId': sId,
               'senderName': data['senderName'],
               'receiverId': rId,
               'text': data['text'],
               'sentAt': sentDate.toIso8601String(),
               'isLiked': data['isLiked'] == true,
+              'reaction': data['reaction'],
+              'replyToId': data['replyToId'],
+              'replyToSender': data['replyToSender'],
+              'replyToText': data['replyToText'],
+              'isPinned': data['isPinned'] == true,
+              'isUnsent': data['isUnsent'] == true,
+              'isRead': data['isRead'] == true,
             },
             currentUserId: me,
           ),
@@ -196,18 +336,15 @@ class FriendsChatService {
     });
   }
 
-  Future<bool> sendMessageToFriend({
-    required String ownerUserId,
-    required String ownerName,
-    required TrustedContact friend,
+  String? validateSendConditions({
     required String text,
+    required TrustedContact friend,
     required bool allowMessages,
     required bool messagesFromFriendsOnly,
     required List<String> blockedUsers,
-  }) async {
-    final cleanText = text.trim();
-    if (cleanText.isEmpty) return false;
-    if (!allowMessages) return false;
+  }) {
+    if (text.trim().isEmpty) return 'اكتب نص الرسالة أولاً';
+    if (!allowMessages) return 'استقبال وإرسال الرسائل متوقف في الإعدادات';
 
     final normalizedFriendId = friend.friendId.trim().toUpperCase();
     final normalizedFriendName = friend.displayName.trim().toLowerCase();
@@ -217,18 +354,49 @@ class FriendsChatService {
       return cleanB.toUpperCase() == normalizedFriendId ||
           cleanB.toLowerCase() == normalizedFriendName;
     });
-    if (isBlocked) return false;
+    if (isBlocked) return 'هذا المستخدم موجود في قائمة الحظر';
 
     if (messagesFromFriendsOnly && !friend.isTrusted) {
-      return false;
+      return 'تم تقييد الرسائل لتكون للأصدقاء الموثوقين فقط';
     }
 
+    return null;
+  }
+
+  Future<bool> sendMessageToFriend({
+    required String ownerUserId,
+    required String ownerName,
+    required TrustedContact friend,
+    required String text,
+    required bool allowMessages,
+    required bool messagesFromFriendsOnly,
+    required List<String> blockedUsers,
+    FriendDirectMessage? replyTo,
+  }) async {
+    final validationError = validateSendConditions(
+      text: text,
+      friend: friend,
+      allowMessages: allowMessages,
+      messagesFromFriendsOnly: messagesFromFriendsOnly,
+      blockedUsers: blockedUsers,
+    );
+    if (validationError != null) return false;
+
+    final cleanText = text.trim();
+    final normalizedFriendId = friend.friendId.trim().toUpperCase();
     final now = DateTime.now();
     final msgId = '${now.microsecondsSinceEpoch}';
     final cleanOwnerId = ownerUserId.trim().toUpperCase();
     final cleanOwnerName =
         ownerName.trim().isNotEmpty ? ownerName.trim() : 'مستخدم';
     final threadId = buildThreadId(cleanOwnerId, normalizedFriendId);
+
+    final replySender = replyTo == null
+        ? null
+        : (replyTo.isOutgoing ? cleanOwnerName : replyTo.senderName);
+    final replyText = replyTo == null
+        ? null
+        : (replyTo.isUnsent ? 'تم سحب الرسالة' : replyTo.text);
 
     final localMsg = FriendDirectMessage(
       id: msgId,
@@ -239,6 +407,9 @@ class FriendsChatService {
       sentAt: now,
       isOutgoing: true,
       isLiked: false,
+      replyToId: replyTo?.id,
+      replyToSender: replySender,
+      replyToText: replyText,
     );
 
     final existing = List<FriendDirectMessage>.from(
@@ -266,6 +437,12 @@ class FriendsChatService {
         'text': cleanText,
         'isRead': false,
         'isLiked': false,
+        'reaction': null,
+        'replyToId': replyTo?.id,
+        'replyToSender': replySender,
+        'replyToText': replyText,
+        'isPinned': false,
+        'isUnsent': false,
         'sentAtMs': now.millisecondsSinceEpoch,
         'sentAtIso': now.toUtc().toIso8601String(),
         'createdAt': FieldValue.serverTimestamp(),
@@ -277,11 +454,67 @@ class FriendsChatService {
     return true;
   }
 
+  Future<void> setMessageReaction({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required String? reaction,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+    final cleanReaction =
+        (reaction != null && reaction.trim().isNotEmpty) ? reaction.trim() : null;
+    final liked = cleanReaction == '❤️';
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map(
+          (m) => m.id == messageId
+              ? m.copyWith(
+                  reaction: cleanReaction,
+                  clearReaction: cleanReaction == null,
+                  isLiked: liked,
+                )
+              : m,
+        )
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore.collection('friend_messages').doc(messageId).set({
+        'reaction': cleanReaction,
+        'isLiked': liked,
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('FriendsChatService setMessageReaction error: $e');
+    }
+  }
+
   Future<void> toggleMessageLike({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
     required bool nextLiked,
+  }) async {
+    await setMessageReaction(
+      ownerUserId: ownerUserId,
+      friendUserId: friendUserId,
+      messageId: messageId,
+      reaction: nextLiked ? '❤️' : null,
+    );
+  }
+
+  Future<void> togglePinMessage({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+    required bool nextPinned,
   }) async {
     final me = ownerUserId.trim().toUpperCase();
     final peer = friendUserId.trim().toUpperCase();
@@ -290,7 +523,7 @@ class FriendsChatService {
       await loadLocalMessages(ownerUserId: me, friendUserId: peer),
     );
     final updatedList = currentList
-        .map((m) => m.id == messageId ? m.copyWith(isLiked: nextLiked) : m)
+        .map((m) => m.id == messageId ? m.copyWith(isPinned: nextPinned) : m)
         .toList();
     await _saveLocalMessages(
       ownerUserId: me,
@@ -302,9 +535,83 @@ class FriendsChatService {
       await _firestore
           .collection('friend_messages')
           .doc(messageId)
-          .set({'isLiked': nextLiked}, SetOptions(merge: true));
+          .set({'isPinned': nextPinned}, SetOptions(merge: true));
     } catch (e) {
-      debugPrint('FriendsChatService toggleMessageLike error: $e');
+      debugPrint('FriendsChatService togglePinMessage error: $e');
+    }
+  }
+
+  Future<void> deleteMessageForMe({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefsKey(me, peer));
+    if (raw != null && raw.trim().isNotEmpty) {
+      try {
+        final decoded = (jsonDecode(raw) as List<dynamic>)
+            .whereType()
+            .map((item) => FriendDirectMessage.fromMap(
+                  item.map((k, v) => MapEntry('$k', v)),
+                  currentUserId: me,
+                ))
+            .map(
+              (m) => m.id == messageId ? m.copyWith(isDeletedForMe: true) : m,
+            )
+            .toList();
+        await prefs.setString(
+          _prefsKey(me, peer),
+          jsonEncode(decoded.map((m) => m.toMap()).toList()),
+        );
+      } catch (e) {
+        debugPrint('FriendsChatService deleteMessageForMe local error: $e');
+      }
+    }
+  }
+
+  Future<void> unsendMessage({
+    required String ownerUserId,
+    required String friendUserId,
+    required String messageId,
+  }) async {
+    final me = ownerUserId.trim().toUpperCase();
+    final peer = friendUserId.trim().toUpperCase();
+
+    final currentList = List<FriendDirectMessage>.from(
+      await loadLocalMessages(ownerUserId: me, friendUserId: peer),
+    );
+    final updatedList = currentList
+        .map(
+          (m) => m.id == messageId
+              ? m.copyWith(
+                  isUnsent: true,
+                  isPinned: false,
+                  clearReaction: true,
+                  isLiked: false,
+                )
+              : m,
+        )
+        .toList();
+    await _saveLocalMessages(
+      ownerUserId: me,
+      friendUserId: peer,
+      messages: updatedList,
+    );
+
+    try {
+      await _firestore.collection('friend_messages').doc(messageId).set({
+        'isUnsent': true,
+        'isPinned': false,
+        'reaction': null,
+        'isLiked': false,
+        'text': '',
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('FriendsChatService unsendMessage error: $e');
     }
   }
 
@@ -321,7 +628,7 @@ class FriendsChatService {
       friendUserId: peer,
     );
     for (final m in list) {
-      if (!m.isOutgoing) continue;
+      if (!m.isOutgoing || m.isUnsent) continue;
       try {
         await _firestore.collection('friend_messages').doc(m.id).set({
           'id': m.id,
@@ -331,6 +638,11 @@ class FriendsChatService {
           'receiverId': m.receiverId,
           'text': m.text,
           'isLiked': m.isLiked,
+          'reaction': m.reaction,
+          'replyToId': m.replyToId,
+          'replyToSender': m.replyToSender,
+          'replyToText': m.replyToText,
+          'isPinned': m.isPinned,
           'sentAtMs': m.sentAt.millisecondsSinceEpoch,
         }, SetOptions(merge: true));
       } catch (_) {}
@@ -364,20 +676,70 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
-  static const Color _accentBlue = Color(0xFF1E88E5);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
+  static const List<String> _quickEmojis = ['❤️', '😂', '😭', '👍', '😡', '🤔'];
+  static const List<int> _bubbleColors = [
+    0xFF1E88E5,
+    0xFF6A1B9A,
+    0xFF00838F,
+    0xFF2E7D32,
+  ];
 
   final TextEditingController _msgCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
   List<FriendDirectMessage> _localMessages = const [];
+  FriendDirectMessage? _replyingTo;
+  int _lastRenderedCount = 0;
+  int _bubbleColorValue = 0xFF1E88E5;
+  bool _muted = false;
+  bool _pinnedTop = false;
+  bool _searching = false;
+  String _searchQuery = '';
   bool _isSending = false;
 
   @override
   void initState() {
     super.initState();
     _loadCached();
+    _loadThreadPrefs();
+  }
+
+  Future<void> _loadThreadPrefs() async {
+    final prefs = await FriendsChatService.instance.loadThreadPreferences(
+      ownerUserId: widget.ownerUserId,
+      friendUserId: widget.friend.friendId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _bubbleColorValue = (prefs['bubbleColor'] as int?) ?? 0xFF1E88E5;
+      _muted = prefs['muted'] == true;
+      _pinnedTop = prefs['pinnedTop'] == true;
+    });
+  }
+
+  Future<void> _updateThreadPrefs({
+    int? bubbleColor,
+    bool? muted,
+    bool? pinnedTop,
+  }) async {
+    final nextColor = bubbleColor ?? _bubbleColorValue;
+    final nextMuted = muted ?? _muted;
+    final nextPinned = pinnedTop ?? _pinnedTop;
+    setState(() {
+      _bubbleColorValue = nextColor;
+      _muted = nextMuted;
+      _pinnedTop = nextPinned;
+    });
+    await FriendsChatService.instance.saveThreadPreferences(
+      ownerUserId: widget.ownerUserId,
+      friendUserId: widget.friend.friendId,
+      bubbleColor: nextColor,
+      muted: nextMuted,
+      pinnedTop: nextPinned,
+    );
   }
 
   Future<void> _loadCached() async {
@@ -386,7 +748,10 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
       friendUserId: widget.friend.friendId,
     );
     if (!mounted) return;
-    setState(() => _localMessages = msgs);
+    setState(() {
+      _localMessages = msgs;
+      _lastRenderedCount = msgs.length;
+    });
     _scrollToBottom();
   }
 
@@ -394,17 +759,210 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollCtrl.hasClients) return;
       _scrollCtrl.animateTo(
-        _scrollCtrl.position.maxScrollExtent + 120,
-        duration: const Duration(milliseconds: 250),
+        _scrollCtrl.position.maxScrollExtent + 140,
+        duration: const Duration(milliseconds: 240),
         curve: Curves.easeOut,
       );
     });
   }
 
+  String _formatDateBadge(DateTime dt) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final msgDay = DateTime(dt.year, dt.month, dt.day);
+    if (msgDay == today) return 'اليوم';
+    if (msgDay == today.subtract(const Duration(days: 1))) return 'أمس';
+    return '${dt.year}/${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  void _showNotice(String text, {Color bg = _cardDark}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text), backgroundColor: bg),
+    );
+  }
+
+  Future<void> _openThreadDropdownMenu() async {
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.account_circle,
+                        size: 56,
+                        color: _accentCyan,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.friend.displayName,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        widget.friend.friendId,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          _QuickActionCircle(
+                            icon: Icons.person_outline,
+                            label: 'الملف',
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _showNotice(
+                                  '${widget.friend.displayName} • ${widget.friend.friendId}');
+                            },
+                          ),
+                          _QuickActionCircle(
+                            icon: Icons.search,
+                            label: 'بحث',
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              setState(() => _searching = !_searching);
+                            },
+                          ),
+                        ],
+                      ),
+                      const Divider(color: Colors.white12, height: 22),
+                      ListTile(
+                        leading: const Icon(Icons.palette, color: _accentCyan),
+                        title: const Text(
+                          'لون فقاعة الدردشة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Row(
+                            children: _bubbleColors.map((cVal) {
+                              final isSelected = _bubbleColorValue == cVal;
+                              return GestureDetector(
+                                onTap: () async {
+                                  await _updateThreadPrefs(bubbleColor: cVal);
+                                  setSheetState(() {});
+                                },
+                                child: Container(
+                                  margin: const EdgeInsets.only(left: 10),
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: Color(cVal),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? Colors.white
+                                          : Colors.transparent,
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                      SwitchListTile(
+                        value: _muted,
+                        activeColor: _accentCyan,
+                        secondary: const Icon(
+                          Icons.notifications_off_outlined,
+                          color: _accentCyan,
+                        ),
+                        title: const Text(
+                          'كتم الرسائل',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        onChanged: (val) async {
+                          await _updateThreadPrefs(muted: val);
+                          setSheetState(() {});
+                        },
+                      ),
+                      SwitchListTile(
+                        value: _pinnedTop,
+                        activeColor: _accentCyan,
+                        secondary: const Icon(
+                          Icons.push_pin_outlined,
+                          color: _accentCyan,
+                        ),
+                        title: const Text(
+                          'تثبيت في الأعلى',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        onChanged: (val) async {
+                          await _updateThreadPrefs(pinnedTop: val);
+                          setSheetState(() {});
+                        },
+                      ),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.flag_outlined,
+                          color: _sosRed,
+                        ),
+                        title: const Text(
+                          'إبلاغ',
+                          style: TextStyle(
+                            color: _sosRed,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _showNotice('تم تسجيل ملاحظة الإبلاغ لهذه المحادثة');
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _handleSend() async {
     final text = _msgCtrl.text.trim();
-    if (text.isEmpty || _isSending) return;
+    if (_isSending) return;
 
+    final reason = FriendsChatService.instance.validateSendConditions(
+      text: text,
+      friend: widget.friend,
+      allowMessages: widget.allowMessages,
+      messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
+      blockedUsers: widget.blockedUsers,
+    );
+
+    if (reason != null) {
+      _showNotice(reason, bg: _sosRed);
+      return;
+    }
+
+    final currentReply = _replyingTo;
     setState(() => _isSending = true);
     try {
       final ok = await FriendsChatService.instance.sendMessageToFriend(
@@ -415,35 +973,210 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
         allowMessages: widget.allowMessages,
         messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
         blockedUsers: widget.blockedUsers,
+        replyTo: currentReply,
       );
 
       if (!mounted) return;
       if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تعذر الإرسال بسبب إعدادات الرسائل أو الحظر'),
-            backgroundColor: _sosRed,
-          ),
+        _showNotice(
+          'تعذر إرسال الرسالة، تحقق من إعدادات المحادثة',
+          bg: _sosRed,
         );
         return;
       }
 
       _msgCtrl.clear();
+      setState(() => _replyingTo = null);
       await _loadCached();
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
   }
 
+  Future<void> _openMessageActionSheet(FriendDirectMessage msg) async {
+    if (!mounted) return;
+    final currentReaction = msg.reaction;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!msg.isUnsent) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _bgDark,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: _quickEmojis.map((emoji) {
+                          final selected = currentReaction == emoji;
+                          return GestureDetector(
+                            onTap: () async {
+                              Navigator.pop(ctx);
+                              await FriendsChatService.instance
+                                  .setMessageReaction(
+                                ownerUserId: widget.ownerUserId,
+                                friendUserId: widget.friend.friendId,
+                                messageId: msg.id,
+                                reaction: selected ? null : emoji,
+                              );
+                              await _loadCached();
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? Color(_bubbleColorValue)
+                                        .withValues(alpha: 0.35)
+                                    : Colors.transparent,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Text(
+                                emoji,
+                                style: const TextStyle(fontSize: 22),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (!msg.isUnsent)
+                    ListTile(
+                      leading: const Icon(Icons.reply, color: _accentCyan),
+                      title: const Text(
+                        'رد',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        setState(() => _replyingTo = msg);
+                      },
+                    ),
+                  if (!msg.isUnsent && msg.text.trim().isNotEmpty)
+                    ListTile(
+                      leading: const Icon(Icons.copy, color: _accentCyan),
+                      title: const Text(
+                        'نسخ',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await Clipboard.setData(ClipboardData(text: msg.text));
+                        _showNotice('تم نسخ الرسالة');
+                      },
+                    ),
+                  if (!msg.isUnsent)
+                    ListTile(
+                      leading: Icon(
+                        msg.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                        color: _accentCyan,
+                      ),
+                      title: Text(
+                        msg.isPinned ? 'إلغاء التثبيت' : 'تثبيت',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await FriendsChatService.instance.togglePinMessage(
+                          ownerUserId: widget.ownerUserId,
+                          friendUserId: widget.friend.friendId,
+                          messageId: msg.id,
+                          nextPinned: !msg.isPinned,
+                        );
+                        await _loadCached();
+                      },
+                    ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.orangeAccent,
+                    ),
+                    title: const Text(
+                      'حذف لي',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      await FriendsChatService.instance.deleteMessageForMe(
+                        ownerUserId: widget.ownerUserId,
+                        friendUserId: widget.friend.friendId,
+                        messageId: msg.id,
+                      );
+                      await _loadCached();
+                      _showNotice('تم حذف الرسالة من جهازك');
+                    },
+                  ),
+                  if (msg.isOutgoing && !msg.isUnsent)
+                    ListTile(
+                      leading: const Icon(
+                        Icons.undo_rounded,
+                        color: _sosRed,
+                      ),
+                      title: const Text(
+                        'سحب الرسالة',
+                        style: TextStyle(
+                          color: _sosRed,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await FriendsChatService.instance.unsendMessage(
+                          ownerUserId: widget.ownerUserId,
+                          friendUserId: widget.friend.friendId,
+                          messageId: msg.id,
+                        );
+                        await _loadCached();
+                        _showNotice('تم سحب الرسالة');
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
     _msgCtrl.dispose();
+    _searchCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final activeBubbleColor = Color(_bubbleColorValue);
+    final activeRestriction = FriendsChatService.instance.validateSendConditions(
+      text: 'check',
+      friend: widget.friend,
+      allowMessages: widget.allowMessages,
+      messagesFromFriendsOnly: widget.messagesFromFriendsOnly,
+      blockedUsers: widget.blockedUsers,
+    );
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -454,23 +1187,137 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                widget.friend.displayName,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.friend.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  if (_muted) ...[
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.notifications_off,
+                      color: Colors.white54,
+                      size: 14,
+                    ),
+                  ],
+                  if (_pinnedTop) ...[
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.push_pin,
+                      color: _accentCyan,
+                      size: 14,
+                    ),
+                  ],
+                ],
               ),
-              Text(
-                'معرف الصديق: ${widget.friend.friendId}',
-                style: const TextStyle(color: _accentCyan, fontSize: 11),
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: activeRestriction == null
+                          ? Colors.lightGreenAccent
+                          : Colors.amberAccent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      'معرف الصديق: ${widget.friend.friendId}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _accentCyan,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.more_vert, color: Colors.white),
+              onPressed: _openThreadDropdownMenu,
+            ),
+          ],
         ),
         body: Column(
           children: [
+            if (_searching)
+              Container(
+                color: _surfaceDark,
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (val) =>
+                      setState(() => _searchQuery = val.trim().toLowerCase()),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'ابحث داخل هذه المحادثة...',
+                    hintStyle: const TextStyle(color: Colors.white38),
+                    prefixIcon: const Icon(Icons.search, color: _accentCyan),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white54),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {
+                          _searching = false;
+                          _searchQuery = '';
+                        });
+                      },
+                    ),
+                    filled: true,
+                    fillColor: _cardDark,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+            if (activeRestriction != null)
+              Container(
+                width: double.infinity,
+                color: _sosRed.withValues(alpha: 0.18),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.info_outline,
+                      color: Colors.amberAccent,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        activeRestriction,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               child: StreamBuilder<List<FriendDirectMessage>>(
                 stream: FriendsChatService.instance.watchCloudMessages(
@@ -478,125 +1325,444 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   friendUserId: widget.friend.friendId,
                 ),
                 builder: (context, snapshot) {
-                  final messages =
+                  final rawList =
                       (snapshot.hasData && snapshot.data!.isNotEmpty)
                           ? snapshot.data!
                           : _localMessages;
+                  final messages = rawList.where((m) {
+                    if (m.isDeletedForMe) return false;
+                    if (_searchQuery.isEmpty) return true;
+                    return m.text.toLowerCase().contains(_searchQuery);
+                  }).toList();
+
+                  if (messages.length != _lastRenderedCount) {
+                    _lastRenderedCount = messages.length;
+                    _scrollToBottom();
+                  }
+
+                  final pinnedMsg =
+                      messages.cast<FriendDirectMessage?>().lastWhere(
+                            (m) => m != null && m.isPinned && !m.isUnsent,
+                            orElse: () => null,
+                          );
 
                   if (messages.isEmpty) {
-                    return const Center(
-                      child: Text(
-                        'ابدأ المحادثة مع صديقك الآن',
-                        style: TextStyle(color: Colors.white54, fontSize: 14),
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: _cardDark,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _accentCyan.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.forum_outlined,
+                                color: _accentCyan,
+                                size: 34,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              _searchQuery.isNotEmpty
+                                  ? 'لا توجد نتائج مطابقة للبحث'
+                                  : 'ابدأ المحادثة مع ${widget.friend.displayName}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _searchQuery.isNotEmpty
+                                  ? 'جرّب كلمة أخرى للبحث'
+                                  : 'اضغط مطولاً على أي رسالة للتفاعل أو الرد أو النسخ',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   }
 
-                  return ListView.builder(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.all(14),
-                    itemCount: messages.length,
-                    itemBuilder: (context, index) {
-                      final m = messages[index];
-                      final outgoing = m.isOutgoing;
-                      return Align(
-                        alignment: outgoing
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: GestureDetector(
-                          onDoubleTap: () {
-                            FriendsChatService.instance.toggleMessageLike(
-                              ownerUserId: widget.ownerUserId,
-                              friendUserId: widget.friend.friendId,
-                              messageId: m.id,
-                              nextLiked: !m.isLiked,
-                            );
-                          },
-                          child: Column(
-                            crossAxisAlignment: outgoing
-                                ? CrossAxisAlignment.start
-                                : CrossAxisAlignment.end,
-                            mainAxisSize: MainAxisSize.min,
+                  return Column(
+                    children: [
+                      if (pinnedMsg != null)
+                        Container(
+                          width: double.infinity,
+                          color: _cardDark,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          child: Row(
                             children: [
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 4),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                constraints: BoxConstraints(
-                                  maxWidth:
-                                      MediaQuery.of(context).size.width * 0.76,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: outgoing
-                                      ? _accentBlue.withValues(alpha: 0.28)
-                                      : _cardDark,
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: outgoing
-                                        ? _accentCyan.withValues(alpha: 0.5)
-                                        : Colors.white12,
+                              const Icon(
+                                Icons.push_pin,
+                                color: _accentCyan,
+                                size: 16,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'مثبت: ${pinnedMsg.text}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
                                   ),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      m.text,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 14,
-                                        height: 1.4,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      '${m.sentAt.hour.toString().padLeft(2, '0')}:${m.sentAt.minute.toString().padLeft(2, '0')}',
-                                      style: const TextStyle(
-                                        color: Colors.white54,
-                                        fontSize: 10,
-                                      ),
-                                    ),
-                                  ],
+                              ),
+                              GestureDetector(
+                                onTap: () async {
+                                  await FriendsChatService.instance
+                                      .togglePinMessage(
+                                    ownerUserId: widget.ownerUserId,
+                                    friendUserId: widget.friend.friendId,
+                                    messageId: pinnedMsg.id,
+                                    nextPinned: false,
+                                  );
+                                  await _loadCached();
+                                },
+                                child: const Icon(
+                                  Icons.close,
+                                  color: Colors.white54,
+                                  size: 16,
                                 ),
                               ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  GestureDetector(
-                                    onTap: () {
-                                      FriendsChatService.instance
-                                          .toggleMessageLike(
-                                        ownerUserId: widget.ownerUserId,
-                                        friendUserId: widget.friend.friendId,
-                                        messageId: m.id,
-                                        nextLiked: !m.isLiked,
-                                      );
-                                    },
-                                    child: Icon(
-                                      m.isLiked
-                                          ? Icons.favorite
-                                          : Icons.favorite_border,
-                                      size: 16,
-                                      color: m.isLiked
-                                          ? Colors.redAccent
-                                          : Colors.white38,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
                             ],
                           ),
                         ),
-                      );
-                    },
+                      Expanded(
+                        child: ListView.builder(
+                          controller: _scrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+                          itemCount: messages.length,
+                          itemBuilder: (context, index) {
+                            final m = messages[index];
+                            final outgoing = m.isOutgoing;
+                            final showDateChip = index == 0 ||
+                                !_isSameDay(
+                                    messages[index - 1].sentAt, m.sentAt);
+                            final hasQuote = !m.isUnsent &&
+                                m.replyToText != null &&
+                                m.replyToText!.trim().isNotEmpty;
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (showDateChip)
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 8),
+                                    child: Center(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _cardDark,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border:
+                                              Border.all(color: Colors.white12),
+                                        ),
+                                        child: Text(
+                                          _formatDateBadge(m.sentAt),
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                Align(
+                                  alignment: outgoing
+                                      ? Alignment.centerRight
+                                      : Alignment.centerLeft,
+                                  child: GestureDetector(
+                                    onLongPress: () =>
+                                        _openMessageActionSheet(m),
+                                    onDoubleTap: m.isUnsent
+                                        ? null
+                                        : () async {
+                                            await FriendsChatService.instance
+                                                .toggleMessageLike(
+                                              ownerUserId: widget.ownerUserId,
+                                              friendUserId:
+                                                  widget.friend.friendId,
+                                              messageId: m.id,
+                                              nextLiked: !m.isLiked,
+                                            );
+                                            await _loadCached();
+                                          },
+                                    child: Column(
+                                      crossAxisAlignment: outgoing
+                                          ? CrossAxisAlignment.start
+                                          : CrossAxisAlignment.end,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          margin:
+                                              const EdgeInsets.only(bottom: 4),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 10,
+                                          ),
+                                          constraints: BoxConstraints(
+                                            maxWidth: MediaQuery.of(context)
+                                                    .size
+                                                    .width *
+                                                0.76,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: m.isUnsent
+                                                ? _cardDark.withValues(
+                                                    alpha: 0.65)
+                                                : (outgoing
+                                                    ? activeBubbleColor
+                                                    : _cardDark),
+                                            borderRadius: BorderRadius.only(
+                                              topLeft:
+                                                  const Radius.circular(18),
+                                              topRight:
+                                                  const Radius.circular(18),
+                                              bottomLeft: outgoing
+                                                  ? const Radius.circular(18)
+                                                  : const Radius.circular(4),
+                                              bottomRight: outgoing
+                                                  ? const Radius.circular(4)
+                                                  : const Radius.circular(18),
+                                            ),
+                                            border: Border.all(
+                                              color: outgoing
+                                                  ? _accentCyan.withValues(
+                                                      alpha: 0.45)
+                                                  : Colors.white12,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (hasQuote)
+                                                Container(
+                                                  margin: const EdgeInsets.only(
+                                                      bottom: 6),
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 6,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.black
+                                                        .withValues(alpha: 0.25),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            10),
+                                                    border: Border(
+                                                      right: BorderSide(
+                                                        color: outgoing
+                                                            ? Colors.white70
+                                                            : _accentCyan,
+                                                        width: 3,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      if (m.replyToSender !=
+                                                          null)
+                                                        Text(
+                                                          m.replyToSender!,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              const TextStyle(
+                                                            color: Colors.white,
+                                                            fontSize: 11,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                        ),
+                                                      Text(
+                                                        m.replyToText!,
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style:
+                                                            const TextStyle(
+                                                          color: Colors.white70,
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              Text(
+                                                m.isUnsent
+                                                    ? 'تم سحب الرسالة'
+                                                    : m.text,
+                                                style: TextStyle(
+                                                  color: m.isUnsent
+                                                      ? Colors.white54
+                                                      : Colors.white,
+                                                  fontStyle: m.isUnsent
+                                                      ? FontStyle.italic
+                                                      : FontStyle.normal,
+                                                  fontSize: 14,
+                                                  height: 1.42,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (m.isPinned &&
+                                                      !m.isUnsent) ...[
+                                                    const Icon(
+                                                      Icons.push_pin,
+                                                      size: 12,
+                                                      color: Colors.white70,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                  ],
+                                                  Text(
+                                                    '${m.sentAt.hour.toString().padLeft(2, '0')}:${m.sentAt.minute.toString().padLeft(2, '0')}',
+                                                    style: const TextStyle(
+                                                      color: Colors.white70,
+                                                      fontSize: 10,
+                                                    ),
+                                                  ),
+                                                  if (outgoing) ...[
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      m.isRead ? 'Vu' : '✓',
+                                                      style: TextStyle(
+                                                        color: m.isRead
+                                                            ? Colors.white
+                                                            : Colors.white70,
+                                                        fontSize: 10,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (!m.isUnsent &&
+                                            m.reaction != null &&
+                                            m.reaction!.isNotEmpty)
+                                          Container(
+                                            margin: const EdgeInsets.only(
+                                                bottom: 4),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: _cardDark,
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                  color: Colors.white12),
+                                            ),
+                                            child: Text(
+                                              m.reaction!,
+                                              style:
+                                                  const TextStyle(fontSize: 13),
+                                            ),
+                                          ),
+                                        const SizedBox(height: 6),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   );
                 },
               ),
             ),
+            if (_replyingTo != null)
+              Container(
+                color: _cardDark,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 3,
+                      height: 32,
+                      color: _accentCyan,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'رد على ${_replyingTo!.isOutgoing ? widget.ownerName : _replyingTo!.senderName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _accentCyan,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            _replyingTo!.isUnsent
+                                ? 'تم سحب الرسالة'
+                                : _replyingTo!.text,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _replyingTo = null),
+                      child: const Icon(
+                        Icons.close,
+                        color: Colors.white54,
+                        size: 18,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Container(
               color: _surfaceDark,
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
@@ -605,18 +1771,20 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   Expanded(
                     child: TextField(
                       controller: _msgCtrl,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _handleSend(),
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'اكتب رسالة لصديقك...',
+                        hintText: 'Message...',
                         hintStyle: const TextStyle(color: Colors.white38),
                         filled: true,
                         fillColor: _cardDark,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14,
-                          vertical: 10,
+                          vertical: 11,
                         ),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(18),
                           borderSide: BorderSide.none,
                         ),
                       ),
@@ -624,7 +1792,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   ),
                   const SizedBox(width: 8),
                   CircleAvatar(
-                    backgroundColor: _accentBlue,
+                    backgroundColor:
+                        activeRestriction == null ? activeBubbleColor : Colors.white24,
                     child: IconButton(
                       icon: _isSending
                           ? const SizedBox(
@@ -648,6 +1817,43 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _QuickActionCircle extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _QuickActionCircle({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: const BoxDecoration(
+              color: Color(0xFF121212),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: const Color(0xFF00E5FF), size: 20),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 11),
+          ),
+        ],
       ),
     );
   }
