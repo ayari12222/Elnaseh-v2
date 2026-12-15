@@ -162,7 +162,7 @@ class FriendsChatService {
     return '$_metaPrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
   }
 
-  Future> loadThreadPreferences({
+  Future<Map<String, dynamic>> loadThreadPreferences({
     required String ownerUserId,
     required String friendUserId,
   }) async {
