@@ -16,14 +16,18 @@ import 'friend_requests_service.dart';
 import 'friend_sync_service.dart';
 
 class AccountManagementScreen extends StatefulWidget {
-  const AccountManagementScreen({super.key});
+  final String? initialOpenedPin;
+
+  const AccountManagementScreen({
+    super.key,
+    this.initialOpenedPin,
+  });
 
   @override
-  State<AccountManagementScreen> createState() =>
-      _AccountManagementScreenState();
+  State createState() => _AccountManagementScreenState();
 }
 
-class _AccountManagementScreenState extends State<AccountManagementScreen> {
+class _AccountManagementScreenState extends State {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
@@ -31,16 +35,18 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   static const Color _cyanAccent = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
   static const int _maxSosFriends = 10;
+  static const int _maxDeadManFriends = 10;
 
   final ImagePicker _picker = ImagePicker();
   final Random _secureRandom = Random.secure();
+  final TextEditingController _quickAddCtrl = TextEditingController();
 
   Map _identityData = {};
   String _displayName = '';
   String _normalizedName = '';
   String _userId = '';
   String _accountPin = '';
-  bool _revealAccountPin = false;
+  bool _revealAccountPin = true;
   String _pinHash = '';
   String _pinSalt = '';
   String _avatarBase64 = '';
@@ -49,14 +55,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   String _radarVisibilityMode = 'all';
   List _friends = [];
   int _pendingRequestsCount = 0;
-  StreamSubscription<void>? _requestsSub;
+  StreamSubscription? _requestsSub;
 
   bool _loading = true;
   bool _busy = false;
+  bool _quickSearching = false;
   String? _statusMessage;
   bool _statusIsError = false;
 
-  static const Set<String> _weakPins = {
+  static const Set _weakPins = {
     '123456',
     '1234567',
     '12345678',
@@ -82,6 +89,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   @override
   void initState() {
     super.initState();
+    final opened = (widget.initialOpenedPin ?? '').trim();
+    if (opened.isNotEmpty) {
+      _accountPin = opened;
+    }
     _requestsSub = FriendRequestsService.instance.onChanges.listen((_) {
       if (!mounted) return;
       _refreshPendingCount();
@@ -92,6 +103,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   @override
   void dispose() {
     _requestsSub?.cancel();
+    _quickAddCtrl.dispose();
     super.dispose();
   }
 
@@ -148,7 +160,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   String _generateSecureSalt() {
-    final bytes = List<int>.generate(16, (_) => _secureRandom.nextInt(256));
+    final bytes = List.generate(16, (_) => _secureRandom.nextInt(256));
     return base64UrlEncode(bytes);
   }
 
@@ -174,12 +186,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return null;
   }
 
-  Future<File> _identityFile() async {
+  Future _identityFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_audience_identity.json');
   }
 
-  Future<File> _friendsFile() async {
+  Future _friendsFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_friends.json');
   }
@@ -221,9 +233,33 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return list;
   }
 
+  List get _deadManFriendsList {
+    final list = [];
+    for (final item in _friends) {
+      if (item is! Map) continue;
+      final blocked = (item['blocked'] as bool?) ?? false;
+      final dmOn = (item['deadManSwitchEnabled'] as bool?) ?? false;
+      final id = (item['id'] ?? '').toString().trim().toUpperCase();
+      if (!blocked &&
+          dmOn &&
+          id.isNotEmpty &&
+          list.length < _maxDeadManFriends) {
+        list.add(Map.from(item));
+      }
+    }
+    return list;
+  }
+
   int get _activeSosCount => _sosFriendsList.length;
 
-  List<String> get _activeSosFriendIds => _sosFriendsList
+  int get _activeDeadManCount => _deadManFriendsList.length;
+
+  List get _activeSosFriendIds => _sosFriendsList
+      .map((m) => (m['id'] ?? '').toString().trim().toUpperCase())
+      .where((id) => id.isNotEmpty)
+      .toList();
+
+  List get _activeDeadManFriendIds => _deadManFriendsList
       .map((m) => (m['id'] ?? '').toString().trim().toUpperCase())
       .where((id) => id.isNotEmpty)
       .toList();
@@ -239,7 +275,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _syncWithFriendService() async {
+  Future _syncWithFriendService() async {
     try {
       final syncSvc = FriendSyncService();
       final effectiveId =
@@ -259,7 +295,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           if (id.isEmpty) continue;
           final name = (item['name'] ?? id).toString().trim();
           final blocked = (item['blocked'] as bool?) ?? false;
-          final canSee = !blocked && ((item['canSeeMeOnRadar'] as bool?) ?? false);
+          final canSee =
+              !blocked && ((item['canSeeMeOnRadar'] as bool?) ?? false);
           final visibleNow = _radarVisibilityMode == 'none'
               ? false
               : (_radarVisibilityMode == 'all' ? !blocked : canSee);
@@ -269,6 +306,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             'name': name.isEmpty ? id : name,
             'radarVisible': visibleNow,
             'friendAllowedMe': !blocked,
+            'deadManSwitchEnabled':
+                !blocked && ((item['deadManSwitchEnabled'] as bool?) ?? false),
           });
         }
       }
@@ -301,7 +340,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     });
   }
 
-  Future<void> _loadAccountAndFriends() async {
+  Future _loadAccountAndFriends() async {
     if (mounted) setState(() => _loading = true);
     try {
       final f = await _identityFile();
@@ -318,12 +357,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
               _normalizedName = _normalizeName(_displayName);
             }
             _userId = (decoded['userId'] ?? '').toString().trim().toUpperCase();
-            _accountPin = (decoded['accountPin'] ??
+            final savedPin = (decoded['accountPin'] ??
+                    decoded['openedPin'] ??
                     decoded['pin'] ??
                     decoded['secretPin'] ??
                     '')
                 .toString()
                 .trim();
+            if (_accountPin.isEmpty && savedPin.isNotEmpty) {
+              _accountPin = savedPin;
+            }
             _pinHash = (decoded['pinHash'] ?? '').toString().trim();
             _pinSalt = (decoded['pinSalt'] ?? '').toString().trim();
             _avatarBase64 = (decoded['avatarBase64'] ?? '').toString().trim();
@@ -351,11 +394,13 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           if (fDecoded is List) {
             final loaded = [];
             int sosKept = 0;
+            int dmKept = 0;
             for (final e in fDecoded) {
               if (e is Map) {
                 final map = Map.from(e);
                 map.putIfAbsent('canSeeMeOnRadar', () => true);
                 final blocked = (map['blocked'] as bool?) ?? false;
+
                 final wantsSos = (map['sosEnabled'] as bool?) ?? false;
                 if (!blocked && wantsSos && sosKept < _maxSosFriends) {
                   map['sosEnabled'] = true;
@@ -363,6 +408,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                 } else {
                   map['sosEnabled'] = false;
                 }
+
+                final wantsDm = (map['deadManSwitchEnabled'] as bool?) ?? false;
+                if (!blocked && wantsDm && dmKept < _maxDeadManFriends) {
+                  map['deadManSwitchEnabled'] = true;
+                  dmKept++;
+                } else {
+                  map['deadManSwitchEnabled'] = false;
+                }
+
                 loaded.add(map);
               }
             }
@@ -381,7 +435,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _saveIdentityLocal() async {
+  Future _saveIdentityLocal() async {
     try {
       final f = await _identityFile();
       final allowedIds = _allowedRadarFriendIds;
@@ -396,6 +450,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             ? _normalizedName
             : _normalizeName(_displayName),
         'accountPin': _accountPin,
+        'openedPin': _accountPin,
         'pinHash': _pinHash,
         'pinSalt': _pinSalt,
         'avatarBase64': _avatarBase64,
@@ -403,6 +458,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         'radarVisibilityMode': _radarVisibilityMode,
         'allowedRadarFriendIds': allowedIds,
         'sosFriendIds': _activeSosFriendIds,
+        'deadManFriendIds': _activeDeadManFriendIds,
         'updatedAt': DateTime.now().toIso8601String(),
       };
       _identityData = updated;
@@ -410,7 +466,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     } catch (_) {}
   }
 
-  Future<void> _syncCloudIdentity(Map fields) async {
+  Future _syncCloudIdentity(Map fields) async {
     final docId = _normalizedName.isNotEmpty
         ? _normalizedName
         : _normalizeName(_displayName);
@@ -426,7 +482,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     } catch (_) {}
   }
 
-  Future<void> _saveFriendsLocal() async {
+  Future _saveFriendsLocal() async {
     _sortFriends();
     try {
       final ff = await _friendsFile();
@@ -438,13 +494,305 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       'radarVisibilityMode': _radarVisibilityMode,
       'allowedRadarFriendIds': _allowedRadarFriendIds,
       'sosFriendIds': _activeSosFriendIds,
+      'deadManFriendIds': _activeDeadManFriendIds,
     });
   }
 
-  Future<void> _toggleSosForFriendId(String friendId, bool enable) async {
+  Future _searchAccountForQuickAdd(String rawQuery) async {
+    final q = rawQuery.trim();
+    if (q.isEmpty) return null;
+    final norm = q.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final upper = q.toUpperCase();
+    final myId = _userId.trim().toUpperCase();
+
+    try {
+      final byDoc = await FirebaseFirestore.instance
+          .collection('elnaseh_usernames')
+          .doc(norm)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (byDoc.exists && byDoc.data() != null) {
+        final d = byDoc.data()!;
+        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+        final name = (d['displayName'] ?? q).toString().trim();
+        if (id.isNotEmpty && id != myId) {
+          return {
+            'id': id,
+            'name': name.isNotEmpty ? name : id,
+            'avatar': (d['avatarBase64'] ??
+                    d['photoUrl'] ??
+                    d['avatarUrl'] ??
+                    d['imageUrl'] ??
+                    '')
+                .toString()
+                .trim(),
+          };
+        }
+      }
+
+      final byId = await FirebaseFirestore.instance
+          .collection('elnaseh_usernames')
+          .where('userId', isEqualTo: upper)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (byId.docs.isNotEmpty) {
+        final d = byId.docs.first.data();
+        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+        final name = (d['displayName'] ?? q).toString().trim();
+        if (id.isNotEmpty && id != myId) {
+          return {
+            'id': id,
+            'name': name.isNotEmpty ? name : id,
+            'avatar': (d['avatarBase64'] ??
+                    d['photoUrl'] ??
+                    d['avatarUrl'] ??
+                    d['imageUrl'] ??
+                    '')
+                .toString()
+                .trim(),
+          };
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  Future _showQuickFoundAccountCard(Map found) async {
+    final msgCtrl = TextEditingController();
+    final tid = (found['id'] ?? '').toString().toUpperCase();
+    final tname = (found['name'] ?? tid).toString();
+    final avatarRaw = (found['avatar'] ?? '').toString();
+    String? notice;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            title: const Text(
+              'بيانات الحساب',
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 26,
+                        backgroundColor: _bgDark,
+                        backgroundImage: avatarRaw.isNotEmpty
+                            ? (avatarRaw.startsWith('http')
+                                ? NetworkImage(avatarRaw)
+                                : MemoryImage(
+                                    base64Decode(
+                                      avatarRaw.contains(',')
+                                          ? avatarRaw.split(',').last.trim()
+                                          : avatarRaw.trim(),
+                                    ),
+                                  ))
+                            : null,
+                        child: avatarRaw.isEmpty
+                            ? Text(
+                                tname.isNotEmpty
+                                    ? tname.characters.first
+                                    : 'ح',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              )
+                            : null,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              tname,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
+                            ),
+                            Text(
+                              tid,
+                              style: const TextStyle(
+                                color: _cyanAccent,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: msgCtrl,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText:
+                          'رسالة إلى الصندوق المخفي (طلبات الرسائل)...',
+                      hintStyle: TextStyle(color: Colors.white38),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _accentRed,
+                        ),
+                        onPressed: () async {
+                          await FriendRequestsService.instance
+                              .sendFriendRequest(
+                            targetUserId: tid,
+                            suggestedName: tname,
+                          );
+                          _quickAddCtrl.clear();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          _setFeedback('تم إرسال طلب صداقة إلى $tname');
+                        },
+                        child: const Text(
+                          'إرسال طلب صداقة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _royalBlue,
+                        ),
+                        onPressed: () {
+                          final body = msgCtrl.text.trim().isNotEmpty
+                              ? msgCtrl.text.trim()
+                              : 'طلب رسالة من $_displayName';
+                          setLocal(() => notice =
+                              'تم إرسال الرسالة إلى الصندوق المخفي: $body');
+                          _setFeedback(
+                            'تم إرسال الرسالة إلى الصندوق المخفي لـ $tname',
+                          );
+                        },
+                        child: const Text(
+                          'إرسال رسالة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red.shade900,
+                        ),
+                        onPressed: () async {
+                          final idx = _friends.indexWhere(
+                            (item) =>
+                                item is Map &&
+                                (item['id'] ?? '')
+                                        .toString()
+                                        .trim()
+                                        .toUpperCase() ==
+                                    tid,
+                          );
+                          setState(() {
+                            if (idx >= 0) {
+                              final updated = Map.from(_friends[idx] as Map);
+                              updated['blocked'] = true;
+                              updated['canSeeMeOnRadar'] = false;
+                              updated['sosEnabled'] = false;
+                              updated['deadManSwitchEnabled'] = false;
+                              _friends[idx] = updated;
+                            } else {
+                              _friends.add({
+                                'id': tid,
+                                'name': tname,
+                                'blocked': true,
+                                'pinned': false,
+                                'canSeeMeOnRadar': false,
+                                'sosEnabled': false,
+                                'deadManSwitchEnabled': false,
+                              });
+                            }
+                          });
+                          await _saveFriendsLocal();
+                          setLocal(() => notice = 'تم حظر $tname');
+                          _setFeedback('تم حظر $tname');
+                        },
+                        child: const Text(
+                          'حظر',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (notice != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      notice!,
+                      style: const TextStyle(
+                        color: Colors.amberAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text(
+                  'إغلاق',
+                  style: TextStyle(color: Colors.white54),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    msgCtrl.dispose();
+  }
+
+  Future _handleQuickAddSubmit() async {
+    if (_quickSearching) return;
+    final raw = _quickAddCtrl.text.trim();
+    if (raw.isEmpty) {
+      _setFeedback('اكتب اسم الصديق أو معرّفه أولاً', isError: true);
+      return;
+    }
+    setState(() => _quickSearching = true);
+    final found = await _searchAccountForQuickAdd(raw);
+    if (!mounted) return;
+    setState(() => _quickSearching = false);
+
+    if (found == null) {
+      _setFeedback('لا يوجد حساب', isError: true);
+      return;
+    }
+
+    await _showQuickFoundAccountCard(found);
+  }
+
+  Future _toggleSosForFriendId(String friendId, bool enable) async {
     final targetId = friendId.trim().toUpperCase();
     final idx = _friends.indexWhere(
-      (f) => f is Map && (f['id'] ?? '').toString().trim().toUpperCase() == targetId,
+      (f) =>
+          f is Map &&
+          (f['id'] ?? '').toString().trim().toUpperCase() == targetId,
     );
     if (idx < 0) return;
 
@@ -482,7 +830,49 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     );
   }
 
-  Future<void> _openPickSosFriendSheet() async {
+  Future _toggleDeadManForFriendId(String friendId, bool enable) async {
+    final targetId = friendId.trim().toUpperCase();
+    final idx = _friends.indexWhere(
+      (f) =>
+          f is Map &&
+          (f['id'] ?? '').toString().trim().toUpperCase() == targetId,
+    );
+    if (idx < 0) return;
+
+    final cur = Map.from(_friends[idx] as Map);
+    final name = (cur['name'] ?? targetId).toString();
+
+    if (enable) {
+      if ((cur['blocked'] as bool?) ?? false) {
+        _setFeedback(
+          'ارفع الحظر عن $name أولاً لتفعيل وضع الرجل الميت',
+          isError: true,
+        );
+        return;
+      }
+      final alreadyEnabled = (cur['deadManSwitchEnabled'] as bool?) ?? false;
+      if (!alreadyEnabled && _activeDeadManCount >= _maxDeadManFriends) {
+        _setFeedback(
+          'لا يمكن تفعيل وضع الرجل الميت للشخص الـ 11؛ الحد الأقصى $_maxDeadManFriends أصدقاء فقط',
+          isError: true,
+        );
+        return;
+      }
+      cur['deadManSwitchEnabled'] = true;
+    } else {
+      cur['deadManSwitchEnabled'] = false;
+    }
+
+    setState(() => _friends[idx] = cur);
+    await _saveFriendsLocal();
+    _setFeedback(
+      enable
+          ? 'تم تفعيل وضع الرجل الميت لـ $name ($_activeDeadManCount/$_maxDeadManFriends)'
+          : 'تم إيقاف وضع الرجل الميت عن $name ($_activeDeadManCount/$_maxDeadManFriends)',
+    );
+  }
+
+  Future _openPickSosFriendSheet() async {
     if (_activeSosCount >= _maxSosFriends) {
       _setFeedback(
         'الحد الأقصى لنداء الاستغاثة هو $_maxSosFriends أصدقاء؛ أغلق الميزة عن صديق أولاً',
@@ -548,7 +938,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       ),
                       subtitle: Text(
                         id,
-                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12),
                       ),
                       trailing: ElevatedButton(
                         style: ElevatedButton.styleFrom(
@@ -574,7 +965,103 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     );
   }
 
-  Future<void> _setRadarVisibilityMode(String mode) async {
+  Future _openPickDeadManFriendSheet() async {
+    if (_activeDeadManCount >= _maxDeadManFriends) {
+      _setFeedback(
+        'الحد الأقصى لوضع الرجل الميت هو $_maxDeadManFriends أصدقاء فقط؛ أغلق الميزة عن صديق أولاً',
+        isError: true,
+      );
+      return;
+    }
+
+    final candidates = _friends
+        .whereType()
+        .where((f) =>
+            !((f['blocked'] as bool?) ?? false) &&
+            !((f['deadManSwitchEnabled'] as bool?) ?? false))
+        .toList();
+
+    if (candidates.isEmpty) {
+      _setFeedback(
+        'لا يوجد أصدقاء إضافيون متاحون لتفعيل وضع الرجل الميت',
+        isError: true,
+      );
+      return;
+    }
+
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'اختر صديقاً لوضع الرجل الميت ($_activeDeadManCount/$_maxDeadManFriends)',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: candidates.length,
+                  itemBuilder: (_, i) {
+                    final f = candidates[i];
+                    final name = (f['name'] ?? '').toString();
+                    final id = (f['id'] ?? '').toString();
+                    return ListTile(
+                      leading: const Icon(
+                        Icons.health_and_safety_outlined,
+                        color: Colors.amberAccent,
+                      ),
+                      title: Text(
+                        name,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        id,
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12),
+                      ),
+                      trailing: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.amber.shade800,
+                        ),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _toggleDeadManForFriendId(id, true);
+                        },
+                        child: const Text(
+                          'تفعيل',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future _setRadarVisibilityMode(String mode) async {
     setState(() => _radarVisibilityMode = mode);
     await _saveIdentityLocal();
     await _syncWithFriendService();
@@ -597,7 +1084,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _changeAvatar() async {
+  Future _changeAvatar() async {
     if (_busy) return;
     try {
       final XFile? picked = await _picker.pickImage(
@@ -625,7 +1112,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<bool> _isNameTakenByOther(String newNormalized) async {
+  Future _isNameTakenByOther(String newNormalized) async {
     if (newNormalized == _normalizedName) return false;
     try {
       final doc = await FirebaseFirestore.instance
@@ -639,7 +1126,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _openChangeNameDialog() async {
+  Future _openChangeNameDialog() async {
     final nameCtrl = TextEditingController(text: _displayName);
     String? err;
     bool savingName = false;
@@ -733,6 +1220,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           'radarVisibilityMode': _radarVisibilityMode,
                           'allowedRadarFriendIds': _allowedRadarFriendIds,
                           'sosFriendIds': _activeSosFriendIds,
+                          'deadManFriendIds': _activeDeadManFriendIds,
                         });
 
                         if (oldNorm.isNotEmpty && oldNorm != norm) {
@@ -771,7 +1259,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     nameCtrl.dispose();
   }
 
-  Future<void> _openChangePinDialog() async {
+  Future _openChangePinDialog() async {
     final currentCtrl = TextEditingController(text: _accountPin);
     final newCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
@@ -879,18 +1367,22 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   final nextPin = newCtrl.text.trim();
                   final conf = confirmCtrl.text.trim();
 
-                  if (_pinHash.isNotEmpty && _pinSalt.isNotEmpty) {
+                  if (_accountPin.isNotEmpty && cur != _accountPin) {
+                    if (_pinHash.isEmpty ||
+                        _pinSalt.isEmpty ||
+                        _hashPin(cur, _pinSalt) != _pinHash) {
+                      setLocal(
+                        () => dialogError = 'الرقم السري الحالي غير صحيح',
+                      );
+                      return;
+                    }
+                  } else if (_pinHash.isNotEmpty && _pinSalt.isNotEmpty) {
                     if (_hashPin(cur, _pinSalt) != _pinHash) {
                       setLocal(
                         () => dialogError = 'الرقم السري الحالي غير صحيح',
                       );
                       return;
                     }
-                  } else if (_accountPin.isNotEmpty && cur != _accountPin) {
-                    setLocal(
-                      () => dialogError = 'الرقم السري الحالي غير صحيح',
-                    );
-                    return;
                   }
 
                   final validationErr = _validateStrongPin(nextPin);
@@ -911,6 +1403,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
                   setState(() {
                     _accountPin = nextPin;
+                    _revealAccountPin = true;
                     _pinSalt = newSalt;
                     _pinHash = newHash;
                   });
@@ -940,9 +1433,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     confirmCtrl.dispose();
   }
 
-  Future<void> _openFriendsScreen() async {
+  Future _openFriendsScreen() async {
     _attachRequestsService();
-    final updatedFriends = await Navigator.push<List>(
+    final updatedFriends = await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => FriendsListScreen(
@@ -950,6 +1443,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           myDisplayName: _displayName,
           initialFriends: List.from(_friends),
           maxSosFriends: _maxSosFriends,
+          maxDeadManFriends: _maxDeadManFriends,
         ),
       ),
     );
@@ -957,13 +1451,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     if (!mounted) return;
     _refreshPendingCount();
 
-    if (updatedFriends != null) {
+    if (updatedFriends is List) {
       int sosKept = 0;
+      int dmKept = 0;
       final sanitized = [];
       for (final item in updatedFriends) {
         if (item is Map) {
           final m = Map.from(item);
           final blocked = (m['blocked'] as bool?) ?? false;
+
           final wantsSos = (m['sosEnabled'] as bool?) ?? false;
           if (!blocked && wantsSos && sosKept < _maxSosFriends) {
             m['sosEnabled'] = true;
@@ -971,13 +1467,22 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           } else {
             m['sosEnabled'] = false;
           }
+
+          final wantsDm = (m['deadManSwitchEnabled'] as bool?) ?? false;
+          if (!blocked && wantsDm && dmKept < _maxDeadManFriends) {
+            m['deadManSwitchEnabled'] = true;
+            dmKept++;
+          } else {
+            m['deadManSwitchEnabled'] = false;
+          }
+
           sanitized.add(m);
         }
       }
 
       setState(() => _friends = sanitized);
       await _saveFriendsLocal();
-      _setFeedback('تم حفظ تحديثات الأصدقاء ونداء الاستغاثة');
+      _setFeedback('تم حفظ تحديثات الأصدقاء والرادار ووضع الرجل الميت');
     }
   }
 
@@ -1016,6 +1521,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     final allowedCount = _allowedRadarFriendIds.length;
     final sosFriends = _sosFriendsList;
     final sosCount = sosFriends.length;
+    final dmFriends = _deadManFriendsList;
+    final dmCount = dmFriends.length;
     final radarColor = _radarVisibilityMode == 'none'
         ? Colors.amberAccent
         : _cyanAccent;
@@ -1028,13 +1535,31 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           backgroundColor: _surfaceDark,
           elevation: 0,
           title: const Text(
-            'إدارة الحساب والصلاحيات',
+            'حسابي والتحكم',
             style: TextStyle(
               color: Colors.white,
               fontSize: 17,
               fontWeight: FontWeight.bold,
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      await _saveFriendsLocal();
+                      _setFeedback('تم حفظ إعدادات الحساب والرادار والأصدقاء');
+                    },
+              child: const Text(
+                'حفظ',
+                style: TextStyle(
+                  color: _cyanAccent,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+          ],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator(color: _royalBlue))
@@ -1199,9 +1724,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                 child: Text(
                                   _accountPin.isNotEmpty
                                       ? (_revealAccountPin
-                                          ? 'الرقم السري للحساب: $_accountPin'
-                                          : 'الرقم السري للحساب: ••••••')
-                                      : 'الرقم السري للحساب: غير محفوظ محلياً بعد',
+                                          ? 'الرمز السري للحساب: $_accountPin'
+                                          : 'الرمز السري للحساب: ••••••')
+                                      : 'الرمز السري للحساب: غير مسجل نصياً بعد',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 12.5,
@@ -1211,7 +1736,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               ),
                               if (_accountPin.isNotEmpty) ...[
                                 IconButton(
-                                  tooltip: _revealAccountPin ? 'إخفاء' : 'إظهار',
+                                  tooltip:
+                                      _revealAccountPin ? 'إخفاء' : 'إظهار',
                                   icon: Icon(
                                     _revealAccountPin
                                         ? Icons.visibility_off
@@ -1271,6 +1797,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               label: 'الاستغاثة: $sosCount/$_maxSosFriends',
                               color: Colors.redAccent,
                             ),
+                            _buildStatPill(
+                              icon: Icons.health_and_safety_outlined,
+                              label:
+                                  'الرجل الميت: $dmCount/$_maxDeadManFriends',
+                              color: Colors.amberAccent,
+                            ),
                           ],
                         ),
                       ],
@@ -1323,31 +1855,276 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     ),
                   ],
                   const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _royalBlue,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 14,
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.white12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'قائمة الاصدقاء',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              '${_friends.length}',
+                              style: const TextStyle(
+                                color: _cyanAccent,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(
+                                color: _cyanAccent,
+                                width: 1.3,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 13,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            onPressed: _openFriendsScreen,
+                            icon: const Icon(
+                              Icons.people_alt,
+                              color: _cyanAccent,
+                            ),
+                            label: Text(
+                              _pendingRequestsCount > 0
+                                  ? 'فتح قائمة الاصدقاء والرادار ($_pendingRequestsCount طلب)'
+                                  : 'فتح قائمة الاصدقاء والرادار',
+                              style: const TextStyle(
+                                color: _cyanAccent,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
                         ),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _royalBlue,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 12,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: _quickSearching
+                                  ? null
+                                  : () => unawaited(_handleQuickAddSubmit()),
+                              child: _quickSearching
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Text(
+                                      'اضافة',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _quickAddCtrl,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                ),
+                                textInputAction: TextInputAction.search,
+                                onSubmitted: (_) =>
+                                    unawaited(_handleQuickAddSubmit()),
+                                decoration: const InputDecoration(
+                                  hintText: 'اضافة صديق للقائمة ...',
+                                  hintStyle: TextStyle(
+                                    color: Colors.white38,
+                                    fontSize: 13,
+                                  ),
+                                  enabledBorder: UnderlineInputBorder(
+                                    borderSide: BorderSide(
+                                      color: _royalBlue,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  focusedBorder: UnderlineInputBorder(
+                                    borderSide: BorderSide(
+                                      color: _cyanAccent,
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: Colors.amberAccent.withValues(alpha: 0.35),
                       ),
-                      onPressed: _openFriendsScreen,
-                      icon: const Icon(Icons.people_alt, color: Colors.white),
-                      label: Text(
-                        _pendingRequestsCount > 0
-                            ? 'فتح قائمة الأصدقاء (${_friends.length}) • طلبات جديدة ($_pendingRequestsCount)'
-                            : 'فتح قائمة الأصدقاء (${_friends.length}) والطلبات',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'وضع الرجل الميت للأصدقاء (حتى $_maxDeadManFriends أصدقاء فقط)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber.shade800,
+                              ),
+                              onPressed: _openPickDeadManFriendSheet,
+                              icon: const Icon(
+                                Icons.health_and_safety_outlined,
+                                color: Colors.white,
+                                size: 17,
+                              ),
+                              label: Text(
+                                'اختيار ($dmCount/$_maxDeadManFriends)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'مفعّل: $dmCount من $_maxDeadManFriends • اختر الأصدقاء المفعّل لهم وضع الرجل الميت بحد أقصى 10 أصدقاء فقط',
+                          style: const TextStyle(
+                            color: Colors.white60,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (dmFriends.isEmpty)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _bgDark,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Text(
+                              'لم يتم تفعيل وضع الرجل الميت لأي صديق بعد (الحد الأقصى 10 أصدقاء)',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          )
+                        else
+                          ...dmFriends.map((df) {
+                            final name = (df['name'] ?? '').toString();
+                            final id = (df['id'] ?? '').toString();
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _bgDark,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: Colors.amberAccent
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.health_and_safety_outlined,
+                                    color: Colors.amberAccent,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          name,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                          id,
+                                          style: const TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => unawaited(
+                                      _toggleDeadManForFriendId(id, false),
+                                    ),
+                                    child: const Text(
+                                      'إيقاف',
+                                      style:
+                                          TextStyle(color: Colors.amberAccent),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -1503,7 +2280,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     ),
                     child: Column(
                       children: [
-                        RadioListTile<String>(
+                        RadioListTile(
                           value: 'all',
                           groupValue: _radarVisibilityMode,
                           activeColor: _cyanAccent,
@@ -1528,7 +2305,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           },
                         ),
                         const Divider(color: Colors.white12, height: 1),
-                        RadioListTile<String>(
+                        RadioListTile(
                           value: 'selected',
                           groupValue: _radarVisibilityMode,
                           activeColor: _cyanAccent,
@@ -1553,7 +2330,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                           },
                         ),
                         const Divider(color: Colors.white12, height: 1),
-                        RadioListTile<String>(
+                        RadioListTile(
                           value: 'none',
                           groupValue: _radarVisibilityMode,
                           activeColor: Colors.amberAccent,
@@ -1660,6 +2437,7 @@ class FriendsListScreen extends StatefulWidget {
   final String myDisplayName;
   final List initialFriends;
   final int maxSosFriends;
+  final int maxDeadManFriends;
 
   const FriendsListScreen({
     super.key,
@@ -1667,13 +2445,14 @@ class FriendsListScreen extends StatefulWidget {
     required this.myDisplayName,
     required this.initialFriends,
     this.maxSosFriends = 10,
+    this.maxDeadManFriends = 10,
   });
 
   @override
-  State<FriendsListScreen> createState() => _FriendsListScreenState();
+  State createState() => _FriendsListScreenState();
 }
 
-class _FriendsListScreenState extends State<FriendsListScreen> {
+class _FriendsListScreenState extends State {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
@@ -1682,9 +2461,12 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
   static const Color _accentRed = Color(0xFFFE2C55);
 
   final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _hiddenMsgCtrl = TextEditingController();
   late List _friends;
-  List<FriendRequestItem> _incoming = [];
-  StreamSubscription<void>? _requestsSub;
+  List _incoming = [];
+  final List _hiddenInbox = [];
+  final Set _blockedIds = {};
+  StreamSubscription? _requestsSub;
   String _query = '';
   String? _bannerText;
   bool _bannerError = false;
@@ -1693,6 +2475,12 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
   void initState() {
     super.initState();
     _friends = List.from(widget.initialFriends);
+    for (final f in _friends) {
+      if (f is Map && f['blocked'] == true) {
+        final bid = (f['id'] ?? '').toString().trim().toUpperCase();
+        if (bid.isNotEmpty) _blockedIds.add(bid);
+      }
+    }
     _reloadRequests();
     _requestsSub = FriendRequestsService.instance.onChanges.listen((_) {
       if (!mounted) return;
@@ -1704,6 +2492,7 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
   void dispose() {
     _requestsSub?.cancel();
     _searchCtrl.dispose();
+    _hiddenMsgCtrl.dispose();
     super.dispose();
   }
 
@@ -1737,7 +2526,60 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     return count;
   }
 
-  Future<void> _toggleSos(int index) async {
+  int _countActiveDeadMan({String? excludeId}) {
+    int count = 0;
+    for (final item in _friends) {
+      if (item is! Map) continue;
+      final blocked = (item['blocked'] as bool?) ?? false;
+      final dmOn = (item['deadManSwitchEnabled'] as bool?) ?? false;
+      final id = (item['id'] ?? '').toString().trim().toUpperCase();
+      if (excludeId != null && id == excludeId) continue;
+      if (!blocked && dmOn && id.isNotEmpty) {
+        count++;
+        if (count >= widget.maxDeadManFriends) return widget.maxDeadManFriends;
+      }
+    }
+    return count;
+  }
+
+  Future _toggleDeadMan(int index) async {
+    if (index < 0 || index >= _friends.length) return;
+    final cur = Map.from(_friends[index] as Map);
+    final id = (cur['id'] ?? '').toString().trim().toUpperCase();
+    final name = (cur['name'] ?? id).toString();
+    final currentlyOn = (cur['deadManSwitchEnabled'] as bool?) ?? false;
+
+    if (!currentlyOn) {
+      if ((cur['blocked'] as bool?) ?? false) {
+        _showBanner(
+          'ارفع الحظر عن $name أولاً لتفعيل وضع الرجل الميت',
+          isError: true,
+        );
+        return;
+      }
+      final activeOthers = _countActiveDeadMan(excludeId: id);
+      if (activeOthers >= widget.maxDeadManFriends) {
+        _showBanner(
+          'لا يمكن تفعيل وضع الرجل الميت للشخص الـ 11؛ الحد الأقصى ${widget.maxDeadManFriends} أصدقاء فقط',
+          isError: true,
+        );
+        return;
+      }
+    }
+
+    final nextState = !currentlyOn;
+    cur['deadManSwitchEnabled'] = nextState;
+    setState(() => _friends[index] = cur);
+
+    final total = _countActiveDeadMan();
+    _showBanner(
+      nextState
+          ? 'تم تفعيل وضع الرجل الميت لـ $name ($total من ${widget.maxDeadManFriends})'
+          : 'تم إيقاف وضع الرجل الميت عن $name ($total من ${widget.maxDeadManFriends})',
+    );
+  }
+
+  Future _toggleSos(int index) async {
     if (index < 0 || index >= _friends.length) return;
     final cur = Map.from(_friends[index] as Map);
     final id = (cur['id'] ?? '').toString().trim().toUpperCase();
@@ -1775,35 +2617,51 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     );
   }
 
-  Future<void> _toggleRadar(int index) async {
+  Future _toggleRadar(int index) async {
+    if (index < 0 || index >= _friends.length) return;
     final cur = Map.from(_friends[index] as Map);
+    final name = (cur['name'] ?? '').toString();
+    final id = (cur['id'] ?? '').toString().trim().toUpperCase();
+
     if ((cur['blocked'] as bool?) ?? false) {
-      _showBanner('ارفع الحظر عن الصديق أولاً لتفعيل ظهوره', isError: true);
+      _showBanner('ارفع الحظر عن $name أولاً لتفعيل الرادار', isError: true);
       return;
     }
+
     final currentCanSee = (cur['canSeeMeOnRadar'] as bool?) ?? false;
-    cur['canSeeMeOnRadar'] = !currentCanSee;
-    setState(() => _friends[index] = cur);
+    final nextCanSee = !currentCanSee;
+    cur['canSeeMeOnRadar'] = nextCanSee;
+
+    setState(() {
+      _friends[index] = cur;
+      if (nextCanSee && id.isNotEmpty) {
+        _blockedIds.remove(id);
+      }
+    });
+
     _showBanner(
-      !currentCanSee
-          ? 'تم السماح لـ ${cur['name']} برؤيتك على الرادار'
-          : 'تم إخفاء ظهورك عن ${cur['name']} على الرادار',
+      nextCanSee ? 'تم فتح الرادار لـ $name' : 'تم إغلاق الرادار عن $name',
     );
   }
 
-  Future<void> _togglePin(int index) async {
+  Future _togglePin(int index) async {
     final cur = Map.from(_friends[index] as Map);
     cur['pinned'] = !((cur['pinned'] as bool?) ?? false);
     setState(() => _friends[index] = cur);
   }
 
-  Future<void> _toggleBlock(int index) async {
+  Future _toggleBlock(int index) async {
     final cur = Map.from(_friends[index] as Map);
+    final id = (cur['id'] ?? '').toString().trim().toUpperCase();
     final blocked = (cur['blocked'] as bool?) ?? false;
     cur['blocked'] = !blocked;
     if (!blocked) {
       cur['canSeeMeOnRadar'] = false;
       cur['sosEnabled'] = false;
+      cur['deadManSwitchEnabled'] = false;
+      if (id.isNotEmpty) _blockedIds.add(id);
+    } else {
+      if (id.isNotEmpty) _blockedIds.remove(id);
     }
     setState(() => _friends[index] = cur);
     _showBanner(
@@ -1811,14 +2669,31 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     );
   }
 
-  Future<void> _removeFriend(int index) async {
+  Future _removeFriend(int index) async {
     final cur = Map.from(_friends[index] as Map);
     final name = (cur['name'] ?? '').toString();
     setState(() => _friends.removeAt(index));
     _showBanner('تم إلغاء الصداقة مع $name');
   }
 
-  Future?> _searchRealUser(String rawQuery) async {
+  String _extractAvatarFromDoc(Map d) {
+    final keys = [
+      'avatarBase64',
+      'photoUrl',
+      'avatarUrl',
+      'imageUrl',
+      'profileImageUrl',
+      'photo',
+      'avatar',
+    ];
+    for (final k in keys) {
+      final v = (d[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  Future _searchRealUser(String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
     final norm = q.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -1836,7 +2711,11 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
         final id = (d['userId'] ?? '').toString().trim().toUpperCase();
         final name = (d['displayName'] ?? q).toString().trim();
         if (id.isNotEmpty && id != myId) {
-          return {'id': id, 'name': name.isNotEmpty ? name : id};
+          return {
+            'id': id,
+            'name': name.isNotEmpty ? name : id,
+            'avatar': _extractAvatarFromDoc(d),
+          };
         }
       }
 
@@ -1851,7 +2730,11 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
         final id = (d['userId'] ?? '').toString().trim().toUpperCase();
         final name = (d['displayName'] ?? q).toString().trim();
         if (id.isNotEmpty && id != myId) {
-          return {'id': id, 'name': name.isNotEmpty ? name : id};
+          return {
+            'id': id,
+            'name': name.isNotEmpty ? name : id,
+            'avatar': _extractAvatarFromDoc(d),
+          };
         }
       }
     } catch (_) {}
@@ -1859,12 +2742,54 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     return null;
   }
 
-  Future<void> _openSearchAndSendRequestDialog() async {
+  Widget _buildAccountAvatar(String avatarRaw, String name) {
+    final clean = avatarRaw.trim();
+    final initial =
+        name.trim().isNotEmpty ? name.trim().characters.first : 'ح';
+    if (clean.isNotEmpty) {
+      try {
+        final b64 = clean.contains(',') ? clean.split(',').last.trim() : clean;
+        final bytes = base64Decode(b64);
+        if (bytes.isNotEmpty) {
+          return CircleAvatar(
+            radius: 26,
+            backgroundColor: _bgDark,
+            backgroundImage: MemoryImage(bytes),
+          );
+        }
+      } catch (_) {}
+      if (clean.startsWith('http')) {
+        return CircleAvatar(
+          radius: 26,
+          backgroundColor: _bgDark,
+          backgroundImage: NetworkImage(clean),
+          onBackgroundImageError: (_, __) {},
+          child: const SizedBox.shrink(),
+        );
+      }
+    }
+    return CircleAvatar(
+      radius: 26,
+      backgroundColor: _royalBlue,
+      child: Text(
+        initial,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
+  Future _openSearchAndSendRequestDialog() async {
     final inputCtrl = TextEditingController();
-    Map<String, String>? foundUser;
+    _hiddenMsgCtrl.clear();
+    Map? foundUser;
     bool searching = false;
     bool sending = false;
-    String? err;
+    bool notFound = false;
+    String? cardNotice;
 
     await showDialog(
       context: context,
@@ -1877,129 +2802,267 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
               borderRadius: BorderRadius.circular(18),
             ),
             title: const Text(
-              'بحث عن صديق وإرسال طلب',
+              'بحث عن حساب',
               style: TextStyle(color: Colors.white, fontSize: 16),
             ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: inputCtrl,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'الاسم أو المعرّف الحقيقي',
-                    labelStyle: TextStyle(color: _cyanAccent),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: searching
-                        ? null
-                        : () async {
-                            setLocal(() {
-                              searching = true;
-                              foundUser = null;
-                              err = null;
-                            });
-                            final res = await _searchRealUser(inputCtrl.text);
-                            setLocal(() {
-                              searching = false;
-                              foundUser = res;
-                              if (res == null) {
-                                err = 'لم يُعثر على حساب مسجل بهذا الاسم أو المعرّف';
-                              }
-                            });
-                          },
-                    icon: searching
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: _cyanAccent,
-                            ),
-                          )
-                        : const Icon(Icons.search, color: _cyanAccent),
-                    label: const Text(
-                      'بحث عن الحساب',
-                      style: TextStyle(color: _cyanAccent),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: inputCtrl,
+                    autofocus: true,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'الاسم أو المعرّف',
+                      labelStyle: TextStyle(color: _cyanAccent),
                     ),
                   ),
-                ),
-                if (foundUser != null) ...[
                   const SizedBox(height: 10),
-                  Container(
+                  SizedBox(
                     width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: _bgDark,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: Colors.lightGreenAccent.withValues(alpha: 0.4),
+                    child: OutlinedButton.icon(
+                      onPressed: searching
+                          ? null
+                          : () async {
+                              setLocal(() {
+                                searching = true;
+                                foundUser = null;
+                                notFound = false;
+                                cardNotice = null;
+                              });
+                              final res = await _searchRealUser(inputCtrl.text);
+                              setLocal(() {
+                                searching = false;
+                                foundUser = res;
+                                notFound = (res == null);
+                              });
+                            },
+                      icon: searching
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: _cyanAccent,
+                              ),
+                            )
+                          : const Icon(Icons.search, color: _cyanAccent),
+                      label: const Text(
+                        'بحث عن الحساب',
+                        style: TextStyle(color: _cyanAccent),
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          foundUser!['name'] ?? '',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          foundUser!['id'] ?? '',
-                          style: const TextStyle(
-                            color: _cyanAccent,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-                ],
-                if (err != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    err!,
-                    style: const TextStyle(
-                      color: Colors.redAccent,
-                      fontSize: 12,
+                  if (notFound) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'لا يوجد حساب',
+                      style: TextStyle(
+                        color: Colors.redAccent,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
+                  ],
+                  if (foundUser != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _bgDark,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: _cyanAccent.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              _buildAccountAvatar(
+                                (foundUser!['avatar'] ?? '').toString(),
+                                (foundUser!['name'] ?? '').toString(),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      (foundUser!['name'] ?? '').toString(),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    Text(
+                                      (foundUser!['id'] ?? '').toString(),
+                                      style: const TextStyle(
+                                        color: _cyanAccent,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _hiddenMsgCtrl,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                            decoration: const InputDecoration(
+                              hintText:
+                                  'رسالة تذهب للصندوق المخفي (طلبات الرسائل)...',
+                              hintStyle: TextStyle(color: Colors.white38),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _accentRed,
+                                ),
+                                onPressed: sending
+                                    ? null
+                                    : () async {
+                                        final tid = (foundUser!['id'] ?? '')
+                                            .toString()
+                                            .toUpperCase();
+                                        if (_blockedIds.contains(tid)) {
+                                          setLocal(() =>
+                                              cardNotice = 'الحساب محظور');
+                                          return;
+                                        }
+                                        setLocal(() => sending = true);
+                                        await FriendRequestsService.instance
+                                            .sendFriendRequest(
+                                          targetUserId: tid,
+                                          suggestedName:
+                                              (foundUser!['name'] ?? '')
+                                                  .toString(),
+                                        );
+                                        if (ctx.mounted) Navigator.pop(ctx);
+                                        _showBanner(
+                                          'تم إرسال طلب صداقة إلى ${foundUser!['name']}',
+                                        );
+                                      },
+                                child: const Text(
+                                  'إرسال طلب صداقة',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _royalBlue,
+                                ),
+                                onPressed: () {
+                                  final tid = (foundUser!['id'] ?? '')
+                                      .toString()
+                                      .toUpperCase();
+                                  final tname =
+                                      (foundUser!['name'] ?? tid).toString();
+                                  if (_blockedIds.contains(tid)) {
+                                    setLocal(() => cardNotice = 'الحساب محظور');
+                                    return;
+                                  }
+                                  final msgText =
+                                      _hiddenMsgCtrl.text.trim().isNotEmpty
+                                          ? _hiddenMsgCtrl.text.trim()
+                                          : 'طلب رسالة من ${widget.myDisplayName}';
+                                  _hiddenInbox.insert(0, {
+                                    'toId': tid,
+                                    'toName': tname,
+                                    'message': msgText,
+                                    'box': 'hidden_requests',
+                                  });
+                                  _hiddenMsgCtrl.clear();
+                                  setLocal(() => cardNotice =
+                                      'أُرسلت إلى الصندوق المخفي (طلبات الرسائل)');
+                                  _showBanner(
+                                    'تم إرسال الرسالة إلى الصندوق المخفي لـ $tname',
+                                  );
+                                },
+                                child: const Text(
+                                  'إرسال رسالة',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.red.shade900,
+                                ),
+                                onPressed: () {
+                                  final tid = (foundUser!['id'] ?? '')
+                                      .toString()
+                                      .toUpperCase();
+                                  final tname =
+                                      (foundUser!['name'] ?? tid).toString();
+                                  if (tid.isEmpty) return;
+                                  setState(() {
+                                    _blockedIds.add(tid);
+                                    for (int i = 0; i < _friends.length; i++) {
+                                      final item = _friends[i];
+                                      if (item is Map &&
+                                          (item['id'] ?? '')
+                                                  .toString()
+                                                  .trim()
+                                                  .toUpperCase() ==
+                                              tid) {
+                                        final updated = Map.from(item);
+                                        updated['blocked'] = true;
+                                        updated['canSeeMeOnRadar'] = false;
+                                        updated['sosEnabled'] = false;
+                                        updated['deadManSwitchEnabled'] = false;
+                                        _friends[i] = updated;
+                                      }
+                                    }
+                                  });
+                                  setLocal(
+                                      () => cardNotice = 'تم حظر $tname');
+                                  _showBanner('تم حظر $tname');
+                                },
+                                child: const Text(
+                                  'حظر',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (cardNotice != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              cardNotice!,
+                              style: const TextStyle(
+                                color: Colors.amberAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
             actions: [
               TextButton(
                 onPressed: sending ? null : () => Navigator.pop(ctx),
                 child: const Text(
-                  'إلغاء',
+                  'إغلاق',
                   style: TextStyle(color: Colors.white54),
-                ),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
-                onPressed: (foundUser == null || sending)
-                    ? null
-                    : () async {
-                        setLocal(() => sending = true);
-                        await FriendRequestsService.instance.sendFriendRequest(
-                          targetUserId: foundUser!['id']!,
-                          suggestedName: foundUser!['name']!,
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        _showBanner(
-                          'تم إرسال طلب الصداقة إلى ${foundUser!['name']} بانتظار موافقته',
-                        );
-                      },
-                child: const Text(
-                  'إرسال طلب صداقة',
-                  style: TextStyle(color: Colors.white),
                 ),
               ),
             ],
@@ -2011,10 +3074,11 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     inputCtrl.dispose();
   }
 
-  Future<void> _acceptRequest(FriendRequestItem req) async {
+  Future _acceptRequest(FriendRequestItem req) async {
     await FriendRequestsService.instance.acceptRequest(req);
     final id = req.fromUserId.trim().toUpperCase();
-    final name = req.fromUserName.trim().isNotEmpty ? req.fromUserName.trim() : id;
+    final name =
+        req.fromUserName.trim().isNotEmpty ? req.fromUserName.trim() : id;
 
     final exists = _friends.any(
       (f) => f is Map && (f['id'] ?? '').toString().trim().toUpperCase() == id,
@@ -2028,6 +3092,7 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
           'pinned': false,
           'canSeeMeOnRadar': true,
           'sosEnabled': false,
+          'deadManSwitchEnabled': false,
         });
       });
     }
@@ -2035,7 +3100,7 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
     _showBanner('تم قبول طلب الصداقة من $name');
   }
 
-  Future<void> _rejectRequest(FriendRequestItem req) async {
+  Future _rejectRequest(FriendRequestItem req) async {
     await FriendRequestsService.instance.rejectRequest(req);
     _reloadRequests();
     _showBanner('تم رفض طلب الصداقة من ${req.fromUserName}');
@@ -2056,6 +3121,7 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
   Widget build(BuildContext context) {
     final list = _filtered;
     final sosCount = _countActiveSos();
+    final dmCount = _countActiveDeadMan();
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -2069,20 +3135,22 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
             onPressed: () => Navigator.pop(context, _friends),
           ),
           title: Text(
-            'الأصدقاء (${_friends.length}) • الاستغاثة $sosCount/${widget.maxSosFriends}',
+            'الأصدقاء (${_friends.length}) • الرجل الميت $dmCount/${widget.maxDeadManFriends}',
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 15.5,
+              fontSize: 15,
               fontWeight: FontWeight.bold,
             ),
           ),
           actions: [
             TextButton.icon(
               onPressed: _openSearchAndSendRequestDialog,
-              icon: const Icon(Icons.person_search, color: _cyanAccent, size: 18),
+              icon: const Icon(Icons.person_search,
+                  color: _cyanAccent, size: 18),
               label: const Text(
                 'بحث وطلب',
-                style: TextStyle(color: _cyanAccent, fontWeight: FontWeight.bold),
+                style:
+                    TextStyle(color: _cyanAccent, fontWeight: FontWeight.bold),
               ),
             ),
           ],
@@ -2093,7 +3161,8 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
             if (_bannerText != null) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
                   color: (_bannerError ? Colors.redAccent : Colors.green)
                       .withValues(alpha: 0.15),
@@ -2113,6 +3182,43 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
                         : Colors.lightGreenAccent,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: _cardDark,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Text(
+                'الاستغاثة: $sosCount/${widget.maxSosFriends} • وضع الرجل الميت: $dmCount/${widget.maxDeadManFriends} (حد أقصى 10 لكل ميزة)',
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (_hiddenInbox.isNotEmpty) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: _cardDark,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                      color: Colors.amberAccent.withValues(alpha: 0.4)),
+                ),
+                child: Text(
+                  'الصندوق المخفي (طلبات الرسائل): ${_hiddenInbox.length}',
+                  style: const TextStyle(
+                    color: Colors.amberAccent,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
@@ -2235,113 +3341,155 @@ class _FriendsListScreenState extends State<FriendsListScreen> {
                 final canSee =
                     !blocked && ((f['canSeeMeOnRadar'] as bool?) ?? false);
                 final sosOn = !blocked && ((f['sosEnabled'] as bool?) ?? false);
+                final dmOn =
+                    !blocked && ((f['deadManSwitchEnabled'] as bool?) ?? false);
 
                 return Container(
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: _cardDark,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: sosOn
-                          ? Colors.redAccent.withValues(alpha: 0.45)
-                          : Colors.white10,
+                      color: dmOn
+                          ? Colors.amberAccent.withValues(alpha: 0.45)
+                          : (sosOn
+                              ? Colors.redAccent.withValues(alpha: 0.45)
+                              : Colors.white10),
                     ),
                   ),
-                  child: ListTile(
-                    title: Row(
-                      children: [
-                        if (pinned) ...[
-                          const Icon(
-                            Icons.push_pin,
-                            color: Colors.amberAccent,
-                            size: 14,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Expanded(
-                          child: Text(
-                            name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (pinned) ...[
+                            const Icon(
+                              Icons.push_pin,
+                              color: Colors.amberAccent,
+                              size: 14,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Expanded(
+                            child: Text(
+                              name,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14.5,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    subtitle: Text(
-                      blocked
-                          ? '$id • محظور'
-                          : '$id • ${sosOn ? "مرتبط بالاستغاثة" : "غير مرتبط"}',
-                      style: TextStyle(
-                        color: blocked
-                            ? Colors.redAccent
-                            : (sosOn ? Colors.redAccent : Colors.white54),
-                        fontSize: 12,
+                          TextButton.icon(
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_toggleRadar(actualIndex))
+                                : null,
+                            icon: Icon(
+                              canSee ? Icons.radar : Icons.visibility_off,
+                              size: 15,
+                              color: canSee
+                                  ? Colors.lightGreenAccent
+                                  : Colors.white54,
+                            ),
+                            label: Text(
+                              canSee ? 'الرادار مفتوح' : 'الرادار مغلق',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.bold,
+                                color: canSee
+                                    ? Colors.lightGreenAccent
+                                    : Colors.white54,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: sosOn
-                              ? 'إغلاق نداء الاستغاثة لهذا الصديق'
-                              : 'فتح نداء الاستغاثة لهذا الصديق (حد أقصى 10)',
-                          icon: Icon(
-                            sosOn ? Icons.sos : Icons.sos_outlined,
-                            color: sosOn ? _accentRed : Colors.white38,
-                          ),
-                          onPressed: actualIndex >= 0
-                              ? () => unawaited(_toggleSos(actualIndex))
-                              : null,
+                      Text(
+                        blocked
+                            ? '$id • محظور'
+                            : '$id • الرجل الميت: ${dmOn ? "مفعّل" : "متوقف"} • الاستغاثة: ${sosOn ? "مفعّل" : "متوقف"}',
+                        style: TextStyle(
+                          color: blocked ? Colors.redAccent : Colors.white54,
+                          fontSize: 11.5,
                         ),
-                        IconButton(
-                          tooltip: canSee
-                              ? 'إخفاء ظهوري عنه على الرادار'
-                              : 'السماح له برؤيتي على الرادار',
-                          icon: Icon(
-                            canSee ? Icons.visibility : Icons.visibility_off,
-                            color: canSee
-                                ? Colors.lightGreenAccent
-                                : Colors.white38,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TextButton.icon(
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_toggleDeadMan(actualIndex))
+                                : null,
+                            icon: Icon(
+                              dmOn
+                                  ? Icons.health_and_safety
+                                  : Icons.health_and_safety_outlined,
+                              size: 16,
+                              color:
+                                  dmOn ? Colors.amberAccent : Colors.white54,
+                            ),
+                            label: Text(
+                              dmOn ? 'الرجل الميت: مفعل' : 'تفعيل الرجل الميت',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.bold,
+                                color:
+                                    dmOn ? Colors.amberAccent : Colors.white70,
+                              ),
+                            ),
                           ),
-                          onPressed: actualIndex >= 0
-                              ? () => unawaited(_toggleRadar(actualIndex))
-                              : null,
-                        ),
-                        IconButton(
-                          tooltip: pinned ? 'إلغاء التثبيت' : 'تثبيت',
-                          icon: Icon(
-                            pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                            color: _cyanAccent,
+                          IconButton(
+                            tooltip: sosOn
+                                ? 'إغلاق نداء الاستغاثة لهذا الصديق'
+                                : 'فتح نداء الاستغاثة لهذا الصديق (حد أقصى 10)',
+                            icon: Icon(
+                              sosOn ? Icons.sos : Icons.sos_outlined,
+                              color: sosOn ? _accentRed : Colors.white38,
+                            ),
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_toggleSos(actualIndex))
+                                : null,
                           ),
-                          onPressed: actualIndex >= 0
-                              ? () => unawaited(_togglePin(actualIndex))
-                              : null,
-                        ),
-                        IconButton(
-                          tooltip: blocked ? 'فك الحظر' : 'حظر',
-                          icon: Icon(
-                            blocked ? Icons.lock_open : Icons.block,
-                            color: Colors.amberAccent,
+                          IconButton(
+                            tooltip: pinned ? 'إلغاء التثبيت' : 'تثبيت',
+                            icon: Icon(
+                              pinned
+                                  ? Icons.push_pin
+                                  : Icons.push_pin_outlined,
+                              color: _cyanAccent,
+                            ),
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_togglePin(actualIndex))
+                                : null,
                           ),
-                          onPressed: actualIndex >= 0
-                              ? () => unawaited(_toggleBlock(actualIndex))
-                              : null,
-                        ),
-                        IconButton(
-                          tooltip: 'إلغاء الصداقة',
-                          icon: const Icon(
-                            Icons.delete_outline,
-                            color: Colors.redAccent,
+                          IconButton(
+                            tooltip: blocked ? 'فك الحظر' : 'حظر',
+                            icon: Icon(
+                              blocked ? Icons.lock_open : Icons.block,
+                              color: Colors.amberAccent,
+                            ),
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_toggleBlock(actualIndex))
+                                : null,
                           ),
-                          onPressed: actualIndex >= 0
-                              ? () => unawaited(_removeFriend(actualIndex))
-                              : null,
-                        ),
-                      ],
-                    ),
+                          IconButton(
+                            tooltip: 'إلغاء الصداقة',
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              color: Colors.redAccent,
+                            ),
+                            onPressed: actualIndex >= 0
+                                ? () => unawaited(_removeFriend(actualIndex))
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 );
               }),
