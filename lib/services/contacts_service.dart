@@ -45,6 +45,18 @@ class ContactsService {
     return List.unmodifiable(list);
   }
 
+  Future isFriend(String ownerUserId, String targetUserId) async {
+    final cleanTarget = targetUserId.trim().toUpperCase();
+    if (cleanTarget.isEmpty) return false;
+    final list = await loadContacts(ownerUserId);
+    for (final c in list) {
+      if (c.friendId.toString().trim().toUpperCase() == cleanTarget) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future _loadKnownUsers() async {
     if (_knownUsersCache != null) {
       return _knownUsersCache;
@@ -79,6 +91,22 @@ class ContactsService {
     return result;
   }
 
+  String _extractAvatar(Map docData) {
+    final keys = [
+      'photoUrl',
+      'avatarUrl',
+      'imageUrl',
+      'profileImageUrl',
+      'photo',
+      'avatar',
+    ];
+    for (final k in keys) {
+      final v = (docData[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
   Future _queryRemoteUser(String query) async {
     final cleaned = query.trim();
     if (cleaned.isEmpty) {
@@ -88,7 +116,8 @@ class ContactsService {
     final upper = cleaned.toUpperCase();
     final col = _firestore.collection('elnaseh_usernames');
 
-    final directUpper = await col.doc(upper).get().timeout(const Duration(seconds: 6));
+    final directUpper =
+        await col.doc(upper).get().timeout(const Duration(seconds: 6));
     if (directUpper.exists) {
       final data = directUpper.data();
       if (data != null) {
@@ -96,7 +125,8 @@ class ContactsService {
       }
     }
 
-    final directRaw = await col.doc(cleaned).get().timeout(const Duration(seconds: 6));
+    final directRaw =
+        await col.doc(cleaned).get().timeout(const Duration(seconds: 6));
     if (directRaw.exists) {
       final data = directRaw.data();
       if (data != null) {
@@ -104,25 +134,41 @@ class ContactsService {
       }
     }
 
-    final snapCode = await col.where('code', isEqualTo: upper).limit(1).get().timeout(const Duration(seconds: 6));
+    final snapCode = await col
+        .where('code', isEqualTo: upper)
+        .limit(1)
+        .get()
+        .timeout(const Duration(seconds: 6));
     if (snapCode.docs.isNotEmpty) {
       final doc = snapCode.docs.first;
       return _mergeUserDoc(doc.id, doc.data());
     }
 
-    final snapAccount = await col.where('accountId', isEqualTo: upper).limit(1).get().timeout(const Duration(seconds: 6));
+    final snapAccount = await col
+        .where('accountId', isEqualTo: upper)
+        .limit(1)
+        .get()
+        .timeout(const Duration(seconds: 6));
     if (snapAccount.docs.isNotEmpty) {
       final doc = snapAccount.docs.first;
       return _mergeUserDoc(doc.id, doc.data());
     }
 
-    final snapUsername = await col.where('username', isEqualTo: cleaned).limit(1).get().timeout(const Duration(seconds: 6));
+    final snapUsername = await col
+        .where('username', isEqualTo: cleaned)
+        .limit(1)
+        .get()
+        .timeout(const Duration(seconds: 6));
     if (snapUsername.docs.isNotEmpty) {
       final doc = snapUsername.docs.first;
       return _mergeUserDoc(doc.id, doc.data());
     }
 
-    final snapUid = await col.where('uid', isEqualTo: cleaned).limit(1).get().timeout(const Duration(seconds: 6));
+    final snapUid = await col
+        .where('uid', isEqualTo: cleaned)
+        .limit(1)
+        .get()
+        .timeout(const Duration(seconds: 6));
     if (snapUid.docs.isNotEmpty) {
       final doc = snapUid.docs.first;
       return _mergeUserDoc(doc.id, doc.data());
@@ -131,27 +177,53 @@ class ContactsService {
     return null;
   }
 
+  Future findAccountByNameOrId(String query) async {
+    final cleaned = query.trim();
+    if (cleaned.isEmpty) return null;
+
+    try {
+      final remote = await _queryRemoteUser(cleaned);
+      if (remote != null && remote is Map) {
+        final resolvedId = _pickId(remote, cleaned.toUpperCase());
+        final resolvedName = _pickName(remote, '');
+        return {
+          'userId': resolvedId,
+          'displayName': resolvedName.isNotEmpty ? resolvedName : resolvedId,
+          'avatarUrl': _extractAvatar(remote),
+        };
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
   String _pickId(Map remoteUser, String fallbackId) {
-    if (remoteUser['code'] != null && remoteUser['code'].toString().trim().isNotEmpty) {
+    if (remoteUser['code'] != null &&
+        remoteUser['code'].toString().trim().isNotEmpty) {
       return remoteUser['code'].toString().trim().toUpperCase();
     }
-    if (remoteUser['accountId'] != null && remoteUser['accountId'].toString().trim().isNotEmpty) {
+    if (remoteUser['accountId'] != null &&
+        remoteUser['accountId'].toString().trim().isNotEmpty) {
       return remoteUser['accountId'].toString().trim().toUpperCase();
     }
-    if (remoteUser['id'] != null && remoteUser['id'].toString().trim().isNotEmpty) {
+    if (remoteUser['id'] != null &&
+        remoteUser['id'].toString().trim().isNotEmpty) {
       return remoteUser['id'].toString().trim().toUpperCase();
     }
     return fallbackId;
   }
 
   String _pickName(Map remoteUser, String fallbackName) {
-    if (remoteUser['displayName'] != null && remoteUser['displayName'].toString().trim().isNotEmpty) {
+    if (remoteUser['displayName'] != null &&
+        remoteUser['displayName'].toString().trim().isNotEmpty) {
       return remoteUser['displayName'].toString().trim();
     }
-    if (remoteUser['name'] != null && remoteUser['name'].toString().trim().isNotEmpty) {
+    if (remoteUser['name'] != null &&
+        remoteUser['name'].toString().trim().isNotEmpty) {
       return remoteUser['name'].toString().trim();
     }
-    if (remoteUser['username'] != null && remoteUser['username'].toString().trim().isNotEmpty) {
+    if (remoteUser['username'] != null &&
+        remoteUser['username'].toString().trim().isNotEmpty) {
       return remoteUser['username'].toString().trim();
     }
     return fallbackName.trim();
@@ -211,7 +283,9 @@ class ContactsService {
       final cachedUser = knownUsers[cleanedFriendId];
 
       var fallbackName = cleanedFriendId;
-      if (cachedUser != null && cachedUser['displayName'] != null && cachedUser['displayName'].toString().trim().isNotEmpty) {
+      if (cachedUser != null &&
+          cachedUser['displayName'] != null &&
+          cachedUser['displayName'].toString().trim().isNotEmpty) {
         fallbackName = cachedUser['displayName'].toString().trim();
       } else if (displayName.trim().isNotEmpty) {
         fallbackName = displayName.trim();
@@ -251,7 +325,8 @@ class ContactsService {
 
         await _saveKnownUser(contact.friendId, {
           'id': contact.friendId,
-          'displayName': verifiedName.isNotEmpty ? verifiedName : contact.displayName,
+          'displayName':
+              verifiedName.isNotEmpty ? verifiedName : contact.displayName,
           'verified': true,
         });
 
