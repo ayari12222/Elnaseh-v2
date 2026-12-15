@@ -44,19 +44,18 @@ class FriendRequestsService {
   static const String _accPrefix = 'NS_FRIEND_ACC:';
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final List<FriendRequestItem> _incoming = [];
-  final List<FriendRequestItem> _outgoing = [];
-  final StreamController<void> _changesController =
-      StreamController<void>.broadcast();
+  final List _incoming = [];
+  final List _outgoing = [];
+  final _changesController = StreamController.broadcast();
 
   StreamSubscription? _meshSubscription;
-  StreamSubscription<QuerySnapshot>? _cloudInSub;
-  StreamSubscription<QuerySnapshot>? _cloudOutSub;
+  StreamSubscription? _cloudInSub;
+  StreamSubscription? _cloudOutSub;
   UserAccount? _currentAccount;
 
-  Stream<void> get onChanges => _changesController.stream;
-  List<FriendRequestItem> get incomingRequests => List.unmodifiable(_incoming);
-  List<FriendRequestItem> get outgoingRequests => List.unmodifiable(_outgoing);
+  Stream get onChanges => _changesController.stream;
+  List get incomingRequests => List.unmodifiable(_incoming);
+  List get outgoingRequests => List.unmodifiable(_outgoing);
 
   String _normId(String id) => id.trim().toUpperCase();
 
@@ -71,6 +70,87 @@ class FriendRequestsService {
       default:
         return FriendRequestStatus.pending;
     }
+  }
+
+  String _extractAvatarUrl(Map data) {
+    final candidates = [
+      data['photoUrl'],
+      data['avatarUrl'],
+      data['imageUrl'],
+      data['profileImageUrl'],
+      data['photo'],
+      data['avatar'],
+    ];
+    for (final c in candidates) {
+      final val = (c ?? '').toString().trim();
+      if (val.isNotEmpty) return val;
+    }
+    return '';
+  }
+
+  Future findAccountByNameOrId(String query) async {
+    final clean = query.trim();
+    if (clean.isEmpty) return null;
+
+    final upperId = _normId(clean);
+
+    try {
+      final byDoc = await _firestore
+          .collection('users')
+          .doc(upperId)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      if (byDoc.exists && byDoc.data() != null) {
+        final d = byDoc.data()!;
+        final uid = _normId((d['userId'] ?? byDoc.id).toString());
+        final name = (d['displayName'] ?? d['name'] ?? uid).toString().trim();
+        return {
+          'userId': uid,
+          'displayName': name.isNotEmpty ? name : uid,
+          'avatarUrl': _extractAvatarUrl(d),
+        };
+      }
+
+      final byIdField = await _firestore
+          .collection('users')
+          .where('userId', isEqualTo: upperId)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      if (byIdField.docs.isNotEmpty) {
+        final doc = byIdField.docs.first;
+        final d = doc.data();
+        final uid = _normId((d['userId'] ?? doc.id).toString());
+        final name = (d['displayName'] ?? d['name'] ?? uid).toString().trim();
+        return {
+          'userId': uid,
+          'displayName': name.isNotEmpty ? name : uid,
+          'avatarUrl': _extractAvatarUrl(d),
+        };
+      }
+
+      final byNameField = await _firestore
+          .collection('users')
+          .where('displayName', isEqualTo: clean)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      if (byNameField.docs.isNotEmpty) {
+        final doc = byNameField.docs.first;
+        final d = doc.data();
+        final uid = _normId((d['userId'] ?? doc.id).toString());
+        final name = (d['displayName'] ?? d['name'] ?? clean).toString().trim();
+        return {
+          'userId': uid,
+          'displayName': name.isNotEmpty ? name : uid,
+          'avatarUrl': _extractAvatarUrl(d),
+        };
+      }
+    } catch (e) {
+      debugPrint('FriendRequestsService findAccountByNameOrId error: $e');
+    }
+
+    return null;
   }
 
   void attachToMesh(UserAccount account) {
@@ -164,16 +244,36 @@ class FriendRequestsService {
     }
   }
 
-  Future<void> sendFriendRequest({
+  Future sendFriendRequest({
     required String targetUserId,
     required String suggestedName,
   }) async {
     final me = _currentAccount;
-    if (me == null) return;
+    if (me == null) {
+      return {'ok': false, 'reason': 'لا يوجد حساب نشط'};
+    }
 
     final myId = _normId(me.userId);
-    final cleanTarget = _normId(targetUserId);
-    if (myId.isEmpty || cleanTarget.isEmpty || cleanTarget == myId) return;
+    final queryText = targetUserId.trim().isNotEmpty
+        ? targetUserId.trim()
+        : suggestedName.trim();
+    if (myId.isEmpty || queryText.isEmpty) {
+      return {'ok': false, 'reason': 'لا يوجد حساب'};
+    }
+
+    final foundAccount = await findAccountByNameOrId(queryText);
+    if (foundAccount == null || foundAccount is! Map) {
+      return {'ok': false, 'reason': 'لا يوجد حساب'};
+    }
+
+    final cleanTarget = _normId((foundAccount['userId'] ?? '').toString());
+    final resolvedName =
+        (foundAccount['displayName'] ?? suggestedName).toString().trim();
+    final resolvedAvatar = (foundAccount['avatarUrl'] ?? '').toString().trim();
+
+    if (cleanTarget.isEmpty || cleanTarget == myId) {
+      return {'ok': false, 'reason': 'لا يوجد حساب'};
+    }
 
     final now = DateTime.now();
     final item = FriendRequestItem(
@@ -197,7 +297,7 @@ class FriendRequestsService {
         'fromUserId': myId,
         'fromUserName': me.displayName,
         'toUserId': cleanTarget,
-        'suggestedName': suggestedName.trim(),
+        'suggestedName': resolvedName,
         'status': 'pending',
         'sentAtMs': now.millisecondsSinceEpoch,
         'createdAt': FieldValue.serverTimestamp(),
@@ -211,14 +311,21 @@ class FriendRequestsService {
       'fromUserId': myId,
       'fromUserName': me.displayName,
       'toUserId': cleanTarget,
-      'suggestedName': suggestedName.trim(),
+      'suggestedName': resolvedName,
       'sentAt': now.toIso8601String(),
     });
 
     await _rawSend('$_reqPrefix$envelope');
+
+    return {
+      'ok': true,
+      'userId': cleanTarget,
+      'displayName': resolvedName,
+      'avatarUrl': resolvedAvatar,
+    };
   }
 
-  Future<void> acceptRequest(FriendRequestItem request) async {
+  Future acceptRequest(FriendRequestItem request) async {
     final me = _currentAccount;
     if (me == null) return;
 
@@ -298,7 +405,7 @@ class FriendRequestsService {
     await _rawSend('$_accPrefix$envelope');
   }
 
-  Future<void> rejectRequest(FriendRequestItem request) async {
+  Future rejectRequest(FriendRequestItem request) async {
     final me = _currentAccount;
     final myId = _normId(me?.userId ?? request.toUserId);
     final peerId = _normId(request.fromUserId);
@@ -328,7 +435,7 @@ class FriendRequestsService {
     }
   }
 
-  Future<void> _rawSend(String payload) async {
+  Future _rawSend(String payload) async {
     try {
       final dynamic net = meshNetwork;
       if (net.sendMessage != null) {
@@ -341,7 +448,7 @@ class FriendRequestsService {
     }
   }
 
-  Future<void> _handleRawMessage(dynamic msg) async {
+  Future _handleRawMessage(dynamic msg) async {
     final me = _currentAccount;
     if (me == null || msg == null) return;
 
@@ -349,8 +456,8 @@ class FriendRequestsService {
     final String payload = (msg.payload ?? '').toString();
     if (payload.startsWith(_reqPrefix)) {
       try {
-        final data = jsonDecode(payload.substring(_reqPrefix.length))
-            as Map<String, dynamic>;
+        final data = jsonDecode(payload.substring(_reqPrefix.length));
+        if (data is! Map) return;
         final toUserId = _normId((data['toUserId'] ?? '').toString());
         if (toUserId != myId) return;
 
@@ -377,8 +484,8 @@ class FriendRequestsService {
       }
     } else if (payload.startsWith(_accPrefix)) {
       try {
-        final data = jsonDecode(payload.substring(_accPrefix.length))
-            as Map<String, dynamic>;
+        final data = jsonDecode(payload.substring(_accPrefix.length));
+        if (data is! Map) return;
         final toUserId = _normId((data['toUserId'] ?? '').toString());
         if (toUserId != myId) return;
 
