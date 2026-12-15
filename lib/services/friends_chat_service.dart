@@ -268,6 +268,7 @@ class FriendChatScreenWidget extends StatefulWidget {
   final String? friendUserId;
   final String? friendName;
   final String? openedPin;
+  final dynamic allowMessages;
 
   const FriendChatScreenWidget({
     super.key,
@@ -278,6 +279,7 @@ class FriendChatScreenWidget extends StatefulWidget {
     this.friendUserId,
     this.friendName,
     this.openedPin,
+    this.allowMessages,
   });
 
   @override
@@ -293,6 +295,7 @@ Widget FriendsChatScreen({
   String? friendUserId,
   String? friendName,
   String? openedPin,
+  dynamic allowMessages,
 }) {
   return FriendChatScreenWidget(
     key: key,
@@ -303,6 +306,7 @@ Widget FriendsChatScreen({
     friendUserId: friendUserId,
     friendName: friendName,
     openedPin: openedPin,
+    allowMessages: allowMessages,
   );
 }
 
@@ -321,6 +325,7 @@ class _FriendChatScreenWidgetState extends State {
   String _friendUserId = '';
   String _friendName = 'صديق';
   String _openedPin = '';
+  bool _messagesAllowed = true;
 
   List _thread = [];
   ChatMessageEntry? _replyingTo;
@@ -373,6 +378,7 @@ class _FriendChatScreenWidgetState extends State {
     if (fId.isNotEmpty) _friendUserId = fId.toUpperCase();
     if (fName.isNotEmpty) _friendName = fName;
     if (pin.isNotEmpty) _openedPin = pin;
+    _messagesAllowed = true;
   }
 
   Future _initStore() async {
@@ -403,6 +409,7 @@ class _FriendChatScreenWidgetState extends State {
   }
 
   Future _sendMessage() async {
+    if (!_messagesAllowed) return;
     final txt = _inputCtrl.text.trim();
     if (txt.isEmpty) return;
 
@@ -431,6 +438,7 @@ class _FriendChatScreenWidgetState extends State {
   Widget build(BuildContext context) {
     final blockedNow =
         FriendsChatService.instance.isBlocked(_effectiveFriendUserId);
+    final canChat = _messagesAllowed && !blockedNow;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -627,13 +635,15 @@ class _FriendChatScreenWidgetState extends State {
                   Container(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                     color: _surfaceDark,
-                    child: blockedNow
-                        ? const Padding(
-                            padding: EdgeInsets.all(8),
+                    child: !canChat
+                        ? Padding(
+                            padding: const EdgeInsets.all(8),
                             child: Text(
-                              'هذا الحساب محظور ولا يمكن المراسلة',
+                              blockedNow
+                                  ? 'هذا الحساب محظور ولا يمكن المراسلة'
+                                  : 'المراسلة متوقفة حالياً',
                               textAlign: TextAlign.center,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 color: Colors.redAccent,
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
