@@ -6,25 +6,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-class ChatMessageModel {
+class ChatMessageEntry {
   final String id;
   final String senderId;
   final String senderName;
   final String receiverId;
   final String text;
-  final String createdAtIso;
+  final String timestampIso;
   final bool isOutgoing;
   final bool isHiddenRequest;
   final String? replyToSender;
   final String? replyToText;
 
-  const ChatMessageModel({
+  const ChatMessageEntry({
     required this.id,
     required this.senderId,
     required this.senderName,
     required this.receiverId,
     required this.text,
-    required this.createdAtIso,
+    required this.timestampIso,
     required this.isOutgoing,
     this.isHiddenRequest = false,
     this.replyToSender,
@@ -38,7 +38,7 @@ class ChatMessageModel {
       'senderName': senderName,
       'receiverId': receiverId,
       'text': text,
-      'createdAtIso': createdAtIso,
+      'timestampIso': timestampIso,
       'isOutgoing': isOutgoing,
       'isHiddenRequest': isHiddenRequest,
       'replyToSender': replyToSender,
@@ -46,18 +46,18 @@ class ChatMessageModel {
     };
   }
 
-  static ChatMessageModel? fromJson(dynamic raw) {
+  static ChatMessageEntry? fromJson(dynamic raw) {
     if (raw is! Map) return null;
     final id = (raw['id'] ?? '').toString().trim();
     final text = (raw['text'] ?? '').toString();
     if (id.isEmpty && text.isEmpty) return null;
-    return ChatMessageModel(
-      id: id.isNotEmpty ? id : 'm_${DateTime.now().microsecondsSinceEpoch}',
+    return ChatMessageEntry(
+      id: id.isNotEmpty ? id : 'msg_${DateTime.now().microsecondsSinceEpoch}',
       senderId: (raw['senderId'] ?? '').toString().trim().toUpperCase(),
       senderName: (raw['senderName'] ?? '').toString().trim(),
       receiverId: (raw['receiverId'] ?? '').toString().trim().toUpperCase(),
       text: text,
-      createdAtIso: (raw['createdAtIso'] ?? DateTime.now().toIso8601String())
+      timestampIso: (raw['timestampIso'] ?? DateTime.now().toIso8601String())
           .toString(),
       isOutgoing: (raw['isOutgoing'] as bool?) ?? false,
       isHiddenRequest: (raw['isHiddenRequest'] as bool?) ?? false,
@@ -76,33 +76,33 @@ class FriendsChatService {
 
   final List _messages = [];
   final List _hiddenInbox = [];
-  final Set _blockedUserIds = {};
-  bool _initialized = false;
+  final Set _blockedIds = {};
+  bool _loaded = false;
 
   List get hiddenInbox => List.unmodifiable(_hiddenInbox);
-  List get blockedUserIds => List.unmodifiable(_blockedUserIds);
+  List get blockedIds => List.unmodifiable(_blockedIds);
 
-  Future _storeFile() async {
+  Future _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/elnaseh_friends_chat.json');
+    return File('${dir.path}/elnaseh_friends_chat_store.json');
   }
 
   Future ensureLoaded() async {
-    if (_initialized) return;
-    _initialized = true;
+    if (_loaded) return;
+    _loaded = true;
     try {
-      final file = await _storeFile();
+      final file = await _storageFile();
       if (!await file.exists()) return;
-      final content = await file.readAsString();
-      if (content.trim().isEmpty) return;
-      final decoded = jsonDecode(content);
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
 
       _messages.clear();
       final rawMsgs = decoded['messages'];
       if (rawMsgs is List) {
         for (final item in rawMsgs) {
-          final parsed = ChatMessageModel.fromJson(item);
+          final parsed = ChatMessageEntry.fromJson(item);
           if (parsed != null) _messages.add(parsed);
         }
       }
@@ -111,34 +111,34 @@ class FriendsChatService {
       final rawHidden = decoded['hiddenInbox'];
       if (rawHidden is List) {
         for (final item in rawHidden) {
-          final parsed = ChatMessageModel.fromJson(item);
+          final parsed = ChatMessageEntry.fromJson(item);
           if (parsed != null) _hiddenInbox.add(parsed);
         }
       }
 
-      _blockedUserIds.clear();
-      final rawBlocked = decoded['blockedUserIds'];
+      _blockedIds.clear();
+      final rawBlocked = decoded['blockedIds'];
       if (rawBlocked is List) {
-        for (final id in rawBlocked) {
-          final clean = (id ?? '').toString().trim().toUpperCase();
-          if (clean.isNotEmpty) _blockedUserIds.add(clean);
+        for (final b in rawBlocked) {
+          final bid = (b ?? '').toString().trim().toUpperCase();
+          if (bid.isNotEmpty) _blockedIds.add(bid);
         }
       }
     } catch (_) {}
   }
 
-  Future _saveAll() async {
+  Future _persist() async {
     try {
-      final file = await _storeFile();
-      final data = {
+      final file = await _storageFile();
+      final payload = {
         'messages':
-            _messages.map((m) => (m as ChatMessageModel).toJson()).toList(),
+            _messages.map((m) => (m as ChatMessageEntry).toJson()).toList(),
         'hiddenInbox':
-            _hiddenInbox.map((m) => (m as ChatMessageModel).toJson()).toList(),
-        'blockedUserIds': _blockedUserIds.toList(),
+            _hiddenInbox.map((m) => (m as ChatMessageEntry).toJson()).toList(),
+        'blockedIds': _blockedIds.toList(),
         'updatedAt': DateTime.now().toIso8601String(),
       };
-      await file.writeAsString(jsonEncode(data), flush: true);
+      await file.writeAsString(jsonEncode(payload), flush: true);
     } catch (_) {}
     if (!_changesController.isClosed) {
       _changesController.add(null);
@@ -146,29 +146,29 @@ class FriendsChatService {
   }
 
   bool isBlocked(String userId) {
-    return _blockedUserIds.contains(userId.trim().toUpperCase());
+    return _blockedIds.contains(userId.trim().toUpperCase());
   }
 
   Future blockUser(String userId) async {
     await ensureLoaded();
-    final clean = userId.trim().toUpperCase();
-    if (clean.isEmpty) return;
-    _blockedUserIds.add(clean);
+    final cleanId = userId.trim().toUpperCase();
+    if (cleanId.isEmpty) return;
+    _blockedIds.add(cleanId);
     _hiddenInbox.removeWhere(
-      (m) => (m as ChatMessageModel).senderId.toUpperCase() == clean,
+      (m) => (m as ChatMessageEntry).senderId.toUpperCase() == cleanId,
     );
-    await _saveAll();
+    await _persist();
   }
 
   Future unblockUser(String userId) async {
     await ensureLoaded();
-    final clean = userId.trim().toUpperCase();
-    if (clean.isEmpty) return;
-    _blockedUserIds.remove(clean);
-    await _saveAll();
+    final cleanId = userId.trim().toUpperCase();
+    if (cleanId.isEmpty) return;
+    _blockedIds.remove(cleanId);
+    await _persist();
   }
 
-  List getConversation({
+  List messagesForPair({
     required String ownerUserId,
     required String friendUserId,
   }) {
@@ -176,14 +176,14 @@ class FriendsChatService {
     final b = friendUserId.trim().toUpperCase();
     if (a.isEmpty || b.isEmpty) return const [];
     return _messages.where((item) {
-      final msg = item as ChatMessageModel;
-      final match = (msg.senderId == a && msg.receiverId == b) ||
-          (msg.senderId == b && msg.receiverId == a);
-      return match && !msg.isHiddenRequest;
+      final m = item as ChatMessageEntry;
+      final pairMatch = (m.senderId == a && m.receiverId == b) ||
+          (m.senderId == b && m.receiverId == a);
+      return pairMatch && !m.isHiddenRequest;
     }).toList();
   }
 
-  Future sendMessage({
+  Future sendDirectMessage({
     required String ownerUserId,
     required String ownerName,
     required String friendUserId,
@@ -196,27 +196,25 @@ class FriendsChatService {
     final targetId = friendUserId.trim().toUpperCase();
     final myId = ownerUserId.trim().toUpperCase();
     if (cleanText.isEmpty || targetId.isEmpty) return;
-    if (_blockedUserIds.contains(targetId) || _blockedUserIds.contains(myId)) {
-      return;
-    }
+    if (_blockedIds.contains(targetId) || _blockedIds.contains(myId)) return;
 
-    final entry = ChatMessageModel(
+    final entry = ChatMessageEntry(
       id: 'msg_${DateTime.now().microsecondsSinceEpoch}',
       senderId: myId,
       senderName: ownerName.trim().isNotEmpty ? ownerName.trim() : 'صاحب الحساب',
       receiverId: targetId,
       text: cleanText,
-      createdAtIso: DateTime.now().toIso8601String(),
+      timestampIso: DateTime.now().toIso8601String(),
       isOutgoing: true,
       isHiddenRequest: false,
       replyToSender: replyToSender,
       replyToText: replyToText,
     );
     _messages.add(entry);
-    await _saveAll();
+    await _persist();
   }
 
-  Future sendHiddenRequestMessage({
+  Future sendToHiddenInbox({
     required String senderId,
     required String senderName,
     required String receiverId,
@@ -224,52 +222,50 @@ class FriendsChatService {
   }) async {
     await ensureLoaded();
     final cleanText = text.trim();
+    final targetId = receiverId.trim().toUpperCase();
     final fromId = senderId.trim().toUpperCase();
-    final toId = receiverId.trim().toUpperCase();
-    if (cleanText.isEmpty || toId.isEmpty) return;
-    if (_blockedUserIds.contains(fromId) || _blockedUserIds.contains(toId)) {
-      return;
-    }
+    if (cleanText.isEmpty || targetId.isEmpty) return;
+    if (_blockedIds.contains(fromId) || _blockedIds.contains(targetId)) return;
 
-    final entry = ChatMessageModel(
+    final entry = ChatMessageEntry(
       id: 'hidden_${DateTime.now().microsecondsSinceEpoch}',
       senderId: fromId,
       senderName: senderName.trim().isNotEmpty ? senderName.trim() : fromId,
-      receiverId: toId,
+      receiverId: targetId,
       text: cleanText,
-      createdAtIso: DateTime.now().toIso8601String(),
+      timestampIso: DateTime.now().toIso8601String(),
       isOutgoing: true,
       isHiddenRequest: true,
     );
     _hiddenInbox.insert(0, entry);
-    await _saveAll();
+    await _persist();
   }
 
-  Future acceptHiddenMessage(ChatMessageModel item) async {
+  Future acceptHiddenRequest(ChatMessageEntry req) async {
     await ensureLoaded();
-    _hiddenInbox.removeWhere((m) => (m as ChatMessageModel).id == item.id);
+    _hiddenInbox.removeWhere((m) => (m as ChatMessageEntry).id == req.id);
     _messages.add(
-      ChatMessageModel(
-        id: item.id,
-        senderId: item.senderId,
-        senderName: item.senderName,
-        receiverId: item.receiverId,
-        text: item.text,
-        createdAtIso: item.createdAtIso,
+      ChatMessageEntry(
+        id: req.id,
+        senderId: req.senderId,
+        senderName: req.senderName,
+        receiverId: req.receiverId,
+        text: req.text,
+        timestampIso: req.timestampIso,
         isOutgoing: false,
         isHiddenRequest: false,
       ),
     );
-    await _saveAll();
+    await _persist();
   }
 }
 
 class FriendChatScreen extends StatefulWidget {
-  final Map chatSession;
+  final Map session;
 
   const FriendChatScreen({
     super.key,
-    this.chatSession = const {},
+    this.session = const {},
   });
 
   @override
@@ -283,7 +279,7 @@ class _FriendChatScreenState extends State {
   static const Color _royalBlue = Color(0xFF1E88E5);
   static const Color _cyanAccent = Color(0xFF00E5FF);
 
-  final TextEditingController _msgCtrl = TextEditingController();
+  final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
   String _ownerUserId = 'NS-6844';
@@ -292,9 +288,9 @@ class _FriendChatScreenState extends State {
   String _friendName = 'صديق';
   String _openedPin = '';
 
-  List _messages = [];
-  ChatMessageModel? _replyTarget;
-  StreamSubscription? _streamSub;
+  List _thread = [];
+  ChatMessageEntry? _replyingTo;
+  StreamSubscription? _sub;
   bool _loading = true;
 
   String get _effectiveOwnerUserId =>
@@ -311,24 +307,24 @@ class _FriendChatScreenState extends State {
   @override
   void initState() {
     super.initState();
-    _loadSessionData();
-    _streamSub = FriendsChatService.instance.onChanges.listen((_) {
+    _hydrateSession();
+    _sub = FriendsChatService.instance.onChanges.listen((_) {
       if (!mounted) return;
-      _reloadMessages();
+      _refreshThread();
     });
-    _initChat();
+    _initStore();
   }
 
   @override
   void dispose() {
-    _streamSub?.cancel();
-    _msgCtrl.dispose();
+    _sub?.cancel();
+    _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
-  void _loadSessionData() {
-    final s = widget.chatSession;
+  void _hydrateSession() {
+    final s = const {};
     final oId = (s['ownerUserId'] ?? s['myUserId'] ?? '').toString().trim();
     final oName =
         (s['ownerName'] ?? s['myDisplayName'] ?? '').toString().trim();
@@ -345,20 +341,20 @@ class _FriendChatScreenState extends State {
     if (pin.isNotEmpty) _openedPin = pin;
   }
 
-  Future _initChat() async {
+  Future _initStore() async {
     await FriendsChatService.instance.ensureLoaded();
-    _reloadMessages();
+    _refreshThread();
     if (mounted) {
       setState(() => _loading = false);
     }
   }
 
-  void _reloadMessages() {
-    final list = FriendsChatService.instance.getConversation(
+  void _refreshThread() {
+    final items = FriendsChatService.instance.messagesForPair(
       ownerUserId: _effectiveOwnerUserId,
       friendUserId: _effectiveFriendUserId,
     );
-    setState(() => _messages = list);
+    setState(() => _thread = items);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
@@ -366,41 +362,40 @@ class _FriendChatScreenState extends State {
     });
   }
 
-  String _replyHeaderText(ChatMessageModel item) {
-    final senderLabel = item.isOutgoing ? _effectiveOwnerName : item.senderName;
-    final cleanLabel =
-        senderLabel.trim().isNotEmpty ? senderLabel.trim() : 'الرسالة';
-    return 'رد على $cleanLabel';
+  String _formatReplyLabel(ChatMessageEntry target) {
+    final who = target.isOutgoing ? _effectiveOwnerName : target.senderName;
+    final labelName = who.trim().isNotEmpty ? who.trim() : 'الرسالة';
+    return 'رد على $labelName';
   }
 
-  Future _submitMessage() async {
-    final text = _msgCtrl.text.trim();
-    if (text.isEmpty) return;
+  Future _sendMessage() async {
+    final txt = _inputCtrl.text.trim();
+    if (txt.isEmpty) return;
 
-    final replySender = _replyTarget != null
-        ? (_replyTarget!.isOutgoing
+    final replySender = _replyingTo != null
+        ? (_replyingTo!.isOutgoing
             ? _effectiveOwnerName
-            : _replyTarget!.senderName)
+            : _replyingTo!.senderName)
         : null;
-    final replyText = _replyTarget?.text;
+    final replyText = _replyingTo?.text;
 
-    _msgCtrl.clear();
-    setState(() => _replyTarget = null);
+    _inputCtrl.clear();
+    setState(() => _replyingTo = null);
 
-    await FriendsChatService.instance.sendMessage(
+    await FriendsChatService.instance.sendDirectMessage(
       ownerUserId: _effectiveOwnerUserId,
       ownerName: _effectiveOwnerName,
       friendUserId: _effectiveFriendUserId,
-      text: text,
+      text: txt,
       replyToSender: replySender,
       replyToText: replyText,
     );
-    _reloadMessages();
+    _refreshThread();
   }
 
   @override
   Widget build(BuildContext context) {
-    final isBlocked =
+    final blockedNow =
         FriendsChatService.instance.isBlocked(_effectiveFriendUserId);
 
     return Directionality(
@@ -446,7 +441,7 @@ class _FriendChatScreenState extends State {
                       ),
                       color: _surfaceDark,
                       child: Text(
-                        'الرمز السري للجلسة: $_openedPin',
+                        'جلسة الحساب مفتوحة بالرمز: $_openedPin',
                         style: const TextStyle(
                           color: Colors.white54,
                           fontSize: 11,
@@ -454,10 +449,10 @@ class _FriendChatScreenState extends State {
                       ),
                     ),
                   Expanded(
-                    child: _messages.isEmpty
+                    child: _thread.isEmpty
                         ? const Center(
                             child: Text(
-                              'لا توجد رسائل بعد، ابدأ المحادثة الآن',
+                              'ابدأ المحادثة الآن',
                               style: TextStyle(
                                 color: Colors.white54,
                                 fontSize: 13.5,
@@ -467,9 +462,9 @@ class _FriendChatScreenState extends State {
                         : ListView.builder(
                             controller: _scrollCtrl,
                             padding: const EdgeInsets.all(14),
-                            itemCount: _messages.length,
+                            itemCount: _thread.length,
                             itemBuilder: (_, index) {
-                              final msg = _messages[index] as ChatMessageModel;
+                              final msg = _thread[index] as ChatMessageEntry;
                               final outgoing = msg.isOutgoing;
 
                               return Align(
@@ -481,7 +476,7 @@ class _FriendChatScreenState extends State {
                                     Clipboard.setData(
                                       ClipboardData(text: msg.text),
                                     );
-                                    setState(() => _replyTarget = msg);
+                                    setState(() => _replyingTo = msg);
                                   },
                                   child: Container(
                                     margin: const EdgeInsets.only(bottom: 10),
@@ -544,7 +539,7 @@ class _FriendChatScreenState extends State {
                             },
                           ),
                   ),
-                  if (_replyTarget != null)
+                  if (_replyingTo != null)
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
@@ -564,7 +559,7 @@ class _FriendChatScreenState extends State {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  _replyHeaderText(_replyTarget!),
+                                  _formatReplyLabel(_replyingTo!),
                                   style: const TextStyle(
                                     color: _cyanAccent,
                                     fontSize: 12,
@@ -572,7 +567,7 @@ class _FriendChatScreenState extends State {
                                   ),
                                 ),
                                 Text(
-                                  _replyTarget!.text,
+                                  _replyingTo!.text,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -590,7 +585,7 @@ class _FriendChatScreenState extends State {
                               size: 18,
                             ),
                             onPressed: () =>
-                                setState(() => _replyTarget = null),
+                                setState(() => _replyingTo = null),
                           ),
                         ],
                       ),
@@ -598,7 +593,7 @@ class _FriendChatScreenState extends State {
                   Container(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                     color: _surfaceDark,
-                    child: isBlocked
+                    child: blockedNow
                         ? const Padding(
                             padding: EdgeInsets.all(8),
                             child: Text(
@@ -615,13 +610,12 @@ class _FriendChatScreenState extends State {
                             children: [
                               Expanded(
                                 child: TextField(
-                                  controller: _msgCtrl,
+                                  controller: _inputCtrl,
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 14,
                                   ),
-                                  onSubmitted: (_) =>
-                                      unawaited(_submitMessage()),
+                                  onSubmitted: (_) => unawaited(_sendMessage()),
                                   decoration: InputDecoration(
                                     hintText: 'اكتب رسالة...',
                                     hintStyle: const TextStyle(
@@ -649,8 +643,7 @@ class _FriendChatScreenState extends State {
                                     color: Colors.white,
                                     size: 19,
                                   ),
-                                  onPressed: () =>
-                                      unawaited(_submitMessage()),
+                                  onPressed: () => unawaited(_sendMessage()),
                                 ),
                               ),
                             ],
