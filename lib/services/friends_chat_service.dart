@@ -23,6 +23,7 @@ class FriendDirectMessage {
   final bool isDeletedForMe;
   final bool isUnsent;
   final bool isRead;
+  final bool isHiddenRequest;
 
   const FriendDirectMessage({
     required this.id,
@@ -41,6 +42,7 @@ class FriendDirectMessage {
     this.isDeletedForMe = false,
     this.isUnsent = false,
     this.isRead = false,
+    this.isHiddenRequest = false,
   });
 
   FriendDirectMessage copyWith({
@@ -54,6 +56,7 @@ class FriendDirectMessage {
     bool? isDeletedForMe,
     bool? isUnsent,
     bool? isRead,
+    bool? isHiddenRequest,
   }) {
     return FriendDirectMessage(
       id: id,
@@ -72,10 +75,11 @@ class FriendDirectMessage {
       isDeletedForMe: isDeletedForMe ?? this.isDeletedForMe,
       isUnsent: isUnsent ?? this.isUnsent,
       isRead: isRead ?? this.isRead,
+      isHiddenRequest: isHiddenRequest ?? this.isHiddenRequest,
     );
   }
 
-  Map<String, dynamic> toMap() => {
+  Map toMap() => {
         'id': id,
         'senderId': senderId,
         'senderName': senderName,
@@ -91,10 +95,11 @@ class FriendDirectMessage {
         'isDeletedForMe': isDeletedForMe,
         'isUnsent': isUnsent,
         'isRead': isRead,
+        'isHiddenRequest': isHiddenRequest,
       };
 
   factory FriendDirectMessage.fromMap(
-    Map<String, dynamic> map, {
+    Map map, {
     required String currentUserId,
   }) {
     final sender = (map['senderId'] ?? '').toString().trim().toUpperCase();
@@ -131,6 +136,7 @@ class FriendDirectMessage {
       isDeletedForMe: map['isDeletedForMe'] == true,
       isUnsent: map['isUnsent'] == true,
       isRead: map['isRead'] == true,
+      isHiddenRequest: map['isHiddenRequest'] == true,
     );
   }
 }
@@ -142,10 +148,9 @@ class FriendsChatService {
   static const String _storagePrefix = 'elnaseh_friend_chat_v1_';
   static const String _metaPrefix = 'elnaseh_friend_chat_meta_v1_';
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final StreamController<String> _threadUpdatesController =
-      StreamController<String>.broadcast();
+  final _threadUpdatesController = StreamController.broadcast();
 
-  Stream<String> get onThreadUpdated => _threadUpdatesController.stream;
+  Stream get onThreadUpdated => _threadUpdatesController.stream;
 
   String buildThreadId(String userA, String userB) {
     final cleanA = userA.trim().toUpperCase();
@@ -162,7 +167,7 @@ class FriendsChatService {
     return '$_metaPrefix${ownerId.trim().toUpperCase()}_${buildThreadId(ownerId, friendId)}';
   }
 
-  Future<Map<String, dynamic>> loadThreadPreferences({
+  Future loadThreadPreferences({
     required String ownerUserId,
     required String friendUserId,
   }) async {
@@ -170,7 +175,7 @@ class FriendsChatService {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_metaKey(ownerUserId, friendUserId));
       if (raw == null || raw.trim().isEmpty) {
-        return <String, dynamic>{
+        return {
           'bubbleColor': 0xFF1E88E5,
           'muted': false,
           'pinnedTop': false,
@@ -178,7 +183,7 @@ class FriendsChatService {
       }
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        return <String, dynamic>{
+        return {
           'bubbleColor': decoded['bubbleColor'] is int
               ? decoded['bubbleColor'] as int
               : 0xFF1E88E5,
@@ -187,14 +192,14 @@ class FriendsChatService {
         };
       }
     } catch (_) {}
-    return <String, dynamic>{
+    return {
       'bubbleColor': 0xFF1E88E5,
       'muted': false,
       'pinnedTop': false,
     };
   }
 
-  Future<void> saveThreadPreferences({
+  Future saveThreadPreferences({
     required String ownerUserId,
     required String friendUserId,
     required int bubbleColor,
@@ -214,17 +219,17 @@ class FriendsChatService {
     } catch (_) {}
   }
 
-  List<FriendDirectMessage> _parseMessagesList(
+  List _parseMessagesList(
     String raw, {
     required String ownerUserId,
   }) {
     final decoded = jsonDecode(raw);
-    if (decoded is! List) return const <FriendDirectMessage>[];
+    if (decoded is! List) return const [];
 
-    final list = <FriendDirectMessage>[];
+    final list = [];
     for (final item in decoded) {
       if (item is Map) {
-        final normalizedMap = <String, dynamic>{};
+        final normalizedMap = {};
         item.forEach((k, v) {
           normalizedMap['$k'] = v;
         });
@@ -239,31 +244,31 @@ class FriendsChatService {
     return list;
   }
 
-  Future<List<FriendDirectMessage>> loadLocalMessages({
+  Future loadLocalMessages({
     required String ownerUserId,
     required String friendUserId,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefsKey(ownerUserId, friendUserId));
-      if (raw == null || raw.trim().isEmpty) return const <FriendDirectMessage>[];
+      if (raw == null || raw.trim().isEmpty) return const [];
 
       final list = _parseMessagesList(raw, ownerUserId: ownerUserId)
-          .where((m) => !m.isDeletedForMe)
+          .where((m) => !m.isDeletedForMe && !m.isHiddenRequest)
           .toList()
         ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
 
       return list;
     } catch (e) {
       debugPrint('FriendsChatService.loadLocalMessages error: $e');
-      return const <FriendDirectMessage>[];
+      return const [];
     }
   }
 
-  Future<void> _saveLocalMessages({
+  Future _saveLocalMessages({
     required String ownerUserId,
     required String friendUserId,
-    required List<FriendDirectMessage> messages,
+    required List messages,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -274,7 +279,7 @@ class FriendsChatService {
     }
   }
 
-  Stream<List<FriendDirectMessage>> watchCloudMessages({
+  Stream watchCloudMessages({
     required String ownerUserId,
     required String friendUserId,
   }) {
@@ -287,7 +292,7 @@ class FriendsChatService {
         .where('threadId', isEqualTo: threadId)
         .limit(120)
         .snapshots()
-        .asyncMap<List<FriendDirectMessage>>((snap) async {
+        .asyncMap((snap) async {
       final localList = await loadLocalMessages(
         ownerUserId: me,
         friendUserId: peer,
@@ -297,7 +302,7 @@ class FriendsChatService {
           .map((m) => m.id)
           .toSet();
 
-      final list = <FriendDirectMessage>[];
+      final list = [];
       for (final doc in snap.docs) {
         final data = doc.data();
         final sId = (data['senderId'] ?? '').toString().trim().toUpperCase();
@@ -305,6 +310,7 @@ class FriendsChatService {
         final isBetweenUs =
             (sId == me && rId == peer) || (sId == peer && rId == me);
         if (!isBetweenUs) continue;
+        if (data['isHiddenRequest'] == true) continue;
 
         final msgId = (data['id'] ?? doc.id).toString();
         if (localDeletedIds.contains(msgId)) continue;
@@ -334,6 +340,7 @@ class FriendsChatService {
               'isPinned': data['isPinned'] == true,
               'isUnsent': data['isUnsent'] == true,
               'isRead': data['isRead'] == true,
+              'isHiddenRequest': false,
             },
             currentUserId: me,
           ),
@@ -355,12 +362,85 @@ class FriendsChatService {
     });
   }
 
+  Stream watchHiddenRequests({
+    required String receiverUserId,
+  }) {
+    final me = receiverUserId.trim().toUpperCase();
+    return _firestore
+        .collection('message_requests')
+        .where('receiverId', isEqualTo: me)
+        .where('status', isEqualTo: 'pending')
+        .snapshots()
+        .map((snap) {
+      final items = [];
+      for (final doc in snap.docs) {
+        final d = doc.data();
+        items.add({
+          'id': (d['id'] ?? doc.id).toString(),
+          'senderId': (d['senderId'] ?? '').toString().trim().toUpperCase(),
+          'senderName': (d['senderName'] ?? 'مستخدم').toString().trim(),
+          'receiverId': me,
+          'text': (d['text'] ?? '').toString(),
+          'sentAtMs': d['sentAtMs'] ?? 0,
+        });
+      }
+      return items;
+    });
+  }
+
+  Future acceptHiddenRequest(Map req) async {
+    final id = (req['id'] ?? '').toString();
+    final senderId = (req['senderId'] ?? '').toString().trim().toUpperCase();
+    final senderName = (req['senderName'] ?? 'مستخدم').toString().trim();
+    final receiverId =
+        (req['receiverId'] ?? '').toString().trim().toUpperCase();
+    final text = (req['text'] ?? '').toString();
+    if (id.isEmpty || senderId.isEmpty || receiverId.isEmpty) return;
+
+    final threadId = buildThreadId(receiverId, senderId);
+    final now = DateTime.now();
+
+    try {
+      await _firestore.collection('message_requests').doc(id).set({
+        'status': 'accepted',
+        'acceptedAtMs': now.millisecondsSinceEpoch,
+      }, SetOptions(merge: true));
+
+      await _firestore.collection('friend_messages').doc(id).set({
+        'id': id,
+        'threadId': threadId,
+        'senderId': senderId,
+        'senderName': senderName,
+        'receiverId': receiverId,
+        'text': text,
+        'isHiddenRequest': false,
+        'isRead': true,
+        'sentAtMs': now.millisecondsSinceEpoch,
+        'sentAtIso': now.toUtc().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  Future rejectHiddenRequest(String requestId) async {
+    if (requestId.trim().isEmpty) return;
+    try {
+      await _firestore
+          .collection('message_requests')
+          .doc(requestId.trim())
+          .set({
+        'status': 'rejected',
+        'respondedAtMs': DateTime.now().millisecondsSinceEpoch,
+      }, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
   String? validateSendConditions({
     required String text,
     required TrustedContact friend,
     required bool allowMessages,
     required bool messagesFromFriendsOnly,
-    required List<String> blockedUsers,
+    required List blockedUsers,
   }) {
     if (text.trim().isEmpty) return 'اكتب نص الرسالة أولا';
     if (!allowMessages) return 'استقبال وإرسال الرسائل متوقف في الإعدادات';
@@ -369,27 +449,23 @@ class FriendsChatService {
     final normalizedFriendName = friend.displayName.trim().toLowerCase();
 
     final isBlocked = blockedUsers.any((b) {
-      final cleanB = b.trim();
+      final cleanB = b.toString().trim();
       return cleanB.toUpperCase() == normalizedFriendId ||
           cleanB.toLowerCase() == normalizedFriendName;
     });
     if (isBlocked) return 'هذا المستخدم موجود في قائمة الحظر';
 
-    if (messagesFromFriendsOnly && !friend.isTrusted) {
-      return 'تم تقييد الرسائل لتكون للأصدقاء الموثوقين فقط';
-    }
-
     return null;
   }
 
-  Future<bool> sendMessageToFriend({
+  Future sendMessageToFriend({
     required String ownerUserId,
     required String ownerName,
     required TrustedContact friend,
     required String text,
     required bool allowMessages,
     required bool messagesFromFriendsOnly,
-    required List<String> blockedUsers,
+    required List blockedUsers,
     FriendDirectMessage? replyTo,
   }) async {
     final validationError = validateSendConditions(
@@ -409,6 +485,7 @@ class FriendsChatService {
     final cleanOwnerName =
         ownerName.trim().isNotEmpty ? ownerName.trim() : 'مستخدم';
     final threadId = buildThreadId(cleanOwnerId, normalizedFriendId);
+    final goesToHiddenBox = !friend.isTrusted;
 
     final replySender = replyTo == null
         ? null
@@ -416,6 +493,29 @@ class FriendsChatService {
     final replyText = replyTo == null
         ? null
         : (replyTo.isUnsent ? 'تم سحب الرسالة' : replyTo.text);
+
+    if (goesToHiddenBox) {
+      try {
+        await _firestore.collection('message_requests').doc(msgId).set({
+          'id': msgId,
+          'threadId': threadId,
+          'senderId': cleanOwnerId,
+          'senderName': cleanOwnerName,
+          'receiverId': normalizedFriendId,
+          'receiverName': friend.displayName,
+          'text': cleanText,
+          'status': 'pending',
+          'box': 'hidden_requests',
+          'sentAtMs': now.millisecondsSinceEpoch,
+          'sentAtIso': now.toUtc().toIso8601String(),
+          'createdAt': FieldValue.serverTimestamp(),
+        }).timeout(const Duration(seconds: 8));
+      } catch (e) {
+        debugPrint('FriendsChatService hidden request sync error: $e');
+      }
+      _threadUpdatesController.add(threadId);
+      return true;
+    }
 
     final localMsg = FriendDirectMessage(
       id: msgId,
@@ -429,9 +529,10 @@ class FriendsChatService {
       replyToId: replyTo?.id,
       replyToSender: replySender,
       replyToText: replyText,
+      isHiddenRequest: false,
     );
 
-    final existing = List<FriendDirectMessage>.from(
+    final existing = List.from(
       await loadLocalMessages(
         ownerUserId: cleanOwnerId,
         friendUserId: normalizedFriendId,
@@ -462,6 +563,7 @@ class FriendsChatService {
         'replyToText': replyText,
         'isPinned': false,
         'isUnsent': false,
+        'isHiddenRequest': false,
         'sentAtMs': now.millisecondsSinceEpoch,
         'sentAtIso': now.toUtc().toIso8601String(),
         'createdAt': FieldValue.serverTimestamp(),
@@ -473,7 +575,7 @@ class FriendsChatService {
     return true;
   }
 
-  Future<void> setMessageReaction({
+  Future setMessageReaction({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
@@ -485,7 +587,7 @@ class FriendsChatService {
         (reaction != null && reaction.trim().isNotEmpty) ? reaction.trim() : null;
     final liked = cleanReaction == 'like';
 
-    final currentList = List<FriendDirectMessage>.from(
+    final currentList = List.from(
       await loadLocalMessages(ownerUserId: me, friendUserId: peer),
     );
     final updatedList = currentList
@@ -515,7 +617,7 @@ class FriendsChatService {
     }
   }
 
-  Future<void> toggleMessageLike({
+  Future toggleMessageLike({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
@@ -529,7 +631,7 @@ class FriendsChatService {
     );
   }
 
-  Future<void> togglePinMessage({
+  Future togglePinMessage({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
@@ -538,7 +640,7 @@ class FriendsChatService {
     final me = ownerUserId.trim().toUpperCase();
     final peer = friendUserId.trim().toUpperCase();
 
-    final currentList = List<FriendDirectMessage>.from(
+    final currentList = List.from(
       await loadLocalMessages(ownerUserId: me, friendUserId: peer),
     );
     final updatedList = currentList
@@ -560,7 +662,7 @@ class FriendsChatService {
     }
   }
 
-  Future<void> deleteMessageForMe({
+  Future deleteMessageForMe({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
@@ -587,7 +689,7 @@ class FriendsChatService {
     }
   }
 
-  Future<void> unsendMessage({
+  Future unsendMessage({
     required String ownerUserId,
     required String friendUserId,
     required String messageId,
@@ -595,7 +697,7 @@ class FriendsChatService {
     final me = ownerUserId.trim().toUpperCase();
     final peer = friendUserId.trim().toUpperCase();
 
-    final currentList = List<FriendDirectMessage>.from(
+    final currentList = List.from(
       await loadLocalMessages(ownerUserId: me, friendUserId: peer),
     );
     final updatedList = currentList
@@ -629,7 +731,7 @@ class FriendsChatService {
     }
   }
 
-  Future<void> retryUnsentMessages({
+  Future retryUnsentMessages({
     required String ownerUserId,
     required String friendUserId,
   }) async {
@@ -684,7 +786,7 @@ class FriendsChatScreen extends StatefulWidget {
   final TrustedContact friend;
   final bool allowMessages;
   final bool messagesFromFriendsOnly;
-  final List<String> blockedUsers;
+  final List blockedUsers;
 
   const FriendsChatScreen({
     super.key,
@@ -697,16 +799,16 @@ class FriendsChatScreen extends StatefulWidget {
   });
 
   @override
-  State<FriendsChatScreen> createState() => _FriendsChatScreenState();
+  State createState() => _FriendsChatScreenState();
 }
 
-class _FriendsChatScreenState extends State<FriendsChatScreen> {
+class _FriendsChatScreenState extends State {
   static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _sosRed = Color(0xFFD32F2F);
-  static const List<_ReactionOption> _quickReactions = [
+  static const List _quickReactions = [
     _ReactionOption(key: 'like', label: 'إعجاب', icon: Icons.favorite),
     _ReactionOption(
       key: 'laugh',
@@ -726,7 +828,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     ),
     _ReactionOption(key: 'think', label: 'تفكير', icon: Icons.help_outline),
   ];
-  static const List<int> _bubbleColors = [
+  static const List _bubbleColors = [
     0xFF1E88E5,
     0xFF6A1B9A,
     0xFF00838F,
@@ -737,7 +839,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  List<FriendDirectMessage> _localMessages = const <FriendDirectMessage>[];
+  List _localMessages = const [];
   FriendDirectMessage? _replyingTo;
   int _lastRenderedCount = 0;
   int _bubbleColorValue = 0xFF1E88E5;
@@ -762,7 +864,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     return null;
   }
 
-  Future<void> _loadThreadPrefs() async {
+  Future _loadThreadPrefs() async {
     final prefs = await FriendsChatService.instance.loadThreadPreferences(
       ownerUserId: widget.ownerUserId,
       friendUserId: widget.friend.friendId,
@@ -775,7 +877,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     });
   }
 
-  Future<void> _updateThreadPrefs({
+  Future _updateThreadPrefs({
     int? bubbleColor,
     bool? muted,
     bool? pinnedTop,
@@ -797,7 +899,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
   }
 
-  Future<void> _loadCached() async {
+  Future _loadCached() async {
     final msgs = await FriendsChatService.instance.loadLocalMessages(
       ownerUserId: widget.ownerUserId,
       friendUserId: widget.friend.friendId,
@@ -840,9 +942,9 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
   }
 
-  Future<void> _openThreadDropdownMenu() async {
+  Future _openThreadDropdownMenu() async {
     if (!mounted) return;
-    await showModalBottomSheet<void>(
+    await showModalBottomSheet(
       context: context,
       backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(
@@ -1001,7 +1103,7 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
     );
   }
 
-  Future<void> _handleSend() async {
+  Future _handleSend() async {
     final text = _msgCtrl.text.trim();
     if (_isSending) return;
 
@@ -1044,16 +1146,19 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
       _msgCtrl.clear();
       setState(() => _replyingTo = null);
       await _loadCached();
+      if (!widget.friend.isTrusted) {
+        _showNotice('تم إرسال الرسالة إلى الصندوق المخفي (طلبات الرسائل)');
+      }
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
   }
 
-  Future<void> _openMessageActionSheet(FriendDirectMessage msg) async {
+  Future _openMessageActionSheet(FriendDirectMessage msg) async {
     if (!mounted) return;
     final currentReaction = msg.reaction;
 
-    await showModalBottomSheet<void>(
+    await showModalBottomSheet(
       context: context,
       backgroundColor: _cardDark,
       shape: const RoundedRectangleBorder(
@@ -1376,21 +1481,21 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                 ),
               ),
             Expanded(
-              child: StreamBuilder<List<FriendDirectMessage>>(
+              child: StreamBuilder(
                 stream: FriendsChatService.instance.watchCloudMessages(
                   ownerUserId: widget.ownerUserId,
                   friendUserId: widget.friend.friendId,
                 ),
                 builder: (
                   BuildContext context,
-                  AsyncSnapshot<List<FriendDirectMessage>> snapshot,
+                  snapshot,
                 ) {
-                  final List<FriendDirectMessage> rawList =
-                      (snapshot.hasData && snapshot.data!.isNotEmpty)
-                          ? snapshot.data!
+                  final List rawList =
+                      (snapshot.hasData && snapshot.data is List && (snapshot.data as List).isNotEmpty)
+                          ? (snapshot.data as List)
                           : _localMessages;
-                  final List<FriendDirectMessage> messages =
-                      rawList.where((FriendDirectMessage m) {
+                  final List messages = rawList.where((m) {
+                    if (m is! FriendDirectMessage) return false;
                     if (m.isDeletedForMe) return false;
                     if (_searchQuery.isEmpty) return true;
                     return m.text.toLowerCase().contains(_searchQuery);
@@ -1402,8 +1507,8 @@ class _FriendsChatScreenState extends State<FriendsChatScreen> {
                   }
 
                   FriendDirectMessage? pinnedMsg;
-                  for (final FriendDirectMessage m in messages) {
-                    if (m.isPinned && !m.isUnsent) {
+                  for (final m in messages) {
+                    if (m is FriendDirectMessage && m.isPinned && !m.isUnsent) {
                       pinnedMsg = m;
                     }
                   }
