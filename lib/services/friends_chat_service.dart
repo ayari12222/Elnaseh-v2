@@ -1,14 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-// ============================================================================
-// ENUMS
-// ============================================================================
+import 'account_service.dart';
+
+typedef RemoteAccountLookup = Future<RegisteredAccountEntry?> Function(
+  String query, {
+  bool strict,
+});
+
+typedef RemoteAccountSync = Future<List<RegisteredAccountEntry>> Function();
 
 enum MessageStatus {
   sending,
@@ -35,32 +41,77 @@ MessageStatus _parseMessageStatus(dynamic raw) {
 String messageStatusLabel(MessageStatus status) {
   switch (status) {
     case MessageStatus.sending:
-      return '⏳ جاري الإرسال';
+      return 'جاري الإرسال';
     case MessageStatus.sent:
-      return '✓ تم الإرسال';
+      return 'تم الإرسال';
     case MessageStatus.delivered:
-      return '✓✓ تم التسليم';
+      return 'تم التسليم';
     case MessageStatus.read:
-      return '✓✓ تمت القراءة';
+      return 'تمت القراءة';
   }
 }
 
-// ============================================================================
-// MODELS
-// ============================================================================
+String _cleanBase64Avatar(String raw) {
+  var value = raw.trim();
+  if (value.isEmpty) return '';
+  final commaIdx = value.indexOf(',');
+  if (value.startsWith('data:') && commaIdx != -1) {
+    value = value.substring(commaIdx + 1).trim();
+  }
+  return value.replaceAll(RegExp(r'\s+'), '');
+}
+
+Uint8List? _tryDecodeAvatarBytes(String? rawBase64) {
+  final cleaned = _cleanBase64Avatar(rawBase64 ?? '');
+  if (cleaned.isEmpty) return null;
+  try {
+    final bytes = base64Decode(cleaned);
+    if (bytes.isEmpty || bytes.length > SecurityConfig.maxAvatarBytes) {
+      return null;
+    }
+    return Uint8List.fromList(bytes);
+  } catch (_) {
+    return null;
+  }
+}
 
 class RegisteredAccountEntry {
   final String userId;
   final String displayName;
+  final String avatarBase64;
+  final String source;
+  final String lastSyncedIso;
 
   const RegisteredAccountEntry({
     required this.userId,
     required this.displayName,
+    this.avatarBase64 = '',
+    this.source = 'local',
+    this.lastSyncedIso = '',
   });
+
+  RegisteredAccountEntry copyWith({
+    String? userId,
+    String? displayName,
+    String? avatarBase64,
+    String? source,
+    String? lastSyncedIso,
+  }) {
+    return RegisteredAccountEntry(
+      userId: userId ?? this.userId,
+      displayName: displayName ?? this.displayName,
+      avatarBase64: avatarBase64 ?? this.avatarBase64,
+      source: source ?? this.source,
+      lastSyncedIso: lastSyncedIso ?? this.lastSyncedIso,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'userId': userId,
         'displayName': displayName,
+        'avatarBase64': avatarBase64,
+        'source': source,
+        'lastSyncedIso': lastSyncedIso,
       };
 
   static RegisteredAccountEntry? fromJson(dynamic raw) {
@@ -69,7 +120,20 @@ class RegisteredAccountEntry {
         (raw['userId'] ?? raw['id'] ?? '').toString().trim().toUpperCase();
     final name = (raw['displayName'] ?? raw['name'] ?? '').toString().trim();
     if (id.isEmpty || name.isEmpty) return null;
-    return RegisteredAccountEntry(userId: id, displayName: name);
+
+    final rawAvatar = _cleanBase64Avatar(
+      (raw['avatarBase64'] ?? raw['avatar'] ?? '').toString(),
+    );
+    final validAvatar =
+        _tryDecodeAvatarBytes(rawAvatar) != null ? rawAvatar : '';
+
+    return RegisteredAccountEntry(
+      userId: id,
+      displayName: name,
+      avatarBase64: validAvatar,
+      source: (raw['source'] ?? 'local').toString().trim(),
+      lastSyncedIso: (raw['lastSyncedIso'] ?? '').toString().trim(),
+    );
   }
 }
 
@@ -222,20 +286,18 @@ class ChatMessageEntry {
   }
 }
 
-// ============================================================================
-// SERVICE
-// ============================================================================
-
 class FriendsChatService {
   FriendsChatService._();
   static final FriendsChatService instance = FriendsChatService._();
 
+  static const String _storeFileName = 'elnaseh_friends_chat_store.json';
+
   final StreamController _changesController = StreamController.broadcast();
   Stream get onChanges => _changesController.stream;
 
-  final StreamController<Map<String, bool>> _typingController =
-      StreamController<Map<String, bool>>.broadcast();
-  Stream<Map<String, bool>> get typingStream => _typingController.stream;
+  final StreamController> _typingController =
+      StreamController>.broadcast();
+  Stream> get typingStream => _typingController.stream;
 
   final Map<String, bool> _typingState = {};
   final List<ChatMessageEntry> _messages = [];
@@ -244,8 +306,12 @@ class FriendsChatService {
   final Map<String, RegisteredAccountEntry> _registeredAccounts = {};
   final List<FriendRequestEntry> _outgoingRequests = [];
 
+  RemoteAccountLookup? _remoteLookup;
+  RemoteAccountSync? _remoteSync;
+
   bool _loaded = false;
   Future<void>? _loadingFuture;
+  Future<void> _persistQueue = Future<void>.value();
   bool _disposed = false;
 
   List<ChatMessageEntry> get hiddenInbox => List.unmodifiable(_hiddenInbox);
@@ -254,6 +320,14 @@ class FriendsChatService {
       List.unmodifiable(_registeredAccounts.values);
   List<FriendRequestEntry> get outgoingRequests =>
       List.unmodifiable(_outgoingRequests);
+
+  void configureRemoteDirectory({
+    RemoteAccountLookup? lookup,
+    RemoteAccountSync? sync,
+  }) {
+    _remoteLookup = lookup;
+    _remoteSync = sync;
+  }
 
   void dispose() {
     if (_disposed) return;
@@ -266,10 +340,6 @@ class FriendsChatService {
     }
     _typingState.clear();
   }
-
-  // ---------------------------------------------------------------------------
-  // Typing indicator
-  // ---------------------------------------------------------------------------
 
   void setTyping({required String userId, required bool isTyping}) {
     if (_disposed) return;
@@ -289,10 +359,6 @@ class FriendsChatService {
     return _typingState[cleanId] ?? false;
   }
 
-  // ---------------------------------------------------------------------------
-  // Normalization
-  // ---------------------------------------------------------------------------
-
   String _normalizeText(String value, {bool strict = false}) {
     final base = value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
     if (strict) return base;
@@ -304,13 +370,9 @@ class FriendsChatService {
         .replaceAll('ة', 'ه');
   }
 
-  // ---------------------------------------------------------------------------
-  // Storage
-  // ---------------------------------------------------------------------------
-
   Future<File> _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/elnaseh_friends_chat_store.json');
+    return File('${dir.path}/$_storeFileName');
   }
 
   Future<void> ensureLoaded() {
@@ -386,62 +448,179 @@ class FriendsChatService {
         }
       }
     } catch (_) {
-      // ignore corrupted store
     } finally {
       _loaded = true;
     }
   }
 
-  Future<void> _persist() async {
-    if (_disposed) return;
-    try {
-      final file = await _storageFile();
-      final payload = {
-        'messages': _messages.map((m) => m.toJson()).toList(),
-        'hiddenInbox': _hiddenInbox.map((m) => m.toJson()).toList(),
-        'blockedIds': _blockedIds.toList(),
-        'registeredAccounts':
-            _registeredAccounts.values.map((a) => a.toJson()).toList(),
-        'outgoingRequests':
-            _outgoingRequests.map((r) => r.toJson()).toList(),
-        'updatedAt': DateTime.now().toIso8601String(),
-      };
-      await file.writeAsString(jsonEncode(payload), flush: true);
-    } catch (_) {}
-    if (!_changesController.isClosed) {
-      _changesController.add(null);
-    }
+  Future<void> _persist() {
+    if (_disposed) return Future.value();
+    final completer = Completer<void>();
+    _persistQueue = _persistQueue.then((_) async {
+      if (_disposed) {
+        if (!completer.isCompleted) completer.complete();
+        return;
+      }
+      try {
+        final file = await _storageFile();
+        final tempFile = File('${file.path}.tmp');
+        final payload = {
+          'messages': _messages.map((m) => m.toJson()).toList(),
+          'hiddenInbox': _hiddenInbox.map((m) => m.toJson()).toList(),
+          'blockedIds': _blockedIds.toList(),
+          'registeredAccounts':
+              _registeredAccounts.values.map((a) => a.toJson()).toList(),
+          'outgoingRequests':
+              _outgoingRequests.map((r) => r.toJson()).toList(),
+          'updatedAt': DateTime.now().toIso8601String(),
+        };
+        final encoded = jsonEncode(payload);
+        await tempFile.writeAsString(encoded, flush: true);
+        await tempFile.rename(file.path);
+      } catch (_) {
+        try {
+          final file = await _storageFile();
+          final payload = {
+            'messages': _messages.map((m) => m.toJson()).toList(),
+            'hiddenInbox': _hiddenInbox.map((m) => m.toJson()).toList(),
+            'blockedIds': _blockedIds.toList(),
+            'registeredAccounts':
+                _registeredAccounts.values.map((a) => a.toJson()).toList(),
+            'outgoingRequests':
+                _outgoingRequests.map((r) => r.toJson()).toList(),
+            'updatedAt': DateTime.now().toIso8601String(),
+          };
+          await file.writeAsString(jsonEncode(payload), flush: true);
+        } catch (_) {}
+      }
+      if (!_changesController.isClosed) {
+        _changesController.add(null);
+      }
+      if (!completer.isCompleted) completer.complete();
+    });
+    return completer.future;
   }
 
-  // ---------------------------------------------------------------------------
-  // Accounts
-  // ---------------------------------------------------------------------------
+  RegisteredAccountEntry _mergeAccountEntry(
+    RegisteredAccountEntry? existing,
+    RegisteredAccountEntry incoming,
+  ) {
+    final cleanIncomingAvatar = _cleanBase64Avatar(incoming.avatarBase64);
+    final validIncomingAvatar =
+        _tryDecodeAvatarBytes(cleanIncomingAvatar) != null
+            ? cleanIncomingAvatar
+            : '';
+    final existingAvatar = existing?.avatarBase64 ?? '';
+    final chosenAvatar =
+        validIncomingAvatar.isNotEmpty ? validIncomingAvatar : existingAvatar;
+
+    return RegisteredAccountEntry(
+      userId: incoming.userId.trim().toUpperCase(),
+      displayName: incoming.displayName.trim().isNotEmpty
+          ? incoming.displayName.trim()
+          : (existing?.displayName ?? incoming.userId.trim().toUpperCase()),
+      avatarBase64: chosenAvatar,
+      source: incoming.source.trim().isNotEmpty
+          ? incoming.source.trim()
+          : (existing?.source ?? 'local'),
+      lastSyncedIso: incoming.lastSyncedIso.trim().isNotEmpty
+          ? incoming.lastSyncedIso.trim()
+          : DateTime.now().toIso8601String(),
+    );
+  }
+
+  Future<RegisteredAccountEntry?> syncFromAccountService() async {
+    await ensureLoaded();
+    try {
+      final acc = AccountService.instance.currentAccount ??
+          await AccountService.instance.loadExistingAccount();
+      if (acc == null) return null;
+      final cleanId = acc.userId.trim().toUpperCase();
+      final cleanName = acc.displayName.trim();
+      if (cleanId.isEmpty || cleanName.isEmpty) return null;
+
+      final cleanAvatar = _cleanBase64Avatar(acc.avatarBase64);
+      final validAvatar =
+          _tryDecodeAvatarBytes(cleanAvatar) != null ? cleanAvatar : '';
+
+      final current = _registeredAccounts[cleanId];
+      final merged = _mergeAccountEntry(
+        current,
+        RegisteredAccountEntry(
+          userId: cleanId,
+          displayName: cleanName,
+          avatarBase64: validAvatar,
+          source: 'account_service',
+          lastSyncedIso: DateTime.now().toIso8601String(),
+        ),
+      );
+
+      final changed = current == null ||
+          current.displayName != merged.displayName ||
+          current.avatarBase64 != merged.avatarBase64;
+      _registeredAccounts[cleanId] = merged;
+      if (changed) {
+        await _persist();
+      }
+      return merged;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> registerKnownAccount({
     required String userId,
     required String displayName,
+    String avatarBase64 = '',
+    String source = 'mesh',
   }) async {
     await ensureLoaded();
     final cleanId = userId.trim().toUpperCase();
     final cleanName = displayName.trim();
     if (cleanId.isEmpty || cleanName.isEmpty) return;
-    _registeredAccounts[cleanId] = RegisteredAccountEntry(
-      userId: cleanId,
-      displayName: cleanName,
+
+    final current = _registeredAccounts[cleanId];
+    final merged = _mergeAccountEntry(
+      current,
+      RegisteredAccountEntry(
+        userId: cleanId,
+        displayName: cleanName,
+        avatarBase64: _cleanBase64Avatar(avatarBase64),
+        source: source,
+        lastSyncedIso: DateTime.now().toIso8601String(),
+      ),
     );
-    await _persist();
+
+    final changed = current == null ||
+        current.displayName != merged.displayName ||
+        current.avatarBase64 != merged.avatarBase64;
+    _registeredAccounts[cleanId] = merged;
+    if (changed) {
+      await _persist();
+    }
   }
 
   Future<void> syncKnownAccounts(
-    Iterable<Map<String, dynamic>> accounts,
-  ) async {
+    Iterable> accounts, {
+    String defaultSource = 'mesh',
+  }) async {
     await ensureLoaded();
     var changed = false;
     for (final raw in accounts) {
-      final parsed = RegisteredAccountEntry.fromJson(raw);
+      final parsed = RegisteredAccountEntry.fromJson({
+        ...Map<String, dynamic>.from(raw),
+        'source': (raw['source'] ?? defaultSource).toString(),
+        'lastSyncedIso': DateTime.now().toIso8601String(),
+      });
       if (parsed != null) {
-        _registeredAccounts[parsed.userId] = parsed;
-        changed = true;
+        final current = _registeredAccounts[parsed.userId];
+        final merged = _mergeAccountEntry(current, parsed);
+        if (current == null ||
+            current.displayName != merged.displayName ||
+            current.avatarBase64 != merged.avatarBase64) {
+          _registeredAccounts[parsed.userId] = merged;
+          changed = true;
+        }
       }
     }
     if (changed) {
@@ -449,11 +628,69 @@ class FriendsChatService {
     }
   }
 
+  Future<void> syncFromRemoteDirectory() async {
+    await ensureLoaded();
+    final syncFn = _remoteSync;
+    if (syncFn == null) return;
+    try {
+      final items = await syncFn();
+      var changed = false;
+      for (final item in items) {
+        final id = item.userId.trim().toUpperCase();
+        final name = item.displayName.trim();
+        if (id.isEmpty || name.isEmpty) continue;
+        final current = _registeredAccounts[id];
+        final merged = _mergeAccountEntry(
+          current,
+          item.copyWith(
+            userId: id,
+            displayName: name,
+            source: item.source.isNotEmpty ? item.source : 'remote',
+            lastSyncedIso: DateTime.now().toIso8601String(),
+          ),
+        );
+        if (current == null ||
+            current.displayName != merged.displayName ||
+            current.avatarBase64 != merged.avatarBase64) {
+          _registeredAccounts[id] = merged;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await _persist();
+      }
+    } catch (_) {}
+  }
+
+  RegisteredAccountEntry? _findLocalAccount(
+    String query, {
+    bool strict = false,
+  }) {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) return null;
+
+    final upperId = cleanQuery.toUpperCase();
+    if (_registeredAccounts.containsKey(upperId)) {
+      return _registeredAccounts[upperId];
+    }
+
+    final normQuery = _normalizeText(cleanQuery, strict: strict);
+    for (final acc in _registeredAccounts.values) {
+      if (acc.userId.toUpperCase() == upperId ||
+          _normalizeText(acc.displayName, strict: strict) == normQuery) {
+        return acc;
+      }
+    }
+    return null;
+  }
+
   Future<AccountVerificationResult> verifyAccount(
     String query, {
     bool strict = false,
   }) async {
     await ensureLoaded();
+    await syncFromAccountService();
+
     final cleanQuery = query.trim();
     if (cleanQuery.isEmpty) {
       return const AccountVerificationResult(
@@ -462,25 +699,44 @@ class FriendsChatService {
       );
     }
 
-    final upperId = cleanQuery.toUpperCase();
-    if (_registeredAccounts.containsKey(upperId)) {
+    final localMatch = _findLocalAccount(cleanQuery, strict: strict);
+    if (localMatch != null) {
       return AccountVerificationResult(
         exists: true,
         message: 'تم العثور على الحساب',
-        account: _registeredAccounts[upperId],
+        account: localMatch,
       );
     }
 
-    final normQuery = _normalizeText(cleanQuery, strict: strict);
-    for (final acc in _registeredAccounts.values) {
-      if (_normalizeText(acc.displayName, strict: strict) == normQuery ||
-          acc.userId.toUpperCase() == upperId) {
-        return AccountVerificationResult(
-          exists: true,
-          message: 'تم العثور على الحساب',
-          account: acc,
-        );
-      }
+    final lookupFn = _remoteLookup;
+    if (lookupFn != null) {
+      try {
+        final remoteAccount = await lookupFn(cleanQuery, strict: strict);
+        if (remoteAccount != null) {
+          final id = remoteAccount.userId.trim().toUpperCase();
+          final name = remoteAccount.displayName.trim();
+          if (id.isNotEmpty && name.isNotEmpty) {
+            final merged = _mergeAccountEntry(
+              _registeredAccounts[id],
+              remoteAccount.copyWith(
+                userId: id,
+                displayName: name,
+                source: remoteAccount.source.isNotEmpty
+                    ? remoteAccount.source
+                    : 'remote',
+                lastSyncedIso: DateTime.now().toIso8601String(),
+              ),
+            );
+            _registeredAccounts[id] = merged;
+            await _persist();
+            return AccountVerificationResult(
+              exists: true,
+              message: 'تم العثور على الحساب',
+              account: merged,
+            );
+          }
+        }
+      } catch (_) {}
     }
 
     return const AccountVerificationResult(
@@ -488,10 +744,6 @@ class FriendsChatService {
       message: 'الحساب غير موجود',
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // Friend requests
-  // ---------------------------------------------------------------------------
 
   bool hasPendingRequestTo(String targetUserId) {
     final cleanId = targetUserId.trim().toUpperCase();
@@ -514,14 +766,21 @@ class FriendsChatService {
     required String queryOrId,
   }) async {
     await ensureLoaded();
+    final syncedOwner = await syncFromAccountService();
+    final effectiveOwnerId = ownerUserId.trim().isNotEmpty
+        ? ownerUserId.trim().toUpperCase()
+        : (syncedOwner?.userId ?? '');
+    final effectiveOwnerName = ownerName.trim().isNotEmpty
+        ? ownerName.trim()
+        : (syncedOwner?.displayName ?? 'صاحب الحساب');
+
     final check = await verifyAccount(queryOrId);
     if (!check.exists || check.account == null) {
       return 'الحساب غير موجود';
     }
 
     final target = check.account!;
-    final fromId = ownerUserId.trim().toUpperCase();
-    if (fromId.isNotEmpty && fromId == target.userId) {
+    if (effectiveOwnerId.isNotEmpty && effectiveOwnerId == target.userId) {
       return 'لا يمكنك إرسال طلب صداقة لحسابك نفسه';
     }
     if (_blockedIds.contains(target.userId)) {
@@ -535,8 +794,8 @@ class FriendsChatService {
       0,
       FriendRequestEntry(
         id: 'req_${target.userId}_${DateTime.now().microsecondsSinceEpoch}',
-        fromUserId: fromId.isNotEmpty ? fromId : 'OWNER',
-        fromName: ownerName.trim().isNotEmpty ? ownerName.trim() : 'صاحب الحساب',
+        fromUserId: effectiveOwnerId.isNotEmpty ? effectiveOwnerId : 'OWNER',
+        fromName: effectiveOwnerName,
         toUserId: target.userId,
         toName: target.displayName,
         timestampIso: DateTime.now().toIso8601String(),
@@ -559,10 +818,6 @@ class FriendsChatService {
     return 'لا يوجد طلب صداقة مرسل لهذا الحساب';
   }
 
-  // ---------------------------------------------------------------------------
-  // Blocking
-  // ---------------------------------------------------------------------------
-
   bool isBlocked(String userId) {
     return _blockedIds.contains(userId.trim().toUpperCase());
   }
@@ -584,10 +839,6 @@ class FriendsChatService {
     _blockedIds.remove(cleanId);
     await _persist();
   }
-
-  // ---------------------------------------------------------------------------
-  // Messages
-  // ---------------------------------------------------------------------------
 
   List<ChatMessageEntry> messagesForPair({
     required String ownerUserId,
@@ -661,16 +912,23 @@ class FriendsChatService {
     String? replyToText,
   }) async {
     await ensureLoaded();
+    final syncedOwner = await syncFromAccountService();
     final cleanText = text.trim();
     final targetId = friendUserId.trim().toUpperCase();
-    final myId = ownerUserId.trim().toUpperCase();
-    if (cleanText.isEmpty || targetId.isEmpty) return;
+    final myId = ownerUserId.trim().isNotEmpty
+        ? ownerUserId.trim().toUpperCase()
+        : (syncedOwner?.userId ?? '');
+    final myName = ownerName.trim().isNotEmpty
+        ? ownerName.trim()
+        : (syncedOwner?.displayName ?? 'صاحب الحساب');
+
+    if (cleanText.isEmpty || targetId.isEmpty || myId.isEmpty) return;
     if (_blockedIds.contains(targetId) || _blockedIds.contains(myId)) return;
 
     final entry = ChatMessageEntry(
       id: 'msg_${DateTime.now().microsecondsSinceEpoch}',
       senderId: myId,
-      senderName: ownerName.trim().isNotEmpty ? ownerName.trim() : 'صاحب الحساب',
+      senderName: myName,
       receiverId: targetId,
       text: cleanText,
       timestampIso: DateTime.now().toIso8601String(),
@@ -684,10 +942,6 @@ class FriendsChatService {
     await _persist();
   }
 
-  // ---------------------------------------------------------------------------
-  // Hidden inbox
-  // ---------------------------------------------------------------------------
-
   Future<void> sendToHiddenInbox({
     required String senderId,
     required String senderName,
@@ -698,7 +952,7 @@ class FriendsChatService {
     final cleanText = text.trim();
     final targetId = receiverId.trim().toUpperCase();
     final fromId = senderId.trim().toUpperCase();
-    if (cleanText.isEmpty || targetId.isEmpty) return;
+    if (cleanText.isEmpty || targetId.isEmpty || fromId.isEmpty) return;
     if (_blockedIds.contains(fromId) || _blockedIds.contains(targetId)) return;
 
     final entry = ChatMessageEntry(
@@ -722,7 +976,6 @@ class FriendsChatService {
   }) async {
     await ensureLoaded();
     if (_blockedIds.contains(req.senderId.trim().toUpperCase())) {
-      // Blocked sender — remove silently
       _hiddenInbox.removeWhere((m) => m.id == req.id);
       await _persist();
       return;
@@ -763,10 +1016,6 @@ class FriendsChatService {
   }
 }
 
-// ============================================================================
-// HIDDEN INBOX SCREEN
-// ============================================================================
-
 class HiddenInboxScreen extends StatefulWidget {
   final String ownerUserId;
 
@@ -803,6 +1052,7 @@ class _HiddenInboxScreenState extends State<HiddenInboxScreen> {
 
   Future<void> _load() async {
     await FriendsChatService.instance.ensureLoaded();
+    await FriendsChatService.instance.syncFromAccountService();
     if (mounted) setState(() => _loading = false);
   }
 
@@ -964,10 +1214,6 @@ class _HiddenInboxScreenState extends State<HiddenInboxScreen> {
   }
 }
 
-// ============================================================================
-// ACCOUNT LOOKUP CARD
-// ============================================================================
-
 class AccountLookupCard extends StatefulWidget {
   final String query;
   final String ownerUserId;
@@ -978,7 +1224,7 @@ class AccountLookupCard extends StatefulWidget {
     super.key,
     required this.query,
     this.ownerUserId = '',
-    this.ownerName = 'صاحب الحساب',
+    this.ownerName = '',
     this.onActionFeedback,
   });
 
@@ -995,6 +1241,8 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
   bool _loading = true;
   bool _busy = false;
   String? _statusNote;
+  String _resolvedOwnerId = '';
+  String _resolvedOwnerName = '';
 
   @override
   void initState() {
@@ -1005,12 +1253,22 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
   @override
   void didUpdateWidget(covariant AccountLookupCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.query != widget.query) {
+    if (oldWidget.query != widget.query ||
+        oldWidget.ownerUserId != widget.ownerUserId ||
+        oldWidget.ownerName != widget.ownerName) {
       unawaited(_runLookup());
     }
   }
 
   Future<void> _runLookup() async {
+    final synced = await FriendsChatService.instance.syncFromAccountService();
+    _resolvedOwnerId = widget.ownerUserId.trim().isNotEmpty
+        ? widget.ownerUserId.trim().toUpperCase()
+        : (synced?.userId ?? '');
+    _resolvedOwnerName = widget.ownerName.trim().isNotEmpty
+        ? widget.ownerName.trim()
+        : (synced?.displayName ?? '');
+
     final trimmed = widget.query.trim();
     if (trimmed.isEmpty) {
       if (!mounted) return;
@@ -1052,12 +1310,12 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
       final msg = alreadySent
           ? await FriendsChatService.instance.cancelOutgoingRequest(acc.userId)
           : await FriendsChatService.instance.sendFriendRequestToVerified(
-              ownerUserId: widget.ownerUserId,
-              ownerName: widget.ownerName,
+              ownerUserId: _resolvedOwnerId,
+              ownerName: _resolvedOwnerName,
               queryOrId: acc.userId,
             );
       _emitFeedback(msg);
-    } catch (e) {
+    } catch (_) {
       _emitFeedback('حدث خطأ غير متوقع');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1076,11 +1334,53 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
         await FriendsChatService.instance.blockUser(acc.userId);
         _emitFeedback('تم حظر ${acc.displayName}');
       }
-    } catch (e) {
+    } catch (_) {
       _emitFeedback('حدث خطأ غير متوقع');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Widget _buildAccountAvatar(RegisteredAccountEntry acc) {
+    final initial = acc.displayName.trim().isNotEmpty
+        ? acc.displayName.trim().characters.first
+        : acc.userId.characters.first;
+    final avatarBytes = _tryDecodeAvatarBytes(acc.avatarBase64);
+
+    final fallbackWidget = CircleAvatar(
+      radius: 24,
+      backgroundColor: _royalBlue.withValues(alpha: 0.25),
+      child: Text(
+        initial,
+        style: const TextStyle(
+          color: _cyanAccent,
+          fontWeight: FontWeight.bold,
+          fontSize: 16,
+        ),
+      ),
+    );
+
+    if (avatarBytes == null) {
+      return fallbackWidget;
+    }
+
+    return Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: _cyanAccent.withValues(alpha: 0.5)),
+      ),
+      child: ClipOval(
+        child: Image.memory(
+          avatarBytes,
+          width: 48,
+          height: 48,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallbackWidget,
+        ),
+      ),
+    );
   }
 
   @override
@@ -1143,9 +1443,6 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
     final blocked = FriendsChatService.instance.isBlocked(acc.userId);
     final pendingSent =
         FriendsChatService.instance.hasPendingRequestTo(acc.userId);
-    final initial = acc.displayName.trim().isNotEmpty
-        ? acc.displayName.trim().characters.first
-        : acc.userId.characters.first;
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8),
@@ -1160,18 +1457,7 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: _royalBlue.withValues(alpha: 0.25),
-                child: Text(
-                  initial,
-                  style: const TextStyle(
-                    color: _cyanAccent,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-              ),
+              _buildAccountAvatar(acc),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1291,10 +1577,6 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
   }
 }
 
-// ============================================================================
-// CHAT SCREEN
-// ============================================================================
-
 class FriendChatScreenWidget extends StatefulWidget {
   final Map session;
   final dynamic friend;
@@ -1363,8 +1645,8 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  String _ownerUserId = 'NS-6844';
-  String _ownerName = 'صاحب الحساب';
+  String _ownerUserId = '';
+  String _ownerName = '';
   String _friendUserId = '';
   String _friendName = 'صديق';
   String _openedPin = '';
@@ -1373,13 +1655,11 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   List<ChatMessageEntry> _thread = [];
   ChatMessageEntry? _replyingTo;
   StreamSubscription? _sub;
-  StreamSubscription<Map<String, bool>>? _typingSub;
+  StreamSubscription>? _typingSub;
   bool _friendTyping = false;
   bool _loading = true;
 
-  String get _effectiveOwnerUserId => _ownerUserId.trim().isNotEmpty
-      ? _ownerUserId.trim().toUpperCase()
-      : 'NS-6844';
+  String get _effectiveOwnerUserId => _ownerUserId.trim().toUpperCase();
 
   String get _effectiveOwnerName =>
       _ownerName.trim().isNotEmpty ? _ownerName.trim() : 'صاحب الحساب';
@@ -1410,6 +1690,7 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   }
 
   void _onInputChanged() {
+    if (_effectiveOwnerUserId.isEmpty) return;
     FriendsChatService.instance.setTyping(
       userId: _effectiveOwnerUserId,
       isTyping: _inputCtrl.text.trim().isNotEmpty,
@@ -1419,10 +1700,12 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   @override
   void dispose() {
     _inputCtrl.removeListener(_onInputChanged);
-    FriendsChatService.instance.setTyping(
-      userId: _effectiveOwnerUserId,
-      isTyping: false,
-    );
+    if (_effectiveOwnerUserId.isNotEmpty) {
+      FriendsChatService.instance.setTyping(
+        userId: _effectiveOwnerUserId,
+        isTyping: false,
+      );
+    }
     _sub?.cancel();
     _typingSub?.cancel();
     _inputCtrl.dispose();
@@ -1529,6 +1812,11 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
 
   Future<void> _initStore() async {
     await FriendsChatService.instance.ensureLoaded();
+    final synced = await FriendsChatService.instance.syncFromAccountService();
+    if (synced != null) {
+      if (_ownerUserId.isEmpty) _ownerUserId = synced.userId;
+      if (_ownerName.isEmpty) _ownerName = synced.displayName;
+    }
     if (!mounted) return;
     setState(() => _loading = false);
     _refreshThread();
@@ -1645,10 +1933,12 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
     final replyText = _replyingTo?.text;
 
     _inputCtrl.clear();
-    FriendsChatService.instance.setTyping(
-      userId: _effectiveOwnerUserId,
-      isTyping: false,
-    );
+    if (_effectiveOwnerUserId.isNotEmpty) {
+      FriendsChatService.instance.setTyping(
+        userId: _effectiveOwnerUserId,
+        isTyping: false,
+      );
+    }
     if (mounted) setState(() => _replyingTo = null);
 
     await FriendsChatService.instance.sendDirectMessage(
@@ -1714,6 +2004,14 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                 upperBlockedList.contains(_effectiveFriendUserId));
     final canChat = _messagesAllowed && !blockedNow;
 
+    final subtitleText = _friendTyping
+        ? 'يكتب الآن...'
+        : (_effectiveFriendUserId.isNotEmpty && _effectiveOwnerUserId.isNotEmpty
+            ? '$_effectiveFriendUserId - $_effectiveOwnerUserId'
+            : (_effectiveFriendUserId.isNotEmpty
+                ? _effectiveFriendUserId
+                : _effectiveOwnerUserId));
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -1732,17 +2030,14 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              Text(
-                _friendTyping
-                    ? 'يكتب الآن...'
-                    : (_effectiveFriendUserId.isNotEmpty
-                        ? '$_effectiveFriendUserId • $_effectiveOwnerUserId'
-                        : _effectiveOwnerUserId),
-                style: const TextStyle(
-                  color: _cyanAccent,
-                  fontSize: 11,
+              if (subtitleText.isNotEmpty)
+                Text(
+                  subtitleText,
+                  style: const TextStyle(
+                    color: _cyanAccent,
+                    fontSize: 11,
+                  ),
                 ),
-              ),
             ],
           ),
           actions: [
