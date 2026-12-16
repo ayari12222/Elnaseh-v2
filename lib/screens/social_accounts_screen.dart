@@ -50,14 +50,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _lookupBannerError = false;
   bool _loading = true;
   bool _lookupBusy = false;
+  Timer? _bannerTimer;
 
-  final List> _friends = >[];
-  final List> _friendRequests =
-      >[];
-  final List<String> _blocked = <String>[];
-  final Map<String, List>> _messagesByPeer =
-      <String, List>>{};
+  // ✅ أنواع صحيحة
+  final List<Map<String, dynamic>> _friends = [];
+  final List<Map<String, dynamic>> _friendRequests = [];
+  final List<Map<String, String>> _blocked = []; // {id, name}
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
   String _visibilityMode = 'all';
+
+  // Stream subscriptions
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
 
   @override
   void initState() {
@@ -76,6 +80,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   @override
   void dispose() {
+    _bannerTimer?.cancel();
+    _requestsSub?.cancel();
+    _incomingReqSub?.cancel();
     _tabController.dispose();
     _searchCtrl.dispose();
     _quickAddCtrl.dispose();
@@ -84,6 +91,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Future<File> _friendsJsonFile() async {
     final dir = await getApplicationDocumentsDirectory();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
     return File('${dir.path}/elnaseh_friends.json');
   }
 
@@ -155,21 +165,29 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   void _setLookupNotice(String msg, {bool isError = false}) {
+    _bannerTimer?.cancel();
     if (!mounted) return;
     setState(() {
       _lookupBanner = msg;
       _lookupBannerError = isError;
     });
+    _bannerTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _lookupBanner = null);
+    });
   }
 
+  // ✅ الحظر يطابق بالاسم والمعرّف
   bool _isBlockedLocally(String name, String id) {
     final nKey = _normKey(name);
     final iKey = _normKey(id);
-    return _blocked.any((b) {
-      final bKey = _normKey(b);
-      return (nKey.isNotEmpty && bKey == nKey) ||
-          (iKey.isNotEmpty && bKey == iKey);
-    });
+    if (nKey.isEmpty && iKey.isEmpty) return false;
+    for (final b in _blocked) {
+      final bName = _normKey(b['name'] ?? '');
+      final bId = _normKey(b['id'] ?? '');
+      if (nKey.isNotEmpty && (bName == nKey || bId == nKey)) return true;
+      if (iKey.isNotEmpty && (bName == iKey || bId == iKey)) return true;
+    }
+    return false;
   }
 
   bool _isFriendRadarOpenForMe(Map<String, dynamic> friend) {
@@ -236,9 +254,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           final peerMode =
               (data['radarVisibilityMode'] ?? 'all').toString().trim();
           final rawAllowedIds = data['allowedRadarFriendIds'];
-          final allowedIds = (rawAllowedIds is Iterable ? rawAllowedIds : const [])
-              .map((e) => e.toString().trim().toUpperCase())
-              .toSet();
+          final allowedIds =
+              (rawAllowedIds is Iterable ? rawAllowedIds : const [])
+                  .map((e) => e.toString().trim().toUpperCase())
+                  .toSet();
           final rawAllowedNames = data['allowedRadarFriendNames'];
           final allowedNames =
               (rawAllowedNames is Iterable ? rawAllowedNames : const [])
@@ -300,11 +319,32 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _visibilityMode =
           (prefs.getString('radarVisibilityMode') ?? 'all').trim();
 
-      _blocked
-        ..clear()
-        ..addAll((prefs.getStringList('elnaseh_blocked_users_v1') ?? [])
-            .map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty));
+      // ✅ تحميل المحظورين كـ Map
+      _blocked.clear();
+      final rawBlocked = prefs.getString('elnaseh_blocked_users_v2');
+      if (rawBlocked != null && rawBlocked.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawBlocked);
+          if (decoded is Iterable) {
+            for (final m in decoded) {
+              if (m is Map) {
+                final name = (m['name'] ?? '').toString().trim();
+                final id = (m['id'] ?? '').toString().trim();
+                if (name.isEmpty && id.isEmpty) continue;
+                _blocked.add({'name': name, 'id': id});
+              }
+            }
+          }
+        } catch (_) {}
+      } else {
+        // ترحيل النسخة القديمة
+        final legacy = prefs.getStringList('elnaseh_blocked_users_v1') ?? [];
+        for (final b in legacy) {
+          final label = b.toString().trim();
+          if (label.isEmpty) continue;
+          _blocked.add({'name': label, 'id': ''});
+        }
+      }
 
       final openRadar =
           (prefs.getStringList('elnaseh_radar_open_friends_v1') ?? [])
@@ -392,6 +432,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
+      // الطلبات المحلية (المرسلة والصادرة)
       final rawRequests = prefs.getString('elnaseh_friend_requests_v1');
       _friendRequests.clear();
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
@@ -413,7 +454,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType()
+                  .whereType<Map>()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -429,9 +470,52 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       await _refreshPeerRadarStatuses();
       await _persistAndSync(syncCloud: false);
+
+      // ✅ بدء الاستماع للطلبات الواردة
+      _startIncomingRequestsListener();
     } catch (_) {}
 
     if (mounted) setState(() => _loading = false);
+  }
+
+  // ✅ الاستماع لطلبات الصداقة الواردة من Firestore
+  void _startIncomingRequestsListener() {
+    final docKey = _normKey(_accountName);
+    if (docKey.isEmpty) return;
+    _incomingReqSub?.cancel();
+    _incomingReqSub = FirebaseFirestore.instance
+        .collection('elnaseh_usernames')
+        .doc(docKey)
+        .collection('friend_requests')
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      bool changed = false;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final fromId = (data['fromId'] ?? '').toString().trim().toUpperCase();
+        final fromName = (data['fromName'] ?? '').toString().trim();
+        if (fromName.isEmpty && fromId.isEmpty) continue;
+        if (_isBlockedLocally(fromName, fromId)) continue;
+
+        final exists = _friendRequests.any((r) =>
+            _normKey((r['name'] ?? '').toString()) == _normKey(fromName) ||
+            (fromId.isNotEmpty &&
+                (r['id'] ?? '').toString().toUpperCase() == fromId));
+        if (!exists) {
+          _friendRequests.add({
+            'id': fromId,
+            'name': fromName,
+            'outgoing': false,
+          });
+          changed = true;
+        }
+      }
+      if (changed) {
+        setState(() {});
+        unawaited(_persistAndSync(syncCloud: false));
+      }
+    }, onError: (_) {});
   }
 
   Future<void> _persistAndSync({bool syncCloud = true}) async {
@@ -466,7 +550,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setStringList('elnaseh_friends_list_v1', names);
       await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
       await prefs.setStringList('allowedRadarFriendIds', allowedIds);
-      await prefs.setStringList('elnaseh_blocked_users_v1', _blocked);
+      // ✅ حفظ المحظورين كـ JSON (name+id)
+      await prefs.setString(
+          'elnaseh_blocked_users_v2', jsonEncode(_blocked));
       await prefs.setString(
           'elnaseh_friend_requests_v1', jsonEncode(_friendRequests));
       await prefs.setString(
@@ -524,7 +610,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'allowedRadarFriendIds': allowedIds,
             'allowedRadarFriendNames':
                 openNames.map((e) => _normKey(e)).toList(),
-            'blockedUsers': _blocked.map((e) => _normKey(e)).toList(),
+            // ✅ نحفظ المحظورين بالاسم والمعرّف
+            'blockedUsers': _blocked
+                .expand((b) => [
+                      if ((b['name'] ?? '').isNotEmpty) _normKey(b['name']!),
+                      if ((b['id'] ?? '').isNotEmpty) _normKey(b['id']!),
+                    ])
+                .toList(),
             'sosFriendIds': sosIds,
             'ddmFriendIds': ddmIds,
             'updatedAt': FieldValue.serverTimestamp(),
@@ -534,7 +626,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
-  Future?> _findRealAccountByQuery(
+  Future<Map<String, dynamic>?> _findRealAccountByQuery(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
@@ -629,6 +721,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return null;
   }
 
+  // ✅ إرسال رسالة عبر Firestore + محلي
   Future<void> _openPeerChatSheet({
     required String peerName,
     required String peerId,
@@ -643,6 +736,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final key = _peerThreadKey(name: cleanName, id: cleanId);
     final inputCtrl = TextEditingController();
 
+    // threadId ثابت بين الطرفين
+    final pair = [_accountId.trim().toUpperCase(), cleanId]..sort();
+    final threadId = pair.join('_');
+
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? chatSub;
+    final List<Map<String, dynamic>> liveMessages = [];
+    final bool canUseCloud = cleanId.isNotEmpty && _accountId.isNotEmpty;
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -652,9 +753,32 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalCtx, setModalState) {
-          final thread = List>.from(
-            _messagesByPeer[key] ?? const >[],
-          );
+          // نبدأ الاستماع مرة واحدة
+          if (canUseCloud && chatSub == null) {
+            chatSub = FirebaseFirestore.instance
+                .collection('elnaseh_chats')
+                .doc(threadId)
+                .collection('messages')
+                .orderBy('createdAt', descending: false)
+                .snapshots()
+                .listen((snap) {
+              liveMessages.clear();
+              for (final d in snap.docs) {
+                final m = d.data();
+                liveMessages.add({
+                  'text': (m['text'] ?? '').toString(),
+                  'fromId': (m['fromId'] ?? '').toString(),
+                  'fromName': (m['fromName'] ?? '').toString(),
+                  'time': (m['timeLabel'] ?? '').toString(),
+                });
+              }
+              if (modalCtx.mounted) setModalState(() {});
+            }, onError: (_) {});
+          }
+
+          final localThread =
+              List<Map<String, dynamic>>.from(_messagesByPeer[key] ?? const []);
+          final thread = canUseCloud ? liveMessages : localThread;
 
           Future<void> sendNow() async {
             final text = inputCtrl.text.trim();
@@ -670,6 +794,24 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               'fromName': _accountName,
               'time': TimeOfDay.now().format(context),
             };
+
+            if (canUseCloud) {
+              try {
+                await FirebaseFirestore.instance
+                    .collection('elnaseh_chats')
+                    .doc(threadId)
+                    .collection('messages')
+                    .add({
+                  'text': text,
+                  'fromId': _accountId,
+                  'fromName': _accountName,
+                  'timeLabel': entry['time'],
+                  'createdAt': FieldValue.serverTimestamp(),
+                }).timeout(const Duration(seconds: 5));
+              } catch (_) {}
+            }
+
+            // نحفظ محلياً أيضاً (نسخة احتياطية/للمحادثات بدون id)
             setState(() {
               _messagesByPeer.putIfAbsent(key, () => []).add(entry);
             });
@@ -731,7 +873,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   ),
                   const SizedBox(height: 10),
                   Container(
-                    height: 190,
+                    height: 220,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: _bgDark,
@@ -754,34 +896,46 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                                 const SizedBox(height: 6),
                             itemBuilder: (_, idx) {
                               final m = thread[idx];
-                              return Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _accentBlue.withOpacity(0.16),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      (m['text'] ?? '').toString(),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12.5,
+                              final fromMe = (m['fromId'] ?? '')
+                                      .toString()
+                                      .toUpperCase() ==
+                                  _accountId.toUpperCase();
+                              return Align(
+                                alignment: fromMe
+                                    ? Alignment.centerLeft
+                                    : Alignment.centerRight,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: fromMe
+                                        ? _accentBlue.withOpacity(0.24)
+                                        : _accentCyan.withOpacity(0.16),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (m['text'] ?? '').toString(),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12.5,
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      (m['time'] ?? '').toString(),
-                                      style: const TextStyle(
-                                        color: Colors.white54,
-                                        fontSize: 10,
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        (m['time'] ?? '').toString(),
+                                        style: const TextStyle(
+                                          color: Colors.white54,
+                                          fontSize: 10,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               );
                             },
@@ -839,6 +993,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         },
       ),
     );
+    await chatSub?.cancel();
     inputCtrl.dispose();
   }
 
@@ -1004,28 +1159,65 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               (r['id'] ?? '').toString().toUpperCase() == resolvedId),
     );
 
-    if (!existsReq) {
-      setState(() {
-        _friendRequests.add({
-          'id': resolvedId,
-          'name': resolvedName,
-          'outgoing': true,
-        });
-      });
-      _quickAddCtrl.clear();
-      await _persistAndSync(syncCloud: false);
-      _setLookupNotice('تم إرسال طلب صداقة إلى $resolvedName');
+    if (existsReq) {
+      _setLookupNotice('يوجد طلب صداقة بالفعل مع هذا الحساب');
+      return;
     }
+
+    // ✅ إرسال فعلي عبر Firestore
+    final targetDocKey = _normKey(resolvedName);
+    if (targetDocKey.isNotEmpty && _accountId.isNotEmpty) {
+      try {
+        await FirebaseFirestore.instance
+            .collection('elnaseh_usernames')
+            .doc(targetDocKey)
+            .collection('friend_requests')
+            .doc(_accountId)
+            .set({
+          'fromId': _accountId,
+          'fromName': _accountName,
+          'createdAt': FieldValue.serverTimestamp(),
+        }).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+
+    setState(() {
+      _friendRequests.add({
+        'id': resolvedId,
+        'name': resolvedName,
+        'outgoing': true,
+      });
+    });
+    _quickAddCtrl.clear();
+    await _persistAndSync(syncCloud: false);
+    _setLookupNotice('تم إرسال طلب صداقة إلى $resolvedName');
   }
 
   Future<void> _acceptFriendRequest(Map<String, dynamic> req) async {
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
-    if (name.isEmpty) return;
+    if (name.isEmpty && id.isEmpty) return;
+
+    // ✅ حذف الطلب من Firestore أيضاً
+    final myDocKey = _normKey(_accountName);
+    final fromDocId = id.isNotEmpty ? id : _normKey(name);
+    if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
+      try {
+        await FirebaseFirestore.instance
+            .collection('elnaseh_usernames')
+            .doc(myDocKey)
+            .collection('friend_requests')
+            .doc(fromDocId)
+            .delete()
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
 
     setState(() {
       _friendRequests.remove(req);
-      _blocked.removeWhere((b) => _normKey(b) == _normKey(name));
+      _blocked.removeWhere((b) =>
+          _normKey(b['name'] ?? '') == _normKey(name) ||
+          (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
       final exists = _friends.any(
         (f) =>
             _normKey((f['name'] ?? '').toString()) == _normKey(name) ||
@@ -1050,12 +1242,47 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _rejectFriendRequest(Map<String, dynamic> req) async {
+    final outgoing = req['outgoing'] == true;
+    final name = (req['name'] ?? '').toString().trim();
+    final id = (req['id'] ?? '').toString().trim().toUpperCase();
+
+    // حذف من Firestore (سواء كان وارداً لي أو صادراً مني)
+    try {
+      if (outgoing) {
+        // أنا مرسل: أحذف طلبي من collection الطرف الآخر
+        final targetKey = _normKey(name);
+        if (targetKey.isNotEmpty && _accountId.isNotEmpty) {
+          await FirebaseFirestore.instance
+              .collection('elnaseh_usernames')
+              .doc(targetKey)
+              .collection('friend_requests')
+              .doc(_accountId)
+              .delete()
+              .timeout(const Duration(seconds: 4));
+        }
+      } else {
+        // وارد إليّ: أحذفه من مجموعتي
+        final myDocKey = _normKey(_accountName);
+        final fromDocId = id.isNotEmpty ? id : _normKey(name);
+        if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
+          await FirebaseFirestore.instance
+              .collection('elnaseh_usernames')
+              .doc(myDocKey)
+              .collection('friend_requests')
+              .doc(fromDocId)
+              .delete()
+              .timeout(const Duration(seconds: 4));
+        }
+      }
+    } catch (_) {}
+
     setState(() {
       _friendRequests.remove(req);
     });
     await _persistAndSync(syncCloud: false);
   }
 
+  // ✅ لا نغيّر _visibilityMode تلقائياً
   Future<void> _toggleAllow(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1068,9 +1295,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
     final nextState = !(bound['radarOpen'] == true);
     setState(() {
-      if (_visibilityMode != 'selected') {
-        _visibilityMode = 'selected';
-      }
       bound['radarOpen'] = nextState;
     });
     await _persistAndSync();
@@ -1087,6 +1311,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     if (_isBlockedLocally(name, id) || bound['friendBlockedMe'] == true) {
       _setLookupNotice('ارفع الحظر أولاً لتفعيل DDM', isError: true);
+      return;
+    }
+    if (id.isEmpty) {
+      _setLookupNotice('لا يمكن تفعيل DDM بدون معرّف حساب', isError: true);
       return;
     }
     final currentlyOn = bound['deadManSwitchEnabled'] == true;
@@ -1132,9 +1360,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       bound['sosEnabled'] = false;
       bound['deadManSwitchEnabled'] = false;
       _friends.removeAt(idx);
-      if (label.isNotEmpty &&
-          !_blocked.any((b) => _normKey(b) == _normKey(label))) {
-        _blocked.add(label);
+      // ✅ نحفظ الاسم والمعرّف معاً
+      final already = _blocked.any((b) =>
+          _normKey(b['name'] ?? '') == _normKey(name) ||
+          (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
+      if (!already && (name.isNotEmpty || id.isNotEmpty)) {
+        _blocked.add({'name': name, 'id': id});
       }
     });
     await _persistAndSync();
@@ -1143,16 +1374,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  Future<void> _unblockUser(String name) async {
+  Future<void> _unblockUser(Map<String, String> entry) async {
+    final name = (entry['name'] ?? '').toString().trim();
+    final id = (entry['id'] ?? '').toString().trim();
     setState(() {
-      _blocked.removeWhere((b) => _normKey(b) == _normKey(name));
+      _blocked.removeWhere((b) =>
+          _normKey(b['name'] ?? '') == _normKey(name) &&
+          _normKey(b['id'] ?? '') == _normKey(id));
+      final displayName = name.isNotEmpty ? name : id;
+      if (displayName.isEmpty) return;
       final exists = _friends.any(
-        (f) => _normKey((f['name'] ?? '').toString()) == _normKey(name),
+        (f) =>
+            _normKey((f['name'] ?? '').toString()) == _normKey(displayName) ||
+            (id.isNotEmpty &&
+                (f['id'] ?? '').toString().toUpperCase() == id.toUpperCase()),
       );
-      if (!exists && name.trim().isNotEmpty) {
+      if (!exists) {
         _friends.add({
-          'id': '',
-          'name': name.trim(),
+          'id': id, // ✅ نحتفظ بالمعرّف
+          'name': displayName,
           'radarOpen': false,
           'friendAllowedMe': true,
           'friendBlockedMe': false,
@@ -1163,7 +1403,24 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
     await _refreshPeerRadarStatuses();
     await _persistAndSync();
-    _setLookupNotice('تم فك الحظر عن $name');
+    _setLookupNotice('تم فك الحظر عن ${name.isNotEmpty ? name : id}');
+  }
+
+  Future<void> _changeVisibilityMode(String mode) async {
+    setState(() => _visibilityMode = mode);
+    await _persistAndSync();
+    _setLookupNotice('تم تغيير وضع الظهور إلى: ${_visibilityLabel(mode)}');
+  }
+
+  String _visibilityLabel(String mode) {
+    switch (mode) {
+      case 'none':
+        return 'لا أحد';
+      case 'selected':
+        return 'المحددون فقط';
+      default:
+        return 'الجميع';
+    }
   }
 
   Widget _buildAvatarBadge(String label, {Color borderColor = _accentCyan}) {
@@ -1205,6 +1462,42 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           fontSize: 11,
           fontWeight: FontWeight.bold,
         ),
+      ),
+    );
+  }
+
+  Widget _buildVisibilitySelector() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+      child: Row(
+        children: [
+          const Text(
+            'الظهور على الرادار:',
+            style: TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SegmentedButton<String>(
+              style: SegmentedButton.styleFrom(
+                backgroundColor: _cardDark,
+                foregroundColor: Colors.white70,
+                selectedForegroundColor: Colors.white,
+                selectedBackgroundColor: _accentCyan.withOpacity(0.28),
+                side: const BorderSide(color: Colors.white24),
+                textStyle: const TextStyle(fontSize: 11.5),
+                visualDensity: VisualDensity.compact,
+              ),
+              segments: const [
+                ButtonSegment(value: 'all', label: Text('الجميع')),
+                ButtonSegment(value: 'selected', label: Text('محددون')),
+                ButtonSegment(value: 'none', label: Text('لا أحد')),
+              ],
+              selected: {_visibilityMode},
+              onSelectionChanged: (s) =>
+                  unawaited(_changeVisibilityMode(s.first)),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1328,7 +1621,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ),
                     ),
                     onPressed: () => unawaited(_blockFriend(item)),
-                    icon: const Icon(Icons.block, size: 15, color: _accentRed),
+                    icon:
+                        const Icon(Icons.block, size: 15, color: _accentRed),
                     label: const Text(
                       'حظر',
                       style: TextStyle(
@@ -1479,7 +1773,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     ),
                     if (id.isNotEmpty)
                       Text(
-                        outgoing ? '$id • طلب صداقة مرسل' : '$id • طلب صداقة وارد',
+                        outgoing
+                            ? '$id • طلب صداقة مرسل'
+                            : '$id • طلب صداقة وارد',
                         style: const TextStyle(
                           color: _accentCyan,
                           fontSize: 11.5,
@@ -1492,8 +1788,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _accentBlue,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
@@ -1509,8 +1805,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   side: const BorderSide(color: _accentRed),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -1518,7 +1814,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 onPressed: () => unawaited(_rejectFriendRequest(req)),
                 child: Text(
                   outgoing ? 'إلغاء' : 'رفض',
-                  style: const TextStyle(color: _accentRed, fontSize: 11.5),
+                  style:
+                      const TextStyle(color: _accentRed, fontSize: 11.5),
                 ),
               ),
             ],
@@ -1530,9 +1827,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Widget _buildBlockedList() {
     final q = _searchQuery.trim();
-    final items = _blocked
-        .where((b) => q.isEmpty || _rankMatch(query: q, name: b, id: b) >= 0)
-        .toList();
+    final items = _blocked.where((b) {
+      if (q.isEmpty) return true;
+      final name = (b['name'] ?? '');
+      final id = (b['id'] ?? '');
+      return _rankMatch(query: q, name: name, id: id) >= 0;
+    }).toList();
 
     if (items.isEmpty) {
       return const Center(
@@ -1548,7 +1848,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final name = items[idx];
+        final b = items[idx];
+        final name = (b['name'] ?? '').toString();
+        final id = (b['id'] ?? '').toString();
+        final label = name.isNotEmpty ? name : id;
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
@@ -1558,16 +1861,29 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
           child: Row(
             children: [
-              _buildAvatarBadge(name, borderColor: _accentRed),
+              _buildAvatarBadge(label, borderColor: _accentRed),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  name,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (id.isNotEmpty)
+                      Text(
+                        id,
+                        style: const TextStyle(
+                          color: _accentCyan,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                  ],
                 ),
               ),
               OutlinedButton(
@@ -1577,7 +1893,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                onPressed: () => unawaited(_unblockUser(name)),
+                onPressed: () => unawaited(_unblockUser(b)),
                 child: const Text(
                   'فك الحظر',
                   style: TextStyle(
@@ -1654,7 +1970,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
         ),
         body: _loading
-            ? const Center(child: CircularProgressIndicator(color: _accentCyan))
+            ? const Center(
+                child: CircularProgressIndicator(color: _accentCyan))
             : Column(
                 children: [
                   SingleChildScrollView(
@@ -1679,12 +1996,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ],
                     ),
                   ),
+                  _buildVisibilitySelector(),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
                     child: TextField(
                       controller: _searchCtrl,
                       onChanged: (v) => setState(() => _searchQuery = v),
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         isDense: true,
                         hintText: 'بحث بالاسم أو المعرّف...',
@@ -1724,8 +2043,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                                 color: Colors.white, fontSize: 13),
                             decoration: InputDecoration(
                               isDense: true,
-                              hintText: 'إرسال طلب صداقة (اسم أو معرّف)...',
-                              hintStyle: const TextStyle(color: Colors.white38),
+                              hintText:
+                                  'إرسال طلب صداقة (اسم أو معرّف)...',
+                              hintStyle:
+                                  const TextStyle(color: Colors.white38),
                               filled: true,
                               fillColor: _cardDark,
                               border: OutlineInputBorder(
