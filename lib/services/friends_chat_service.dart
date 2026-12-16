@@ -9,6 +9,10 @@ import 'package:path_provider/path_provider.dart';
 
 import 'account_service.dart';
 
+class SecurityConfig {
+  static const int maxAvatarBytes = 2 * 1024 * 1024;
+}
+
 typedef RemoteAccountLookup = Future<RegisteredAccountEntry?> Function(
   String query, {
   bool strict,
@@ -292,12 +296,13 @@ class FriendsChatService {
 
   static const String _storeFileName = 'elnaseh_friends_chat_store.json';
 
-  final StreamController _changesController = StreamController.broadcast();
-  Stream get onChanges => _changesController.stream;
+  final StreamController<void> _changesController =
+      StreamController<void>.broadcast();
+  Stream<void> get onChanges => _changesController.stream;
 
-  final StreamController> _typingController =
-      StreamController>.broadcast();
-  Stream> get typingStream => _typingController.stream;
+  final StreamController<Map<String, bool>> _typingController =
+      StreamController<Map<String, bool>>.broadcast();
+  Stream<Map<String, bool>> get typingStream => _typingController.stream;
 
   final Map<String, bool> _typingState = {};
   final List<ChatMessageEntry> _messages = [];
@@ -601,7 +606,7 @@ class FriendsChatService {
   }
 
   Future<void> syncKnownAccounts(
-    Iterable> accounts, {
+    Iterable<Map<String, dynamic>> accounts, {
     String defaultSource = 'mesh',
   }) async {
     await ensureLoaded();
@@ -1032,7 +1037,7 @@ class _HiddenInboxScreenState extends State<HiddenInboxScreen> {
   static const Color _royalBlue = Color(0xFF1E88E5);
   static const Color _cyanAccent = Color(0xFF00E5FF);
 
-  StreamSubscription? _sub;
+  StreamSubscription<void>? _sub;
   bool _loading = true;
 
   @override
@@ -1261,6 +1266,7 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
   }
 
   Future<void> _runLookup() async {
+    if (!mounted) return;
     final synced = await FriendsChatService.instance.syncFromAccountService();
     _resolvedOwnerId = widget.ownerUserId.trim().isNotEmpty
         ? widget.ownerUserId.trim().toUpperCase()
@@ -1578,7 +1584,7 @@ class _AccountLookupCardState extends State<AccountLookupCard> {
 }
 
 class FriendChatScreenWidget extends StatefulWidget {
-  final Map session;
+  final Map<String, dynamic> session;
   final dynamic friend;
   final String? ownerUserId;
   final String? ownerName;
@@ -1609,7 +1615,7 @@ class FriendChatScreenWidget extends StatefulWidget {
 
 Widget FriendsChatScreen({
   Key? key,
-  Map session = const {},
+  Map<String, dynamic> session = const {},
   dynamic friend,
   String? ownerUserId,
   String? ownerName,
@@ -1654,8 +1660,8 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
 
   List<ChatMessageEntry> _thread = [];
   ChatMessageEntry? _replyingTo;
-  StreamSubscription? _sub;
-  StreamSubscription>? _typingSub;
+  StreamSubscription<void>? _sub;
+  StreamSubscription<Map<String, bool>>? _typingSub;
   bool _friendTyping = false;
   bool _loading = true;
 
