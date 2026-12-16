@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
@@ -13,16 +14,110 @@ import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
+import 'services/friends_chat_service.dart';
 import 'services/trusted_chat_service.dart';
 
 late final MeshNetwork meshNetwork;
+
+Future<void> _publishPublicProfileToFirebase(dynamic account) async {
+  try {
+    final userId = (account.userId ?? '').toString().trim().toUpperCase();
+    final displayName = (account.displayName ?? '').toString().trim();
+    if (userId.isEmpty || displayName.isEmpty) return;
+
+    final avatarBase64 = (account.avatarBase64 ?? '').toString().trim();
+    await FirebaseFirestore.instance
+        .collection('accounts')
+        .doc(userId)
+        .set(
+      {
+        'userId': userId,
+        'displayName': displayName,
+        'avatarBase64': avatarBase64,
+        'updatedAt': FieldValue.serverTimestamp(),
+      },
+      SetOptions(merge: true),
+    );
+  } catch (e) {
+    debugPrint('Firebase publish profile error: $e');
+  }
+}
+
+void _bindFriendsChatToFirebase({
+  String collectionName = 'accounts',
+}) {
+  final firestore = FirebaseFirestore.instance;
+
+  FriendsChatService.instance.configureRemoteDirectory(
+    lookup: (String query, {bool strict = false}) async {
+      final clean = query.trim();
+      if (clean.isEmpty) return null;
+
+      final upperId = clean.toUpperCase();
+      final docSnap =
+          await firestore.collection(collectionName).doc(upperId).get();
+      if (docSnap.exists && docSnap.data() != null) {
+        final data = Map<String, dynamic>.from(docSnap.data()!);
+        data['userId'] =
+            (data['userId'] ?? docSnap.id).toString().trim().toUpperCase();
+        final entry = RegisteredAccountEntry.fromJson(data);
+        if (entry != null) return entry;
+      }
+
+      final byIdQuery = await firestore
+          .collection(collectionName)
+          .where('userId', isEqualTo: upperId)
+          .limit(1)
+          .get();
+      if (byIdQuery.docs.isNotEmpty) {
+        final doc = byIdQuery.docs.first;
+        final data = Map<String, dynamic>.from(doc.data());
+        data['userId'] =
+            (data['userId'] ?? doc.id).toString().trim().toUpperCase();
+        final entry = RegisteredAccountEntry.fromJson(data);
+        if (entry != null) return entry;
+      }
+
+      final byNameQuery = await firestore
+          .collection(collectionName)
+          .where('displayName', isEqualTo: clean)
+          .limit(1)
+          .get();
+      if (byNameQuery.docs.isNotEmpty) {
+        final doc = byNameQuery.docs.first;
+        final data = Map<String, dynamic>.from(doc.data());
+        data['userId'] =
+            (data['userId'] ?? doc.id).toString().trim().toUpperCase();
+        final entry = RegisteredAccountEntry.fromJson(data);
+        if (entry != null) return entry;
+      }
+
+      return null;
+    },
+    sync: () async {
+      final snap = await firestore.collection(collectionName).get();
+      final result = <RegisteredAccountEntry>[];
+      for (final doc in snap.docs) {
+        final data = Map<String, dynamic>.from(doc.data());
+        data['userId'] =
+            (data['userId'] ?? doc.id).toString().trim().toUpperCase();
+        final entry = RegisteredAccountEntry.fromJson(data);
+        if (entry != null) {
+          result.add(entry);
+        }
+      }
+      return result;
+    },
+  );
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   try {
     await Firebase.initializeApp();
-    debugPrint('Firebase initialized successfully');
+    _bindFriendsChatToFirebase();
+    debugPrint('Firebase initialized and bound successfully');
   } catch (e) {
     debugPrint('Firebase initialization error: $e');
   }
@@ -39,6 +134,7 @@ Future<void> main() async {
   );
 
   await AccountService.instance.loadExistingAccount();
+  await FriendsChatService.instance.syncFromAccountService();
 
   runApp(const ElnasehApp());
 }
@@ -116,6 +212,9 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   }
 
   Future<void> _activateAccount(dynamic account) async {
+    await FriendsChatService.instance.syncFromAccountService();
+    unawaited(_publishPublicProfileToFirebase(account));
+
     if (!_meshStarted) {
       _meshStarted = true;
       try {
