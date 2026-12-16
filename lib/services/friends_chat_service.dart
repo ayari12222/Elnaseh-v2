@@ -6,6 +6,131 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum MessageStatus {
+  sending,
+  sent,
+  delivered,
+  read,
+}
+
+MessageStatus _parseMessageStatus(dynamic raw) {
+  final val = (raw ?? '').toString().trim().toLowerCase();
+  switch (val) {
+    case 'sending':
+      return MessageStatus.sending;
+    case 'delivered':
+      return MessageStatus.delivered;
+    case 'read':
+      return MessageStatus.read;
+    case 'sent':
+    default:
+      return MessageStatus.sent;
+  }
+}
+
+String messageStatusLabel(MessageStatus status) {
+  switch (status) {
+    case MessageStatus.sending:
+      return '⏳ جاري الإرسال';
+    case MessageStatus.sent:
+      return '✓ تم الإرسال';
+    case MessageStatus.delivered:
+      return '✓✓ تم التسليم';
+    case MessageStatus.read:
+      return '✓✓ تمت القراءة';
+  }
+}
+
+// ============================================================================
+// MODELS
+// ============================================================================
+
+class RegisteredAccountEntry {
+  final String userId;
+  final String displayName;
+
+  const RegisteredAccountEntry({
+    required this.userId,
+    required this.displayName,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'userId': userId,
+        'displayName': displayName,
+      };
+
+  static RegisteredAccountEntry? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final id =
+        (raw['userId'] ?? raw['id'] ?? '').toString().trim().toUpperCase();
+    final name = (raw['displayName'] ?? raw['name'] ?? '').toString().trim();
+    if (id.isEmpty || name.isEmpty) return null;
+    return RegisteredAccountEntry(userId: id, displayName: name);
+  }
+}
+
+class FriendRequestEntry {
+  final String id;
+  final String fromUserId;
+  final String fromName;
+  final String toUserId;
+  final String toName;
+  final String timestampIso;
+
+  const FriendRequestEntry({
+    required this.id,
+    required this.fromUserId,
+    required this.fromName,
+    required this.toUserId,
+    required this.toName,
+    required this.timestampIso,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'fromUserId': fromUserId,
+        'fromName': fromName,
+        'toUserId': toUserId,
+        'toName': toName,
+        'timestampIso': timestampIso,
+      };
+
+  static FriendRequestEntry? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final fromId = (raw['fromUserId'] ?? '').toString().trim().toUpperCase();
+    final toId = (raw['toUserId'] ?? '').toString().trim().toUpperCase();
+    if (fromId.isEmpty || toId.isEmpty) return null;
+    final id = (raw['id'] ?? '').toString().trim();
+    return FriendRequestEntry(
+      id: id.isNotEmpty
+          ? id
+          : 'req_${fromId}_${toId}_${DateTime.now().microsecondsSinceEpoch}',
+      fromUserId: fromId,
+      fromName: (raw['fromName'] ?? fromId).toString().trim(),
+      toUserId: toId,
+      toName: (raw['toName'] ?? toId).toString().trim(),
+      timestampIso:
+          (raw['timestampIso'] ?? DateTime.now().toIso8601String()).toString(),
+    );
+  }
+}
+
+class AccountVerificationResult {
+  final bool exists;
+  final String message;
+  final RegisteredAccountEntry? account;
+
+  const AccountVerificationResult({
+    required this.exists,
+    required this.message,
+    this.account,
+  });
+}
+
 class ChatMessageEntry {
   final String id;
   final String senderId;
@@ -17,6 +142,7 @@ class ChatMessageEntry {
   final bool isHiddenRequest;
   final String? replyToSender;
   final String? replyToText;
+  final MessageStatus status;
 
   const ChatMessageEntry({
     required this.id,
@@ -29,22 +155,50 @@ class ChatMessageEntry {
     this.isHiddenRequest = false,
     this.replyToSender,
     this.replyToText,
+    this.status = MessageStatus.sent,
   });
 
-  Map toJson() {
-    return {
-      'id': id,
-      'senderId': senderId,
-      'senderName': senderName,
-      'receiverId': receiverId,
-      'text': text,
-      'timestampIso': timestampIso,
-      'isOutgoing': isOutgoing,
-      'isHiddenRequest': isHiddenRequest,
-      'replyToSender': replyToSender,
-      'replyToText': replyToText,
-    };
+  ChatMessageEntry copyWith({
+    String? id,
+    String? senderId,
+    String? senderName,
+    String? receiverId,
+    String? text,
+    String? timestampIso,
+    bool? isOutgoing,
+    bool? isHiddenRequest,
+    String? replyToSender,
+    String? replyToText,
+    MessageStatus? status,
+  }) {
+    return ChatMessageEntry(
+      id: id ?? this.id,
+      senderId: senderId ?? this.senderId,
+      senderName: senderName ?? this.senderName,
+      receiverId: receiverId ?? this.receiverId,
+      text: text ?? this.text,
+      timestampIso: timestampIso ?? this.timestampIso,
+      isOutgoing: isOutgoing ?? this.isOutgoing,
+      isHiddenRequest: isHiddenRequest ?? this.isHiddenRequest,
+      replyToSender: replyToSender ?? this.replyToSender,
+      replyToText: replyToText ?? this.replyToText,
+      status: status ?? this.status,
+    );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'senderId': senderId,
+        'senderName': senderName,
+        'receiverId': receiverId,
+        'text': text,
+        'timestampIso': timestampIso,
+        'isOutgoing': isOutgoing,
+        'isHiddenRequest': isHiddenRequest,
+        'replyToSender': replyToSender,
+        'replyToText': replyToText,
+        'status': status.name,
+      };
 
   static ChatMessageEntry? fromJson(dynamic raw) {
     if (raw is! Map) return null;
@@ -63,9 +217,14 @@ class ChatMessageEntry {
       isHiddenRequest: (raw['isHiddenRequest'] as bool?) ?? false,
       replyToSender: raw['replyToSender']?.toString(),
       replyToText: raw['replyToText']?.toString(),
+      status: _parseMessageStatus(raw['status']),
     );
   }
 }
+
+// ============================================================================
+// SERVICE
+// ============================================================================
 
 class FriendsChatService {
   FriendsChatService._();
@@ -74,29 +233,109 @@ class FriendsChatService {
   final StreamController _changesController = StreamController.broadcast();
   Stream get onChanges => _changesController.stream;
 
+  final StreamController<Map<String, bool>> _typingController =
+      StreamController<Map<String, bool>>.broadcast();
+  Stream<Map<String, bool>> get typingStream => _typingController.stream;
+
+  final Map<String, bool> _typingState = {};
   final List<ChatMessageEntry> _messages = [];
   final List<ChatMessageEntry> _hiddenInbox = [];
   final Set<String> _blockedIds = {};
+  final Map<String, RegisteredAccountEntry> _registeredAccounts = {};
+  final List<FriendRequestEntry> _outgoingRequests = [];
+
   bool _loaded = false;
+  Future<void>? _loadingFuture;
+  bool _disposed = false;
 
   List<ChatMessageEntry> get hiddenInbox => List.unmodifiable(_hiddenInbox);
   List<String> get blockedIds => List.unmodifiable(_blockedIds);
+  List<RegisteredAccountEntry> get registeredAccounts =>
+      List.unmodifiable(_registeredAccounts.values);
+  List<FriendRequestEntry> get outgoingRequests =>
+      List.unmodifiable(_outgoingRequests);
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    if (!_changesController.isClosed) {
+      unawaited(_changesController.close());
+    }
+    if (!_typingController.isClosed) {
+      unawaited(_typingController.close());
+    }
+    _typingState.clear();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Typing indicator
+  // ---------------------------------------------------------------------------
+
+  void setTyping({required String userId, required bool isTyping}) {
+    if (_disposed) return;
+    final cleanId = userId.trim().toUpperCase();
+    if (cleanId.isEmpty) return;
+    final current = _typingState[cleanId] ?? false;
+    if (current == isTyping) return;
+    _typingState[cleanId] = isTyping;
+    if (!_typingController.isClosed) {
+      _typingController.add(Map<String, bool>.from(_typingState));
+    }
+  }
+
+  bool isUserTyping(String userId) {
+    final cleanId = userId.trim().toUpperCase();
+    if (cleanId.isEmpty) return false;
+    return _typingState[cleanId] ?? false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Normalization
+  // ---------------------------------------------------------------------------
+
+  String _normalizeText(String value, {bool strict = false}) {
+    final base = value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (strict) return base;
+    return base
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ة', 'ه');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Storage
+  // ---------------------------------------------------------------------------
 
   Future<File> _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/elnaseh_friends_chat_store.json');
   }
 
-  Future<void> ensureLoaded() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> ensureLoaded() {
+    if (_loaded) return Future.value();
+    _loadingFuture ??= _doLoad();
+    return _loadingFuture!;
+  }
+
+  Future<void> _doLoad() async {
     try {
       final file = await _storageFile();
-      if (!await file.exists()) return;
+      if (!await file.exists()) {
+        _loaded = true;
+        return;
+      }
       final raw = await file.readAsString();
-      if (raw.trim().isEmpty) return;
+      if (raw.trim().isEmpty) {
+        _loaded = true;
+        return;
+      }
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
+      if (decoded is! Map) {
+        _loaded = true;
+        return;
+      }
 
       _messages.clear();
       final rawMsgs = decoded['messages'];
@@ -124,16 +363,47 @@ class FriendsChatService {
           if (bid.isNotEmpty) _blockedIds.add(bid);
         }
       }
-    } catch (_) {}
+
+      _registeredAccounts.clear();
+      final rawAccounts = decoded['registeredAccounts'];
+      if (rawAccounts is List) {
+        for (final acc in rawAccounts) {
+          final parsedAcc = RegisteredAccountEntry.fromJson(acc);
+          if (parsedAcc != null) {
+            _registeredAccounts[parsedAcc.userId] = parsedAcc;
+          }
+        }
+      }
+
+      _outgoingRequests.clear();
+      final rawReqs = decoded['outgoingRequests'];
+      if (rawReqs is List) {
+        for (final req in rawReqs) {
+          final parsedReq = FriendRequestEntry.fromJson(req);
+          if (parsedReq != null) {
+            _outgoingRequests.add(parsedReq);
+          }
+        }
+      }
+    } catch (_) {
+      // ignore corrupted store
+    } finally {
+      _loaded = true;
+    }
   }
 
   Future<void> _persist() async {
+    if (_disposed) return;
     try {
       final file = await _storageFile();
       final payload = {
         'messages': _messages.map((m) => m.toJson()).toList(),
         'hiddenInbox': _hiddenInbox.map((m) => m.toJson()).toList(),
         'blockedIds': _blockedIds.toList(),
+        'registeredAccounts':
+            _registeredAccounts.values.map((a) => a.toJson()).toList(),
+        'outgoingRequests':
+            _outgoingRequests.map((r) => r.toJson()).toList(),
         'updatedAt': DateTime.now().toIso8601String(),
       };
       await file.writeAsString(jsonEncode(payload), flush: true);
@@ -142,6 +412,156 @@ class FriendsChatService {
       _changesController.add(null);
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Accounts
+  // ---------------------------------------------------------------------------
+
+  Future<void> registerKnownAccount({
+    required String userId,
+    required String displayName,
+  }) async {
+    await ensureLoaded();
+    final cleanId = userId.trim().toUpperCase();
+    final cleanName = displayName.trim();
+    if (cleanId.isEmpty || cleanName.isEmpty) return;
+    _registeredAccounts[cleanId] = RegisteredAccountEntry(
+      userId: cleanId,
+      displayName: cleanName,
+    );
+    await _persist();
+  }
+
+  Future<void> syncKnownAccounts(
+    Iterable<Map<String, dynamic>> accounts,
+  ) async {
+    await ensureLoaded();
+    var changed = false;
+    for (final raw in accounts) {
+      final parsed = RegisteredAccountEntry.fromJson(raw);
+      if (parsed != null) {
+        _registeredAccounts[parsed.userId] = parsed;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _persist();
+    }
+  }
+
+  Future<AccountVerificationResult> verifyAccount(
+    String query, {
+    bool strict = false,
+  }) async {
+    await ensureLoaded();
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) {
+      return const AccountVerificationResult(
+        exists: false,
+        message: 'الحساب غير موجود',
+      );
+    }
+
+    final upperId = cleanQuery.toUpperCase();
+    if (_registeredAccounts.containsKey(upperId)) {
+      return AccountVerificationResult(
+        exists: true,
+        message: 'تم العثور على الحساب',
+        account: _registeredAccounts[upperId],
+      );
+    }
+
+    final normQuery = _normalizeText(cleanQuery, strict: strict);
+    for (final acc in _registeredAccounts.values) {
+      if (_normalizeText(acc.displayName, strict: strict) == normQuery ||
+          acc.userId.toUpperCase() == upperId) {
+        return AccountVerificationResult(
+          exists: true,
+          message: 'تم العثور على الحساب',
+          account: acc,
+        );
+      }
+    }
+
+    return const AccountVerificationResult(
+      exists: false,
+      message: 'الحساب غير موجود',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Friend requests
+  // ---------------------------------------------------------------------------
+
+  bool hasPendingRequestTo(String targetUserId) {
+    final cleanId = targetUserId.trim().toUpperCase();
+    if (cleanId.isEmpty) return false;
+    return _outgoingRequests.any((r) => r.toUserId == cleanId);
+  }
+
+  FriendRequestEntry? outgoingRequestFor(String targetUserId) {
+    final cleanId = targetUserId.trim().toUpperCase();
+    if (cleanId.isEmpty) return null;
+    for (final req in _outgoingRequests) {
+      if (req.toUserId == cleanId) return req;
+    }
+    return null;
+  }
+
+  Future<String> sendFriendRequestToVerified({
+    required String ownerUserId,
+    required String ownerName,
+    required String queryOrId,
+  }) async {
+    await ensureLoaded();
+    final check = await verifyAccount(queryOrId);
+    if (!check.exists || check.account == null) {
+      return 'الحساب غير موجود';
+    }
+
+    final target = check.account!;
+    final fromId = ownerUserId.trim().toUpperCase();
+    if (fromId.isNotEmpty && fromId == target.userId) {
+      return 'لا يمكنك إرسال طلب صداقة لحسابك نفسه';
+    }
+    if (_blockedIds.contains(target.userId)) {
+      return 'هذا الحساب محظور';
+    }
+    if (hasPendingRequestTo(target.userId)) {
+      return 'تم إرسال طلب الصداقة سابقاً';
+    }
+
+    _outgoingRequests.insert(
+      0,
+      FriendRequestEntry(
+        id: 'req_${target.userId}_${DateTime.now().microsecondsSinceEpoch}',
+        fromUserId: fromId.isNotEmpty ? fromId : 'OWNER',
+        fromName: ownerName.trim().isNotEmpty ? ownerName.trim() : 'صاحب الحساب',
+        toUserId: target.userId,
+        toName: target.displayName,
+        timestampIso: DateTime.now().toIso8601String(),
+      ),
+    );
+    await _persist();
+    return 'تم إرسال طلب الصداقة إلى ${target.displayName}';
+  }
+
+  Future<String> cancelOutgoingRequest(String targetUserId) async {
+    await ensureLoaded();
+    final cleanId = targetUserId.trim().toUpperCase();
+    if (cleanId.isEmpty) return 'تعذر إلغاء الطلب';
+    final before = _outgoingRequests.length;
+    _outgoingRequests.removeWhere((r) => r.toUserId == cleanId);
+    if (_outgoingRequests.length != before) {
+      await _persist();
+      return 'تم إلغاء طلب الصداقة';
+    }
+    return 'لا يوجد طلب صداقة مرسل لهذا الحساب';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Blocking
+  // ---------------------------------------------------------------------------
 
   bool isBlocked(String userId) {
     return _blockedIds.contains(userId.trim().toUpperCase());
@@ -152,9 +572,8 @@ class FriendsChatService {
     final cleanId = userId.trim().toUpperCase();
     if (cleanId.isEmpty) return;
     _blockedIds.add(cleanId);
-    _hiddenInbox.removeWhere(
-      (m) => m.senderId.toUpperCase() == cleanId,
-    );
+    _outgoingRequests.removeWhere((r) => r.toUserId == cleanId);
+    _hiddenInbox.removeWhere((m) => m.senderId.toUpperCase() == cleanId);
     await _persist();
   }
 
@@ -166,9 +585,14 @@ class FriendsChatService {
     await _persist();
   }
 
+  // ---------------------------------------------------------------------------
+  // Messages
+  // ---------------------------------------------------------------------------
+
   List<ChatMessageEntry> messagesForPair({
     required String ownerUserId,
     required String friendUserId,
+    DateTime? since,
   }) {
     final a = ownerUserId.trim().toUpperCase();
     final b = friendUserId.trim().toUpperCase();
@@ -176,8 +600,56 @@ class FriendsChatService {
     return _messages.where((m) {
       final pairMatch = (m.senderId == a && m.receiverId == b) ||
           (m.senderId == b && m.receiverId == a);
-      return pairMatch && !m.isHiddenRequest;
+      if (!pairMatch || m.isHiddenRequest) return false;
+      if (since != null) {
+        final msgTime = DateTime.tryParse(m.timestampIso);
+        if (msgTime != null && msgTime.isBefore(since)) return false;
+      }
+      return true;
     }).toList();
+  }
+
+  Future<void> updateMessageStatus({
+    required String messageId,
+    required MessageStatus status,
+  }) async {
+    await ensureLoaded();
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) return;
+    _messages[idx] = _messages[idx].copyWith(status: status);
+    await _persist();
+  }
+
+  Future<void> deleteMessage(String messageId) async {
+    await ensureLoaded();
+    final cleanId = messageId.trim();
+    if (cleanId.isEmpty) return;
+    final beforeMsgs = _messages.length;
+    final beforeHidden = _hiddenInbox.length;
+    _messages.removeWhere((m) => m.id == cleanId);
+    _hiddenInbox.removeWhere((m) => m.id == cleanId);
+    if (_messages.length != beforeMsgs || _hiddenInbox.length != beforeHidden) {
+      await _persist();
+    }
+  }
+
+  Future<void> clearThread({
+    required String ownerUserId,
+    required String friendUserId,
+  }) async {
+    await ensureLoaded();
+    final a = ownerUserId.trim().toUpperCase();
+    final b = friendUserId.trim().toUpperCase();
+    if (a.isEmpty || b.isEmpty) return;
+    final before = _messages.length;
+    _messages.removeWhere((m) {
+      final pairMatch = (m.senderId == a && m.receiverId == b) ||
+          (m.senderId == b && m.receiverId == a);
+      return pairMatch && !m.isHiddenRequest;
+    });
+    if (_messages.length != before) {
+      await _persist();
+    }
   }
 
   Future<void> sendDirectMessage({
@@ -206,10 +678,15 @@ class FriendsChatService {
       isHiddenRequest: false,
       replyToSender: replyToSender,
       replyToText: replyToText,
+      status: MessageStatus.sent,
     );
     _messages.add(entry);
     await _persist();
   }
+
+  // ---------------------------------------------------------------------------
+  // Hidden inbox
+  // ---------------------------------------------------------------------------
 
   Future<void> sendToHiddenInbox({
     required String senderId,
@@ -231,16 +708,31 @@ class FriendsChatService {
       receiverId: targetId,
       text: cleanText,
       timestampIso: DateTime.now().toIso8601String(),
-      isOutgoing: true,
+      isOutgoing: false,
       isHiddenRequest: true,
+      status: MessageStatus.delivered,
     );
     _hiddenInbox.insert(0, entry);
     await _persist();
   }
 
-  Future<void> acceptHiddenRequest(ChatMessageEntry req) async {
+  Future<void> acceptHiddenRequest(
+    ChatMessageEntry req, {
+    String? currentOwnerId,
+  }) async {
     await ensureLoaded();
+    if (_blockedIds.contains(req.senderId.trim().toUpperCase())) {
+      // Blocked sender — remove silently
+      _hiddenInbox.removeWhere((m) => m.id == req.id);
+      await _persist();
+      return;
+    }
     _hiddenInbox.removeWhere((m) => m.id == req.id);
+    final cleanOwner = (currentOwnerId ?? '').trim().toUpperCase();
+    final outgoingByOwner = cleanOwner.isNotEmpty
+        ? req.senderId.trim().toUpperCase() == cleanOwner
+        : req.isOutgoing;
+
     _messages.add(
       ChatMessageEntry(
         id: req.id,
@@ -249,13 +741,559 @@ class FriendsChatService {
         receiverId: req.receiverId,
         text: req.text,
         timestampIso: req.timestampIso,
-        isOutgoing: false,
+        isOutgoing: outgoingByOwner,
         isHiddenRequest: false,
+        replyToSender: req.replyToSender,
+        replyToText: req.replyToText,
+        status: MessageStatus.read,
       ),
     );
     await _persist();
   }
+
+  Future<void> rejectHiddenRequest(String messageId) async {
+    await ensureLoaded();
+    final cleanId = messageId.trim();
+    if (cleanId.isEmpty) return;
+    final before = _hiddenInbox.length;
+    _hiddenInbox.removeWhere((m) => m.id == cleanId);
+    if (_hiddenInbox.length != before) {
+      await _persist();
+    }
+  }
 }
+
+// ============================================================================
+// HIDDEN INBOX SCREEN
+// ============================================================================
+
+class HiddenInboxScreen extends StatefulWidget {
+  final String ownerUserId;
+
+  const HiddenInboxScreen({super.key, this.ownerUserId = ''});
+
+  @override
+  State<HiddenInboxScreen> createState() => _HiddenInboxScreenState();
+}
+
+class _HiddenInboxScreenState extends State<HiddenInboxScreen> {
+  static const Color _bgDark = Color(0xFF121212);
+  static const Color _surfaceDark = Color(0xFF181818);
+  static const Color _cardDark = Color(0xFF1E1E1E);
+  static const Color _royalBlue = Color(0xFF1E88E5);
+  static const Color _cyanAccent = Color(0xFF00E5FF);
+
+  StreamSubscription? _sub;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = FriendsChatService.instance.onChanges.listen((_) {
+      if (mounted) setState(() {});
+    });
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    await FriendsChatService.instance.ensureLoaded();
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _accept(ChatMessageEntry req) async {
+    await FriendsChatService.instance.acceptHiddenRequest(
+      req,
+      currentOwnerId: widget.ownerUserId,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم قبول الرسالة ونقلها للمحادثة'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _reject(ChatMessageEntry req) async {
+    await FriendsChatService.instance.rejectHiddenRequest(req.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم حذف الرسالة'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _block(ChatMessageEntry req) async {
+    await FriendsChatService.instance.blockUser(req.senderId);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('تم حظر ${req.senderName}'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = FriendsChatService.instance.hiddenInbox;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          title: const Text(
+            'الوارد المخفي',
+            style: TextStyle(color: Colors.white, fontSize: 16),
+          ),
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator(color: _royalBlue))
+            : items.isEmpty
+                ? const Center(
+                    child: Text(
+                      'لا توجد رسائل في الوارد المخفي',
+                      style: TextStyle(color: Colors.white54, fontSize: 13.5),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(14),
+                    itemCount: items.length,
+                    itemBuilder: (_, idx) {
+                      final req = items[idx];
+                      final title = req.senderName.trim().isNotEmpty
+                          ? req.senderName.trim()
+                          : req.senderId;
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: _cardDark,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              title,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                            if (req.senderId.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                req.senderId,
+                                style: const TextStyle(
+                                  color: _cyanAccent,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            Text(
+                              req.text,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ElevatedButton(
+                                    onPressed: () => unawaited(_accept(req)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: _royalBlue,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    child: const Text('قبول'),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: () => unawaited(_reject(req)),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.white70,
+                                      side: const BorderSide(
+                                        color: Colors.white24,
+                                      ),
+                                    ),
+                                    child: const Text('حذف'),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: () => unawaited(_block(req)),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.redAccent,
+                                      side: const BorderSide(
+                                        color: Colors.redAccent,
+                                      ),
+                                    ),
+                                    child: const Text('حظر'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// ACCOUNT LOOKUP CARD
+// ============================================================================
+
+class AccountLookupCard extends StatefulWidget {
+  final String query;
+  final String ownerUserId;
+  final String ownerName;
+  final void Function(String statusMessage)? onActionFeedback;
+
+  const AccountLookupCard({
+    super.key,
+    required this.query,
+    this.ownerUserId = '',
+    this.ownerName = 'صاحب الحساب',
+    this.onActionFeedback,
+  });
+
+  @override
+  State<AccountLookupCard> createState() => _AccountLookupCardState();
+}
+
+class _AccountLookupCardState extends State<AccountLookupCard> {
+  static const Color _cardDark = Color(0xFF1E1E1E);
+  static const Color _royalBlue = Color(0xFF1E88E5);
+  static const Color _cyanAccent = Color(0xFF00E5FF);
+
+  AccountVerificationResult? _result;
+  bool _loading = true;
+  bool _busy = false;
+  String? _statusNote;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_runLookup());
+  }
+
+  @override
+  void didUpdateWidget(covariant AccountLookupCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) {
+      unawaited(_runLookup());
+    }
+  }
+
+  Future<void> _runLookup() async {
+    final trimmed = widget.query.trim();
+    if (trimmed.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _result = null;
+        _statusNote = null;
+      });
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _statusNote = null;
+    });
+
+    final res = await FriendsChatService.instance.verifyAccount(trimmed);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _result = res;
+    });
+  }
+
+  void _emitFeedback(String msg) {
+    if (!mounted) return;
+    setState(() => _statusNote = msg);
+    widget.onActionFeedback?.call(msg);
+  }
+
+  Future<void> _handleFriendRequestAction(
+    RegisteredAccountEntry acc,
+    bool alreadySent,
+  ) async {
+    if (_busy || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final msg = alreadySent
+          ? await FriendsChatService.instance.cancelOutgoingRequest(acc.userId)
+          : await FriendsChatService.instance.sendFriendRequestToVerified(
+              ownerUserId: widget.ownerUserId,
+              ownerName: widget.ownerName,
+              queryOrId: acc.userId,
+            );
+      _emitFeedback(msg);
+    } catch (e) {
+      _emitFeedback('حدث خطأ غير متوقع');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handleBlockToggle(RegisteredAccountEntry acc) async {
+    if (_busy || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final alreadyBlocked = FriendsChatService.instance.isBlocked(acc.userId);
+      if (alreadyBlocked) {
+        await FriendsChatService.instance.unblockUser(acc.userId);
+        _emitFeedback('تم إلغاء حظر ${acc.displayName}');
+      } else {
+        await FriendsChatService.instance.blockUser(acc.userId);
+        _emitFeedback('تم حظر ${acc.displayName}');
+      }
+    } catch (e) {
+      _emitFeedback('حدث خطأ غير متوقع');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.query.trim().isEmpty) return const SizedBox.shrink();
+
+    if (_loading) {
+      return Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: _cardDark,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: _royalBlue,
+              ),
+            ),
+            SizedBox(width: 10),
+            Text(
+              'جاري التحقق من الحساب...',
+              style: TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final res = _result;
+    if (res == null || !res.exists || res.account == null) {
+      return Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: _cardDark,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+        ),
+        child: const Text(
+          'الحساب غير موجود',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.redAccent,
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      );
+    }
+
+    final acc = res.account!;
+    final blocked = FriendsChatService.instance.isBlocked(acc.userId);
+    final pendingSent =
+        FriendsChatService.instance.hasPendingRequestTo(acc.userId);
+    final initial = acc.displayName.trim().isNotEmpty
+        ? acc.displayName.trim().characters.first
+        : acc.userId.characters.first;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _cardDark,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _cyanAccent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 22,
+                backgroundColor: _royalBlue.withValues(alpha: 0.25),
+                child: Text(
+                  initial,
+                  style: const TextStyle(
+                    color: _cyanAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      acc.displayName,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      acc.userId,
+                      style: const TextStyle(
+                        color: _cyanAccent,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (pendingSent && !blocked)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _cyanAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: _cyanAccent.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: const Text(
+                    'طلب صداقة مرسل',
+                    style: TextStyle(
+                      color: _cyanAccent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: (_busy || blocked)
+                      ? null
+                      : () => unawaited(
+                            _handleFriendRequestAction(acc, pendingSent),
+                          ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: pendingSent ? Colors.white12 : _royalBlue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Text(
+                    pendingSent ? 'إلغاء الطلب' : 'طلب صداقة',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed:
+                      _busy ? null : () => unawaited(_handleBlockToggle(acc)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor:
+                        blocked ? _cyanAccent : Colors.redAccent,
+                    side: BorderSide(
+                      color: blocked ? _cyanAccent : Colors.redAccent,
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Text(
+                    blocked ? 'إلغاء الحظر' : 'حظر',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_statusNote != null && _statusNote!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              _statusNote!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// CHAT SCREEN
+// ============================================================================
 
 class FriendChatScreenWidget extends StatefulWidget {
   final Map session;
@@ -284,8 +1322,7 @@ class FriendChatScreenWidget extends StatefulWidget {
   });
 
   @override
-  State<FriendChatScreenWidget> createState() =>
-      _FriendChatScreenWidgetState();
+  State<FriendChatScreenWidget> createState() => _FriendChatScreenWidgetState();
 }
 
 Widget FriendsChatScreen({
@@ -336,10 +1373,13 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
   List<ChatMessageEntry> _thread = [];
   ChatMessageEntry? _replyingTo;
   StreamSubscription? _sub;
+  StreamSubscription<Map<String, bool>>? _typingSub;
+  bool _friendTyping = false;
   bool _loading = true;
 
-  String get _effectiveOwnerUserId =>
-      _ownerUserId.trim().isNotEmpty ? _ownerUserId.trim().toUpperCase() : 'NS-6844';
+  String get _effectiveOwnerUserId => _ownerUserId.trim().isNotEmpty
+      ? _ownerUserId.trim().toUpperCase()
+      : 'NS-6844';
 
   String get _effectiveOwnerName =>
       _ownerName.trim().isNotEmpty ? _ownerName.trim() : 'صاحب الحساب';
@@ -357,31 +1397,81 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
       if (!mounted) return;
       _refreshThread();
     });
-    _initStore();
+    _typingSub = FriendsChatService.instance.typingStream.listen((map) {
+      if (!mounted) return;
+      final typing = _effectiveFriendUserId.isNotEmpty &&
+          (map[_effectiveFriendUserId] ?? false);
+      if (_friendTyping != typing) {
+        setState(() => _friendTyping = typing);
+      }
+    });
+    _inputCtrl.addListener(_onInputChanged);
+    unawaited(_initStore());
+  }
+
+  void _onInputChanged() {
+    FriendsChatService.instance.setTyping(
+      userId: _effectiveOwnerUserId,
+      isTyping: _inputCtrl.text.trim().isNotEmpty,
+    );
   }
 
   @override
   void dispose() {
+    _inputCtrl.removeListener(_onInputChanged);
+    FriendsChatService.instance.setTyping(
+      userId: _effectiveOwnerUserId,
+      isTyping: false,
+    );
     _sub?.cancel();
+    _typingSub?.cancel();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
+  dynamic _readDynamicProp(dynamic obj, List<String> names) {
+    if (obj == null) return null;
+    for (final name in names) {
+      try {
+        final dyn = obj as dynamic;
+        switch (name) {
+          case 'id':
+            final v = dyn.id;
+            if (v != null) return v;
+            break;
+          case 'userId':
+            final v = dyn.userId;
+            if (v != null) return v;
+            break;
+          case 'code':
+            final v = dyn.code;
+            if (v != null) return v;
+            break;
+          case 'name':
+            final v = dyn.name;
+            if (v != null) return v;
+            break;
+          case 'displayName':
+            final v = dyn.displayName;
+            if (v != null) return v;
+            break;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   void _hydrateSession() {
     final s = widget.session;
-    final oId = (widget.ownerUserId ??
-            s['ownerUserId'] ??
-            s['myUserId'] ??
-            '')
-        .toString()
-        .trim();
-    final oName = (widget.ownerName ??
-            s['ownerName'] ??
-            s['myDisplayName'] ??
-            '')
-        .toString()
-        .trim();
+    final oId =
+        (widget.ownerUserId ?? s['ownerUserId'] ?? s['myUserId'] ?? '')
+            .toString()
+            .trim();
+    final oName =
+        (widget.ownerName ?? s['ownerName'] ?? s['myDisplayName'] ?? '')
+            .toString()
+            .trim();
 
     String fId = (widget.friendUserId ??
             s['friendUserId'] ??
@@ -390,12 +1480,10 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
             '')
         .toString()
         .trim();
-    String fName = (widget.friendName ??
-            s['friendName'] ??
-            s['name'] ??
-            '')
-        .toString()
-        .trim();
+    String fName =
+        (widget.friendName ?? s['friendName'] ?? s['name'] ?? '')
+            .toString()
+            .trim();
 
     if (widget.friend is Map) {
       final fm = widget.friend as Map;
@@ -405,14 +1493,24 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
       if (fName.isEmpty) {
         fName = (fm['name'] ?? fm['displayName'] ?? '').toString().trim();
       }
+    } else if (widget.friend != null) {
+      if (fId.isEmpty) {
+        fId = (_readDynamicProp(widget.friend, ['id', 'userId', 'code']) ?? '')
+            .toString()
+            .trim();
+      }
+      if (fName.isEmpty) {
+        fName =
+            (_readDynamicProp(widget.friend, ['name', 'displayName']) ?? '')
+                .toString()
+                .trim();
+      }
     }
 
-    final pin = (widget.openedPin ??
-            s['openedPin'] ??
-            s['accountPin'] ??
-            '')
-        .toString()
-        .trim();
+    final pin =
+        (widget.openedPin ?? s['openedPin'] ?? s['accountPin'] ?? '')
+            .toString()
+            .trim();
 
     if (oId.isNotEmpty) _ownerUserId = oId.toUpperCase();
     if (oName.isNotEmpty) _ownerName = oName;
@@ -422,6 +1520,8 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
 
     if (widget.allowMessages is bool) {
       _messagesAllowed = widget.allowMessages as bool;
+    } else if (s['allowMessages'] is bool) {
+      _messagesAllowed = s['allowMessages'] as bool;
     } else {
       _messagesAllowed = true;
     }
@@ -429,10 +1529,9 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
 
   Future<void> _initStore() async {
     await FriendsChatService.instance.ensureLoaded();
+    if (!mounted) return;
+    setState(() => _loading = false);
     _refreshThread();
-    if (mounted) {
-      setState(() => _loading = false);
-    }
   }
 
   void _refreshThread() {
@@ -443,16 +1542,94 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
     );
     setState(() => _thread = items);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final maxExtent = _scrollCtrl.position.maxScrollExtent;
+      if (maxExtent > 0) {
+        unawaited(
+          _scrollCtrl.animateTo(
+            maxExtent,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+          ),
+        );
       }
     });
   }
 
   String _formatReplyLabel(ChatMessageEntry target) {
-    final who = target.isOutgoing ? _effectiveOwnerName : target.senderName;
-    final labelName = who.trim().isNotEmpty ? who.trim() : 'الرسالة';
+    final rawWho = target.isOutgoing ? _effectiveOwnerName : target.senderName;
+    final cleanWho = rawWho.trim();
+    final labelName = cleanWho.isNotEmpty
+        ? cleanWho
+        : (target.isOutgoing ? 'صاحب الحساب' : _effectiveFriendName);
     return 'رد على $labelName';
+  }
+
+  Future<void> _showMessageActions(ChatMessageEntry msg) async {
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.copy, color: _cyanAccent),
+                  title: const Text(
+                    'نسخ',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  onTap: () {
+                    unawaited(Clipboard.setData(ClipboardData(text: msg.text)));
+                    Navigator.of(sheetCtx).pop();
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('تم نسخ النص'),
+                          duration: Duration(seconds: 1),
+                        ),
+                      );
+                    }
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.reply, color: _royalBlue),
+                  title: const Text(
+                    'رد',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    if (mounted) setState(() => _replyingTo = msg);
+                  },
+                ),
+                ListTile(
+                  leading:
+                      const Icon(Icons.delete_outline, color: Colors.redAccent),
+                  title: const Text(
+                    'حذف الرسالة',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(
+                      FriendsChatService.instance.deleteMessage(msg.id),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _sendMessage() async {
@@ -468,7 +1645,11 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
     final replyText = _replyingTo?.text;
 
     _inputCtrl.clear();
-    setState(() => _replyingTo = null);
+    FriendsChatService.instance.setTyping(
+      userId: _effectiveOwnerUserId,
+      isTyping: false,
+    );
+    if (mounted) setState(() => _replyingTo = null);
 
     await FriendsChatService.instance.sendDirectMessage(
       ownerUserId: _effectiveOwnerUserId,
@@ -481,11 +1662,56 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
     _refreshThread();
   }
 
+  Future<void> _confirmClearThread() async {
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          title: const Text(
+            'تفريغ المحادثة',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: const Text(
+            'هل أنت متأكد من حذف جميع الرسائل في هذه المحادثة؟',
+            style: TextStyle(color: Colors.white70),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: const Text(
+                'حذف',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      await FriendsChatService.instance.clearThread(
+        ownerUserId: _effectiveOwnerUserId,
+        friendUserId: _effectiveFriendUserId,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final upperBlockedList = (widget.blockedUsers ?? const [])
+        .map((e) => (e ?? '').toString().trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toSet();
     final blockedNow =
         FriendsChatService.instance.isBlocked(_effectiveFriendUserId) ||
-            (widget.blockedUsers?.contains(_effectiveFriendUserId) ?? false);
+            (_effectiveFriendUserId.isNotEmpty &&
+                upperBlockedList.contains(_effectiveFriendUserId));
     final canChat = _messagesAllowed && !blockedNow;
 
     return Directionality(
@@ -507,9 +1733,11 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                 ),
               ),
               Text(
-                _effectiveFriendUserId.isNotEmpty
-                    ? '$_effectiveFriendUserId • $_effectiveOwnerUserId'
-                    : _effectiveOwnerUserId,
+                _friendTyping
+                    ? 'يكتب الآن...'
+                    : (_effectiveFriendUserId.isNotEmpty
+                        ? '$_effectiveFriendUserId • $_effectiveOwnerUserId'
+                        : _effectiveOwnerUserId),
                 style: const TextStyle(
                   color: _cyanAccent,
                   fontSize: 11,
@@ -517,6 +1745,14 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
               ),
             ],
           ),
+          actions: [
+            if (_effectiveFriendUserId.isNotEmpty)
+              IconButton(
+                icon: const Icon(Icons.delete_sweep, color: Colors.white70),
+                tooltip: 'تفريغ المحادثة',
+                onPressed: () => unawaited(_confirmClearThread()),
+              ),
+          ],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator(color: _royalBlue))
@@ -562,12 +1798,8 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                                     ? Alignment.centerRight
                                     : Alignment.centerLeft,
                                 child: GestureDetector(
-                                  onLongPress: () {
-                                    Clipboard.setData(
-                                      ClipboardData(text: msg.text),
-                                    );
-                                    setState(() => _replyingTo = msg);
-                                  },
+                                  onLongPress: () =>
+                                      unawaited(_showMessageActions(msg)),
                                   child: Container(
                                     margin: const EdgeInsets.only(bottom: 10),
                                     padding: const EdgeInsets.symmetric(
@@ -582,7 +1814,8 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                                       borderRadius: BorderRadius.circular(16),
                                       border: Border.all(
                                         color: outgoing
-                                            ? _cyanAccent.withValues(alpha: 0.3)
+                                            ? _cyanAccent
+                                                .withValues(alpha: 0.3)
                                             : Colors.white12,
                                       ),
                                     ),
@@ -591,7 +1824,9 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         if (msg.replyToText != null &&
-                                            msg.replyToText!.trim().isNotEmpty)
+                                            msg.replyToText!
+                                                .trim()
+                                                .isNotEmpty)
                                           Container(
                                             margin: const EdgeInsets.only(
                                               bottom: 6,
@@ -621,6 +1856,16 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                                             fontSize: 14,
                                           ),
                                         ),
+                                        if (outgoing) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            messageStatusLabel(msg.status),
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -638,11 +1883,7 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                       color: _cardDark,
                       child: Row(
                         children: [
-                          const Icon(
-                            Icons.reply,
-                            color: _cyanAccent,
-                            size: 18,
-                          ),
+                          const Icon(Icons.reply, color: _cyanAccent, size: 18),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Column(
@@ -674,8 +1915,9 @@ class _FriendChatScreenWidgetState extends State<FriendChatScreenWidget> {
                               color: Colors.white54,
                               size: 18,
                             ),
-                            onPressed: () =>
-                                setState(() => _replyingTo = null),
+                            onPressed: () {
+                              if (mounted) setState(() => _replyingTo = null);
+                            },
                           ),
                         ],
                       ),
