@@ -51,11 +51,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _loading = true;
   bool _lookupBusy = false;
 
-  final List> _friends = >[];
-  final List> _friendRequests = >[];
+  final List<Map<String, dynamic>> _friends = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> _friendRequests =
+      <Map<String, dynamic>>[];
   final List<String> _blocked = <String>[];
-  final Map<String, List>> _messagesByPeer =
-      <String, List>>{};
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer =
+      <String, List<Map<String, dynamic>>>{};
   String _visibilityMode = 'all';
 
   @override
@@ -167,7 +168,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return count;
   }
 
-  int _countActiveDdm({String? excludeId}) {
+  int _countActiveDdm({String? excludeId, bool clamp = true}) {
     int count = 0;
     for (final f in _friends) {
       final name = (f['name'] ?? '').toString();
@@ -178,9 +179,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
       if (f['deadManSwitchEnabled'] == true && id.isNotEmpty) {
         count++;
-        if (count >= _maxDdmFriends) return _maxDdmFriends;
       }
     }
+    if (clamp && count > _maxDdmFriends) return _maxDdmFriends;
     return count;
   }
 
@@ -204,10 +205,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           final peerMode =
               (data['radarVisibilityMode'] ?? 'all').toString().trim();
           final rawAllowedIds = data['allowedRadarFriendIds'];
-          final allowedIds =
-              (rawAllowedIds is Iterable ? rawAllowedIds : const [])
-                  .map((e) => e.toString().trim().toUpperCase())
-                  .toSet();
+          final allowedIds = (rawAllowedIds is Iterable ? rawAllowedIds : const [])
+              .map((e) => e.toString().trim().toUpperCase())
+              .toSet();
           final rawAllowedNames = data['allowedRadarFriendNames'];
           final allowedNames =
               (rawAllowedNames is Iterable ? rawAllowedNames : const [])
@@ -382,7 +382,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType()
+                  .whereType<Map>()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -503,7 +503,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
-  Future?> _findRealAccountByQuery(String rawQuery) async {
+  Future<Map<String, dynamic>?> _findRealAccountByQuery(
+      String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
     final norm = _normKey(q);
@@ -620,8 +621,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalCtx, setModalState) {
-          final thread = List>.from(
-            _messagesByPeer[key] ?? const [],
+          final thread = List<Map<String, dynamic>>.from(
+            _messagesByPeer[key] ?? const <Map<String, dynamic>>[],
           );
 
           Future<void> sendNow() async {
@@ -1053,7 +1054,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
     final currentlyOn = friend['deadManSwitchEnabled'] == true;
     if (!currentlyOn) {
-      final activeOthers = _countActiveDdm(excludeId: id);
+      final activeOthers = _countActiveDdm(excludeId: id, clamp: false);
       if (activeOthers >= _maxDdmFriends) {
         _setLookupNotice(
           'الحد الأقصى لـ DDM هو $_maxDdmFriends أصدقاء فقط',
