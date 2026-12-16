@@ -21,7 +21,7 @@ class MeshSearchNormalizer {
   );
 
   static String normalize(String input) {
-    final cleaned = input
+    return input
         .trim()
         .toLowerCase()
         .replaceAll(_diacriticsRegex, '')
@@ -35,7 +35,6 @@ class MeshSearchNormalizer {
         .replaceAll(RegExp(r'[^a-z0-9\u0600-\u06FF\s-]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    return cleaned;
   }
 
   static int rankMatch({
@@ -79,8 +78,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   final ImagePicker _picker = ImagePicker();
   final Random _secureRandom = Random.secure();
-  final TextEditingController _quickAddCtrl = TextEditingController();
-  final TextEditingController _friendFilterCtrl = TextEditingController();
+  final TextEditingController _userSearchCtrl = TextEditingController();
+  final TextEditingController _friendSearchCtrl = TextEditingController();
 
   Map<String, dynamic> _identityData = {};
   String _displayName = '';
@@ -99,7 +98,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
 
   bool _loading = true;
   bool _busy = false;
-  bool _quickSearching = false;
+  bool _userSearching = false;
   String _friendSearchQuery = '';
   String? _statusMessage;
   bool _statusIsError = false;
@@ -146,8 +145,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   @override
   void dispose() {
     _requestsSub?.cancel();
-    _quickAddCtrl.dispose();
-    _friendFilterCtrl.dispose();
+    _userSearchCtrl.dispose();
+    _friendSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -159,15 +158,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   }
 
   void _attachRequestsService() {
-    final effectiveId =
-        _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
-    final effectiveName =
-        _displayName.trim().isNotEmpty ? _displayName.trim() : 'احمد 11';
+    final effectiveId = _userId.trim().toUpperCase();
+    final effectiveName = _displayName.trim();
+    if (effectiveId.isEmpty && effectiveName.isEmpty) return;
 
     FriendRequestsService.instance.attachToMesh(
       UserAccount(
-        userId: effectiveId,
-        displayName: effectiveName,
+        userId: effectiveId.isNotEmpty ? effectiveId : 'ACCOUNT',
+        displayName: effectiveName.isNotEmpty ? effectiveName : effectiveId,
         pinHash: _pinHash,
         avatarBase64: _avatarBase64,
         createdAt: DateTime.now(),
@@ -324,15 +322,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Future<void> _syncWithFriendService() async {
     try {
       final syncSvc = FriendSyncService();
-      final effectiveId =
-          _userId.trim().isNotEmpty ? _userId.trim().toUpperCase() : 'NS-6844';
-      final effectiveName =
-          _displayName.trim().isNotEmpty ? _displayName.trim() : 'احمد 11';
+      final effectiveId = _userId.trim().toUpperCase();
+      final effectiveName = _displayName.trim();
 
-      syncSvc.updateAccountIdentity(
-        accountId: effectiveId,
-        accountName: effectiveName,
-      );
+      if (effectiveId.isNotEmpty || effectiveName.isNotEmpty) {
+        syncSvc.updateAccountIdentity(
+          accountId: effectiveId.isNotEmpty ? effectiveId : effectiveName,
+          accountName:
+              effectiveName.isNotEmpty ? effectiveName : effectiveId,
+        );
+      }
 
       final items = >[];
       for (final item in _friends) {
@@ -553,7 +552,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     });
   }
 
-  List> _searchLocalUsers(String rawQuery) {
+  List> _searchLocalFriends(String rawQuery) {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
     final myId = _userId.trim().toUpperCase();
@@ -570,10 +569,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       );
       if (score >= 0) {
         scored.add(MapEntry(score, {
+          ...f,
           'id': id,
           'name': name.isNotEmpty ? name : id,
-          'avatar': (f['avatar'] ?? '').toString().trim(),
-          'source': 'local_friends',
         }));
       }
     }
@@ -582,7 +580,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     return scored.map((e) => e.value).toList();
   }
 
-  Future?> _searchRemoteUser(String rawQuery) async {
+  Future?> _searchRealUsers(String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
     final norm = _normalizeName(q);
@@ -599,7 +597,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         final d = byDoc.data()!;
         final id = (d['userId'] ?? '').toString().trim().toUpperCase();
         final name = (d['displayName'] ?? q).toString().trim();
-        if (id.isNotEmpty && id != myId && !_isBlockedById(id)) {
+        final blockedByRemote = (d['blockedFriendIds'] is List) &&
+            (d['blockedFriendIds'] as List)
+                .map((e) => e.toString().trim().toUpperCase())
+                .contains(myId);
+        if (id.isNotEmpty &&
+            id != myId &&
+            !_isBlockedById(id) &&
+            !blockedByRemote) {
           return {
             'id': id,
             'name': name.isNotEmpty ? name : id,
@@ -610,7 +615,6 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     '')
                 .toString()
                 .trim(),
-            'source': 'remote_directory',
           };
         }
       }
@@ -625,7 +629,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         final d = byId.docs.first.data();
         final id = (d['userId'] ?? '').toString().trim().toUpperCase();
         final name = (d['displayName'] ?? q).toString().trim();
-        if (id.isNotEmpty && id != myId && !_isBlockedById(id)) {
+        final blockedByRemote = (d['blockedFriendIds'] is List) &&
+            (d['blockedFriendIds'] as List)
+                .map((e) => e.toString().trim().toUpperCase())
+                .contains(myId);
+        if (id.isNotEmpty &&
+            id != myId &&
+            !_isBlockedById(id) &&
+            !blockedByRemote) {
           return {
             'id': id,
             'name': name.isNotEmpty ? name : id,
@@ -636,14 +647,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     '')
                 .toString()
                 .trim(),
-            'source': 'remote_directory',
           };
         }
       }
     } catch (_) {}
 
-    final localMatches = _searchLocalUsers(q);
-    return localMatches.isNotEmpty ? localMatches.first : null;
+    return null;
   }
 
   Future<void> _applyBlockStateToId(
@@ -686,12 +695,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     await _saveFriendsLocal();
     _setFeedback(
       block
-          ? 'تم حظر $targetName وإغلاق الظهور والتواصل المتبادل بينكما فقط'
+          ? 'تم حظر $targetName وإيقاف الظهور والتواصل المتبادل بينكما فقط'
           : 'تم فك الحظر عن $targetName',
     );
   }
 
-  Future<void> _showQuickFoundAccountCard(Map<String, dynamic> found) async {
+  Future<void> _showFoundUserCard(Map<String, dynamic> found) async {
     final msgCtrl = TextEditingController();
     final tid = (found['id'] ?? '').toString().toUpperCase();
     final tname = (found['name'] ?? tid).toString();
@@ -799,7 +808,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             targetUserId: tid,
                             suggestedName: tname,
                           );
-                          _quickAddCtrl.clear();
+                          _userSearchCtrl.clear();
                           if (ctx.mounted) Navigator.pop(ctx);
                           _setFeedback('تم إرسال طلب صداقة إلى $tname');
                         },
@@ -877,24 +886,24 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     msgCtrl.dispose();
   }
 
-  Future<void> _handleQuickAddSubmit() async {
-    if (_quickSearching) return;
-    final raw = _quickAddCtrl.text.trim();
+  Future<void> _handleUserSearchSubmit() async {
+    if (_userSearching) return;
+    final raw = _userSearchCtrl.text.trim();
     if (raw.isEmpty) {
       _setFeedback('اكتب اسم المستخدم أو معرّفه أولاً', isError: true);
       return;
     }
-    setState(() => _quickSearching = true);
-    final found = await _searchRemoteUser(raw);
+    setState(() => _userSearching = true);
+    final found = await _searchRealUsers(raw);
     if (!mounted) return;
-    setState(() => _quickSearching = false);
+    setState(() => _userSearching = false);
 
     if (found == null) {
       _setFeedback('لا يوجد حساب مطابق', isError: true);
       return;
     }
 
-    await _showQuickFoundAccountCard(found);
+    await _showFoundUserCard(found);
   }
 
   Future<void> _toggleSosForFriendId(String friendId, bool enable) async {
@@ -1650,7 +1659,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     final ddmFriends = _ddmFriendsList;
     final ddmCount = ddmFriends.length;
     final blockedList = _blockedFriendsList;
-    final localFriendMatches = _searchLocalUsers(_friendSearchQuery);
+    final localFriendMatches = _searchLocalFriends(_friendSearchQuery);
     final radarColor = _radarVisibilityMode == 'none'
         ? Colors.amberAccent
         : _cyanAccent;
@@ -2036,7 +2045,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                         ),
                         const SizedBox(height: 12),
                         TextField(
-                          controller: _friendFilterCtrl,
+                          controller: _friendSearchCtrl,
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 13,
@@ -2061,7 +2070,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                       color: Colors.white54,
                                     ),
                                     onPressed: () {
-                                      _friendFilterCtrl.clear();
+                                      _friendSearchCtrl.clear();
                                       setState(() => _friendSearchQuery = '');
                                     },
                                   )
@@ -2142,10 +2151,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                               ),
-                              onPressed: _quickSearching
+                              onPressed: _userSearching
                                   ? null
-                                  : () => unawaited(_handleQuickAddSubmit()),
-                              child: _quickSearching
+                                  : () => unawaited(_handleUserSearchSubmit()),
+                              child: _userSearching
                                   ? const SizedBox(
                                       width: 16,
                                       height: 16,
@@ -2165,14 +2174,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: TextField(
-                                controller: _quickAddCtrl,
+                                controller: _userSearchCtrl,
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 13.5,
                                 ),
                                 textInputAction: TextInputAction.search,
                                 onSubmitted: (_) =>
-                                    unawaited(_handleQuickAddSubmit()),
+                                    unawaited(_handleUserSearchSubmit()),
                                 decoration: const InputDecoration(
                                   hintText:
                                       'بحث المستخدمين بالاسم أو المعرّف...',
