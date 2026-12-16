@@ -608,7 +608,7 @@ class FriendsChatService {
     var changed = false;
     for (final raw in accounts) {
       final parsed = RegisteredAccountEntry.fromJson({
-        ...Map<String, dynamic>.from(raw),
+        ...raw,
         'source': (raw['source'] ?? defaultSource).toString(),
         'lastSyncedIso': DateTime.now().toIso8601String(),
       });
