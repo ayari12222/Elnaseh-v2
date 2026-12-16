@@ -51,12 +51,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _loading = true;
   bool _lookupBusy = false;
 
-  final List<Map<String, dynamic>> _friends = <Map<String, dynamic>>[];
-  final List<Map<String, dynamic>> _friendRequests =
-      <Map<String, dynamic>>[];
+  final List> _friends = >[];
+  final List> _friendRequests =
+      >[];
   final List<String> _blocked = <String>[];
-  final Map<String, List<Map<String, dynamic>>> _messagesByPeer =
-      <String, List<Map<String, dynamic>>>{};
+  final Map<String, List>> _messagesByPeer =
+      <String, List>>{};
   String _visibilityMode = 'all';
 
   @override
@@ -106,6 +106,37 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final cleanId = id.trim().toUpperCase();
     if (cleanId.isNotEmpty) return cleanId;
     return _normKey(name);
+  }
+
+  String _friendIdentityKey(Map<String, dynamic> friend) {
+    final id = (friend['id'] ?? '').toString().trim().toUpperCase();
+    final name = _normKey((friend['name'] ?? '').toString());
+    if (id.isNotEmpty && name.isNotEmpty) return '$id|$name';
+    if (id.isNotEmpty) return id;
+    return name;
+  }
+
+  int _findFriendIndex(Map<String, dynamic> target) {
+    final targetKey = _friendIdentityKey(target);
+    final targetId = (target['id'] ?? '').toString().trim().toUpperCase();
+    final targetName = _normKey((target['name'] ?? '').toString());
+
+    for (int i = 0; i < _friends.length; i++) {
+      final current = _friends[i];
+      if (identical(current, target)) return i;
+      if (targetKey.isNotEmpty && _friendIdentityKey(current) == targetKey) {
+        return i;
+      }
+      final curId = (current['id'] ?? '').toString().trim().toUpperCase();
+      final curName = _normKey((current['name'] ?? '').toString());
+      if (targetId.isNotEmpty && curId.isNotEmpty && curId == targetId) {
+        return i;
+      }
+      if (targetName.isNotEmpty && curName.isNotEmpty && curName == targetName) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   int _rankMatch({
@@ -382,7 +413,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType<Map>()
+                  .whereType()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -503,7 +534,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
-  Future<Map<String, dynamic>?> _findRealAccountByQuery(
+  Future?> _findRealAccountByQuery(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
@@ -621,8 +652,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (modalCtx, setModalState) {
-          final thread = List<Map<String, dynamic>>.from(
-            _messagesByPeer[key] ?? const <Map<String, dynamic>>[],
+          final thread = List>.from(
+            _messagesByPeer[key] ?? const >[],
           );
 
           Future<void> sendNow() async {
@@ -1026,18 +1057,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _toggleAllow(Map<String, dynamic> friend) async {
-    final name = (friend['name'] ?? '').toString();
-    final id = (friend['id'] ?? '').toString();
-    if (_isBlockedLocally(name, id) || friend['friendBlockedMe'] == true) {
+    final idx = _findFriendIndex(friend);
+    if (idx < 0) return;
+    final bound = _friends[idx];
+    final name = (bound['name'] ?? '').toString();
+    final id = (bound['id'] ?? '').toString();
+    if (_isBlockedLocally(name, id) || bound['friendBlockedMe'] == true) {
       _setLookupNotice('ارفع الحظر أولاً لتفعيل السماح', isError: true);
       return;
     }
-    final nextState = !(friend['radarOpen'] == true);
+    final nextState = !(bound['radarOpen'] == true);
     setState(() {
       if (_visibilityMode != 'selected') {
         _visibilityMode = 'selected';
       }
-      friend['radarOpen'] = nextState;
+      bound['radarOpen'] = nextState;
     });
     await _persistAndSync();
     _setLookupNotice(
@@ -1046,13 +1080,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _toggleDdm(Map<String, dynamic> friend) async {
-    final name = (friend['name'] ?? '').toString();
-    final id = (friend['id'] ?? '').toString().trim().toUpperCase();
-    if (_isBlockedLocally(name, id) || friend['friendBlockedMe'] == true) {
+    final idx = _findFriendIndex(friend);
+    if (idx < 0) return;
+    final bound = _friends[idx];
+    final name = (bound['name'] ?? '').toString();
+    final id = (bound['id'] ?? '').toString().trim().toUpperCase();
+    if (_isBlockedLocally(name, id) || bound['friendBlockedMe'] == true) {
       _setLookupNotice('ارفع الحظر أولاً لتفعيل DDM', isError: true);
       return;
     }
-    final currentlyOn = friend['deadManSwitchEnabled'] == true;
+    final currentlyOn = bound['deadManSwitchEnabled'] == true;
     if (!currentlyOn) {
       final activeOthers = _countActiveDdm(excludeId: id, clamp: false);
       if (activeOthers >= _maxDdmFriends) {
@@ -1064,7 +1101,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
     }
     setState(() {
-      friend['deadManSwitchEnabled'] = !currentlyOn;
+      bound['deadManSwitchEnabled'] = !currentlyOn;
     });
     await _persistAndSync();
     final totalNow = _countActiveDdm();
@@ -1076,20 +1113,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _openMessageForFriend(Map<String, dynamic> friend) async {
-    final name = (friend['name'] ?? '').toString();
-    final id = (friend['id'] ?? '').toString().trim().toUpperCase();
+    final idx = _findFriendIndex(friend);
+    final bound = idx >= 0 ? _friends[idx] : friend;
+    final name = (bound['name'] ?? '').toString();
+    final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     await _openPeerChatSheet(peerName: name, peerId: id);
   }
 
   Future<void> _blockFriend(Map<String, dynamic> friend) async {
-    final name = (friend['name'] ?? '').toString().trim();
-    final id = (friend['id'] ?? '').toString().trim().toUpperCase();
+    final idx = _findFriendIndex(friend);
+    if (idx < 0) return;
+    final bound = _friends[idx];
+    final name = (bound['name'] ?? '').toString().trim();
+    final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     final label = name.isNotEmpty ? name : id;
     setState(() {
-      friend['radarOpen'] = false;
-      friend['sosEnabled'] = false;
-      friend['deadManSwitchEnabled'] = false;
-      _friends.remove(friend);
+      bound['radarOpen'] = false;
+      bound['sosEnabled'] = false;
+      bound['deadManSwitchEnabled'] = false;
+      _friends.removeAt(idx);
       if (label.isNotEmpty &&
           !_blocked.any((b) => _normKey(b) == _normKey(label))) {
         _blocked.add(label);
