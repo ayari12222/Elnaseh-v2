@@ -7,11 +7,11 @@ import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'dead_mans_switch_service.dart';
+import 'models/user_account.dart' as model_acc;
 import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
-import 'services/account_service.dart';
+import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
-import 'services/friends_chat_service.dart';
 import 'services/trusted_chat_service.dart';
 
 late final MeshNetwork meshNetwork;
@@ -38,7 +38,6 @@ Future<void> main() async {
   );
 
   await AccountService.instance.loadExistingAccount();
-  await FriendsChatService.instance.syncFromAccountService();
 
   runApp(const ElnasehApp());
 }
@@ -98,9 +97,24 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     }
   }
 
-  Future<void> _activateAccount(UserAccount account) async {
-    await FriendsChatService.instance.syncFromAccountService();
+  model_acc.UserAccount _toModelAccount(dynamic account) {
+    final map = <String, dynamic>{
+      'id': account.userId,
+      'userId': account.userId,
+      'name': account.displayName,
+      'displayName': account.displayName,
+      'avatar': account.avatarBase64,
+      'avatarBase64': account.avatarBase64,
+      'deviceLockId': account.deviceLockId,
+      'pinHash': account.pinHash,
+      'pinSalt': account.pinSalt,
+      'createdAt': account.createdAt.toIso8601String(),
+      'updatedAt': account.updatedAt.toIso8601String(),
+    };
+    return model_acc.UserAccount.fromJson(map);
+  }
 
+  Future<void> _activateAccount(dynamic account) async {
     if (!_meshStarted) {
       _meshStarted = true;
       try {
@@ -113,8 +127,9 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
       }
     }
 
-    FriendRequestsService.instance.attachToMesh(account);
-    TrustedChatService.instance.attachToMesh(account);
+    final legacyAccount = _toModelAccount(account);
+    FriendRequestsService.instance.attachToMesh(legacyAccount);
+    TrustedChatService.instance.attachToMesh(legacyAccount);
 
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
