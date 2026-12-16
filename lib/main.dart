@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -111,7 +112,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
       'createdAt': account.createdAt.toIso8601String(),
       'updatedAt': account.updatedAt.toIso8601String(),
     };
-    return model_acc.UserAccount.fromJson(map);
+    return model_acc.UserAccount.fromJson(jsonEncode(map));
   }
 
   Future<void> _activateAccount(dynamic account) async {
