@@ -7,11 +7,11 @@ import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'dead_mans_switch_service.dart';
-import 'models/user_account.dart';
 import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
 import 'services/account_service.dart';
 import 'services/friend_requests_service.dart';
+import 'services/friends_chat_service.dart';
 import 'services/trusted_chat_service.dart';
 
 late final MeshNetwork meshNetwork;
@@ -37,8 +37,8 @@ Future<void> main() async {
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
 
-  // تحميل الحساب المحفوظ مسبقاً إن وجد
   await AccountService.instance.loadExistingAccount();
+  await FriendsChatService.instance.syncFromAccountService();
 
   runApp(const ElnasehApp());
 }
@@ -99,6 +99,8 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   }
 
   Future<void> _activateAccount(UserAccount account) async {
+    await FriendsChatService.instance.syncFromAccountService();
+
     if (!_meshStarted) {
       _meshStarted = true;
       try {
@@ -115,7 +117,6 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     TrustedChatService.instance.attachToMesh(account);
 
     if (!mounted) return;
-    // بعد التفعيل، ننتقل إلى الشاشة الرئيسية
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const HomeScreenV9()),
     );
@@ -123,14 +124,11 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
 
   @override
   Widget build(BuildContext context) {
-    // نستخدم AccountGateScreen الجديد (الذي يحتوي على صورة الحساب)
     return AccountGateScreen(
       onAuthenticatedBuilder: (account) {
-        // استدعاء التفعيل (Mesh + Services) في الخلفية
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _activateAccount(account);
+          unawaited(_activateAccount(account));
         });
-        // إرجاع شاشة مؤقتة أثناء التفعيل
         return const Scaffold(
           backgroundColor: Color(0xFF121212),
           body: Center(
