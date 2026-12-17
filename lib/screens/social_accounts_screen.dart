@@ -6,10 +6,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart'; // ✅ أضفنا هذا
+import 'package:uuid/uuid.dart';
 
-// ✅ المسارات الصحيحة
-import '../services/friend_sync_service.dart';
+// ✅ المسارات الصحيحة بناءً على هيكل المشروع الفعلي
+import '../services/freind_sync.dart'; // ✅ الاسم الصحيح للملف
 import '../mesh/mesh_service.dart';
 import '../models/friend.dart';
 
@@ -44,7 +44,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
   );
 
-  // ✅ نظام منع التضارب: قفل محلي
+  // ✅ نظام منع التضارب
   final Map<String, Future<void>> _locks = {};
   static const _uuid = Uuid();
 
@@ -120,7 +120,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
-  // ✅ دمج الرسائل بدون تكرار (UUID-based)
   String _messageFingerprint(Map<String, dynamic> m) {
     final id = (m['id'] ?? '').toString().trim();
     if (id.isNotEmpty) return 'id:$id';
@@ -143,7 +142,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!unique.containsKey(k)) {
         unique[k] = Map<String, dynamic>.from(m);
       } else {
-        // احتفظ بـ via: 'mesh' إن وجدت
         final ex = (unique[k]!['via'] ?? '').toString();
         final inc = (m['via'] ?? '').toString();
         if (ex.isEmpty && inc.isNotEmpty) {
@@ -175,7 +173,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final tKey = _peerThreadKey(name: fromName, id: fromId);
       final existing = _messagesByPeer[tKey] ?? [];
 
-      // ✅ منع التكرار
       final incomingId = (msg.messageId ?? '').trim();
       if (incomingId.isNotEmpty &&
           existing.any((m) => (m['id'] ?? '').toString() == incomingId)) {
@@ -956,7 +953,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
-            // ✅ دمج بدون تكرار
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
               List<Map<String, dynamic>>.from(updatedMessages),
@@ -1184,7 +1180,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _setLookupNotice('تم إرسال طلب صداقة إلى $resolvedName');
   }
 
-  // ✅ قبول الطلب بشكل ذري (منع التضارب)
   Future<void> _acceptFriendRequest(Map<String, dynamic> req) async {
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
@@ -1316,7 +1311,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // ✅ DDM بشكل ذري (منع التضارب)
   Future<void> _toggleDdm(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1401,7 +1395,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _openPeerChatSheet(peerName: name, peerId: id);
   }
 
-  // ✅ حظر ذري (منع التضارب)
   Future<void> _blockFriend(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1460,7 +1453,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // ✅ فك الحظر ذري (منع التضارب)
   Future<void> _unblockUser(Map<String, dynamic> entry) async {
     final name = (entry['name'] ?? '').toString().trim();
     final id = (entry['id'] ?? '').toString().trim().toUpperCase();
@@ -2341,7 +2333,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     return pair.join('_');
   }
 
-  // ✅ دمج الرسائل بدون تكرار
   String _fingerprint(Map<String, dynamic> m) {
     final id = (m['id'] ?? '').toString().trim();
     if (id.isNotEmpty) return 'id:$id';
@@ -2379,7 +2370,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
               (msg['fromId'] ?? '').toString().toUpperCase() ==
                   widget.peerId.toUpperCase());
       if (!matchesPeer) return;
-      // ✅ منع التكرار
       final incomingId = (msg['id'] ?? '').toString().trim();
       if (incomingId.isNotEmpty &&
           _messages.any((m) => (m['id'] ?? '').toString() == incomingId)) {
@@ -2430,7 +2420,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     });
   }
 
-  // ✅ دمج الرسائل السحابية مع المحلية بدون تكرار
   void _startChatStream() {
     if (!_canUseCloud || _startingStream) return;
     _startingStream = true;
@@ -2470,7 +2459,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     });
   }
 
-  // ✅ إرسال رسالة مع UUID (يمنع التكرار)
   Future<void> _sendNow() async {
     if (_sending) return;
     final text = _inputCtrl.text.trim();
@@ -2495,7 +2483,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       'timestampMs': nowMs,
     };
 
-    // أضف محلياً فوراً
     if (mounted) {
       setState(() => _messages.add(entry));
     }
@@ -2524,7 +2511,6 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     bool cloudOk = false;
     try {
       if (_canUseCloud) {
-        // ✅ UUID كـ Document ID → Idempotent
         await FirebaseFirestore.instance
             .collection('elnaseh_chats')
             .doc(_threadId)
