@@ -2,8 +2,10 @@ import 'dart:async';
 
 // ✅ استيراد MeshEngine من radar_screen.dart
 import '../screens/radar_screen.dart';
+// ✅ استيراد SecureMeshKeyManager لقراءة المفتاح المحفوظ
+import '../security/secure_mesh_key_manager.dart';
 
-/// نموذج رسالة موحد (متوافق مع ما يستدعيه freind_sync.dart و social_accounts_screen.dart)
+/// نموذج رسالة موحد
 class MeshMessage {
   final String type;
   final String fromId;
@@ -32,7 +34,7 @@ class MeshMessage {
       );
 }
 
-/// واجهة (Wrapper) حول MeshEngine الموجود فعلاً في radar_screen.dart
+/// واجهة (Wrapper) حول MeshEngine الموجود في radar_screen.dart
 class MeshService {
   MeshService._();
   static final MeshService instance = MeshService._();
@@ -61,6 +63,15 @@ class MeshService {
   Future<void> start() async {
     if (_running) return;
     _running = true;
+
+    // ✅ اقرأ المفتاح المحفوظ (نفس المكان الذي يحفظه RadarScreen)
+    try {
+      final saved = await SecureMeshKeyManager.loadKey();
+      _sharedKey = saved ?? '';
+    } catch (e) {
+      print('[MeshService] load key error: $e');
+      _sharedKey = '';
+    }
 
     _engine ??= MeshEngine(
       serviceId: 'com.elnaseh.app',
