@@ -55,11 +55,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   // ✅ أنواع صحيحة
   final List<Map<String, dynamic>> _friends = [];
   final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, String>> _blocked = []; // {id, name}
+  final List<Map<String, String>> _blocked = [];
   final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
   String _visibilityMode = 'all';
 
-  // Stream subscriptions
+  // ✅ اشتراكات الاستماع المباشر
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
 
@@ -176,7 +176,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // ✅ الحظر يطابق بالاسم والمعرّف
   bool _isBlockedLocally(String name, String id) {
     final nKey = _normKey(name);
     final iKey = _normKey(id);
@@ -319,7 +318,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _visibilityMode =
           (prefs.getString('radarVisibilityMode') ?? 'all').trim();
 
-      // ✅ تحميل المحظورين كـ Map
       _blocked.clear();
       final rawBlocked = prefs.getString('elnaseh_blocked_users_v2');
       if (rawBlocked != null && rawBlocked.trim().isNotEmpty) {
@@ -337,7 +335,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           }
         } catch (_) {}
       } else {
-        // ترحيل النسخة القديمة
         final legacy = prefs.getStringList('elnaseh_blocked_users_v1') ?? [];
         for (final b in legacy) {
           final label = b.toString().trim();
@@ -432,7 +429,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // الطلبات المحلية (المرسلة والصادرة)
       final rawRequests = prefs.getString('elnaseh_friend_requests_v1');
       _friendRequests.clear();
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
@@ -454,7 +450,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType<Map>()
+                  .whereType<Map>() // ✅ تم الإصلاح
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -471,14 +467,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await _refreshPeerRadarStatuses();
       await _persistAndSync(syncCloud: false);
 
-      // ✅ بدء الاستماع للطلبات الواردة
       _startIncomingRequestsListener();
     } catch (_) {}
 
     if (mounted) setState(() => _loading = false);
   }
 
-  // ✅ الاستماع لطلبات الصداقة الواردة من Firestore
   void _startIncomingRequestsListener() {
     final docKey = _normKey(_accountName);
     if (docKey.isEmpty) return;
@@ -550,7 +544,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setStringList('elnaseh_friends_list_v1', names);
       await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
       await prefs.setStringList('allowedRadarFriendIds', allowedIds);
-      // ✅ حفظ المحظورين كـ JSON (name+id)
       await prefs.setString(
           'elnaseh_blocked_users_v2', jsonEncode(_blocked));
       await prefs.setString(
@@ -610,7 +603,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'allowedRadarFriendIds': allowedIds,
             'allowedRadarFriendNames':
                 openNames.map((e) => _normKey(e)).toList(),
-            // ✅ نحفظ المحظورين بالاسم والمعرّف
             'blockedUsers': _blocked
                 .expand((b) => [
                       if ((b['name'] ?? '').isNotEmpty) _normKey(b['name']!),
@@ -626,6 +618,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
+  // ✅ نوع الإرجاع صحيح
   Future<Map<String, dynamic>?> _findRealAccountByQuery(
       String rawQuery) async {
     final q = rawQuery.trim();
@@ -721,7 +714,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return null;
   }
 
-  // ✅ إرسال رسالة عبر Firestore + محلي
   Future<void> _openPeerChatSheet({
     required String peerName,
     required String peerId,
@@ -734,267 +726,348 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
 
     final key = _peerThreadKey(name: cleanName, id: cleanId);
-    final inputCtrl = TextEditingController();
-
-    // threadId ثابت بين الطرفين
     final pair = [_accountId.trim().toUpperCase(), cleanId]..sort();
     final threadId = pair.join('_');
-
-    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? chatSub;
-    final List<Map<String, dynamic>> liveMessages = [];
     final bool canUseCloud = cleanId.isNotEmpty && _accountId.isNotEmpty;
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _cardDark,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (modalCtx, setModalState) {
-          // نبدأ الاستماع مرة واحدة
-          if (canUseCloud && chatSub == null) {
-            chatSub = FirebaseFirestore.instance
-                .collection('elnaseh_chats')
-                .doc(threadId)
-                .collection('messages')
-                .orderBy('createdAt', descending: false)
-                .snapshots()
-                .listen((snap) {
-              liveMessages.clear();
-              for (final d in snap.docs) {
-                final m = d.data();
-                liveMessages.add({
-                  'text': (m['text'] ?? '').toString(),
-                  'fromId': (m['fromId'] ?? '').toString(),
-                  'fromName': (m['fromName'] ?? '').toString(),
-                  'time': (m['timeLabel'] ?? '').toString(),
-                });
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) {
+          final inputCtrl = TextEditingController();
+          final scrollCtrl = ScrollController();
+          StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? chatSub;
+          // ✅ نوع صحيح
+          final List<Map<String, dynamic>> liveMessages = [];
+          bool subStarted = false;
+
+          void scrollToBottom() {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (scrollCtrl.hasClients) {
+                scrollCtrl.animateTo(
+                  scrollCtrl.position.maxScrollExtent,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOut,
+                );
               }
-              if (modalCtx.mounted) setModalState(() {});
-            }, onError: (_) {});
+            });
           }
 
-          final localThread =
-              List<Map<String, dynamic>>.from(_messagesByPeer[key] ?? const []);
-          final thread = canUseCloud ? liveMessages : localThread;
-
-          Future<void> sendNow() async {
-            final text = inputCtrl.text.trim();
-            if (text.isEmpty) return;
-            if (_isBlockedLocally(cleanName, cleanId)) {
-              _setLookupNotice('المراسلة متوقفة بسبب الحظر المتبادل',
-                  isError: true);
-              return;
-            }
-            final entry = {
-              'text': text,
-              'fromId': _accountId,
-              'fromName': _accountName,
-              'time': TimeOfDay.now().format(context),
-            };
-
-            if (canUseCloud) {
-              try {
-                await FirebaseFirestore.instance
+          return StatefulBuilder(
+            builder: (screenCtx, setScreenState) {
+              if (canUseCloud && !subStarted) {
+                subStarted = true;
+                chatSub = FirebaseFirestore.instance
                     .collection('elnaseh_chats')
                     .doc(threadId)
                     .collection('messages')
-                    .add({
+                    .orderBy('createdAt', descending: false)
+                    .snapshots()
+                    .listen((snap) {
+                  liveMessages.clear();
+                  for (final d in snap.docs) {
+                    final m = d.data();
+                    liveMessages.add({
+                      'text': (m['text'] ?? '').toString(),
+                      'fromId': (m['fromId'] ?? '').toString(),
+                      'fromName': (m['fromName'] ?? '').toString(),
+                      'time': (m['timeLabel'] ?? '').toString(),
+                    });
+                  }
+                  if (screenCtx.mounted) {
+                    setScreenState(() {});
+                    scrollToBottom();
+                  }
+                }, onError: (_) {});
+              }
+
+              final blockedNow = _isBlockedLocally(cleanName, cleanId);
+              // ✅ نوع صحيح
+              final localThread = List<Map<String, dynamic>>.from(
+                _messagesByPeer[key] ?? const [],
+              );
+              final thread = canUseCloud ? liveMessages : localThread;
+
+              Future<void> sendNow() async {
+                final text = inputCtrl.text.trim();
+                if (text.isEmpty) return;
+                if (_isBlockedLocally(cleanName, cleanId)) {
+                  _setLookupNotice(
+                    'المراسلة متوقفة بسبب الحظر المتبادل',
+                    isError: true,
+                  );
+                  if (screenCtx.mounted) setScreenState(() {});
+                  return;
+                }
+
+                final entry = {
                   'text': text,
                   'fromId': _accountId,
                   'fromName': _accountName,
-                  'timeLabel': entry['time'],
-                  'createdAt': FieldValue.serverTimestamp(),
-                }).timeout(const Duration(seconds: 5));
-              } catch (_) {}
-            }
+                  'time': TimeOfDay.now().format(context),
+                };
 
-            // نحفظ محلياً أيضاً (نسخة احتياطية/للمحادثات بدون id)
-            setState(() {
-              _messagesByPeer.putIfAbsent(key, () => []).add(entry);
-            });
-            setModalState(() {});
-            inputCtrl.clear();
-            await _persistAndSync(syncCloud: false);
-            _setLookupNotice(
-              'تم إرسال الرسالة إلى ${cleanName.isNotEmpty ? cleanName : cleanId}',
-            );
-          }
+                if (canUseCloud) {
+                  try {
+                    await FirebaseFirestore.instance
+                        .collection('elnaseh_chats')
+                        .doc(threadId)
+                        .collection('messages')
+                        .add({
+                      'text': text,
+                      'fromId': _accountId,
+                      'fromName': _accountName,
+                      'timeLabel': entry['time'],
+                      'createdAt': FieldValue.serverTimestamp(),
+                    }).timeout(const Duration(seconds: 5));
+                  } catch (_) {}
+                }
 
-          return Directionality(
-            textDirection: TextDirection.rtl,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                14,
-                16,
-                MediaQuery.of(modalCtx).viewInsets.bottom + 16,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      _buildAvatarBadge(
-                        cleanName.isNotEmpty ? cleanName : cleanId,
+                setState(() {
+                  _messagesByPeer.putIfAbsent(key, () => []).add(entry);
+                });
+                if (!canUseCloud && screenCtx.mounted) {
+                  setScreenState(() {});
+                }
+                inputCtrl.clear();
+                scrollToBottom();
+                await _persistAndSync(syncCloud: false);
+                _setLookupNotice(
+                  'تم إرسال الرسالة إلى ${cleanName.isNotEmpty ? cleanName : cleanId}',
+                );
+              }
+
+              return PopScope(
+                canPop: true,
+                onPopInvokedWithResult: (_, __) {
+                  unawaited(chatSub?.cancel());
+                  inputCtrl.dispose();
+                  scrollCtrl.dispose();
+                },
+                child: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: Scaffold(
+                    backgroundColor: _bgDark,
+                    resizeToAvoidBottomInset: true,
+                    appBar: AppBar(
+                      backgroundColor: _surfaceDark,
+                      elevation: 0,
+                      leading: IconButton(
+                        icon: const Icon(Icons.arrow_forward,
+                            color: Colors.white),
+                        onPressed: () async {
+                          await chatSub?.cancel();
+                          if (screenCtx.mounted) Navigator.pop(screenCtx);
+                        },
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              cleanName.isNotEmpty ? cleanName : cleanId,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            if (cleanId.isNotEmpty)
-                              Text(
-                                cleanId,
-                                style: const TextStyle(
-                                  color: _accentCyan,
-                                  fontSize: 11.5,
+                      title: Row(
+                        children: [
+                          _buildAvatarBadge(
+                            cleanName.isNotEmpty ? cleanName : cleanId,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  cleanName.isNotEmpty ? cleanName : cleanId,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
-                              ),
-                          ],
-                        ),
+                                if (cleanId.isNotEmpty)
+                                  Text(
+                                    cleanId,
+                                    style: const TextStyle(
+                                      color: _accentCyan,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.close, color: Colors.white54),
-                        onPressed: () => Navigator.pop(modalCtx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    height: 220,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: _bgDark,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white10),
                     ),
-                    child: thread.isEmpty
-                        ? const Center(
-                            child: Text(
-                              'لا توجد رسائل سابقة مع هذا الحساب',
-                              style: TextStyle(
-                                color: Colors.white38,
-                                fontSize: 12,
+                    body: SafeArea(
+                      top: false,
+                      child: Column(
+                        children: [
+                          if (blockedNow)
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              color: _accentRed.withOpacity(0.18),
+                              child: const Text(
+                                'المراسلة متوقفة بسبب الحظر المتبادل',
+                                style: TextStyle(
+                                  color: _accentRed,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
-                          )
-                        : ListView.separated(
-                            itemCount: thread.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: 6),
-                            itemBuilder: (_, idx) {
-                              final m = thread[idx];
-                              final fromMe = (m['fromId'] ?? '')
-                                      .toString()
-                                      .toUpperCase() ==
-                                  _accountId.toUpperCase();
-                              return Align(
-                                alignment: fromMe
-                                    ? Alignment.centerLeft
-                                    : Alignment.centerRight,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: fromMe
-                                        ? _accentBlue.withOpacity(0.24)
-                                        : _accentCyan.withOpacity(0.16),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        (m['text'] ?? '').toString(),
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12.5,
-                                        ),
+                          Expanded(
+                            child: thread.isEmpty
+                                ? const Center(
+                                    child: Text(
+                                      'لا توجد رسائل سابقة مع هذا الحساب',
+                                      style: TextStyle(
+                                        color: Colors.white38,
+                                        fontSize: 13,
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        (m['time'] ?? '').toString(),
-                                        style: const TextStyle(
-                                          color: Colors.white54,
-                                          fontSize: 10,
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    controller: scrollCtrl,
+                                    padding: const EdgeInsets.fromLTRB(
+                                        14, 14, 14, 16),
+                                    itemCount: thread.length,
+                                    separatorBuilder: (_, __) =>
+                                        const SizedBox(height: 8),
+                                    itemBuilder: (_, idx) {
+                                      final m = thread[idx];
+                                      final fromMe = (m['fromId'] ?? '')
+                                              .toString()
+                                              .toUpperCase() ==
+                                          _accountId.toUpperCase();
+                                      return Align(
+                                        alignment: fromMe
+                                            ? Alignment.centerLeft
+                                            : Alignment.centerRight,
+                                        child: Container(
+                                          constraints: BoxConstraints(
+                                            maxWidth:
+                                                MediaQuery.of(screenCtx)
+                                                        .size
+                                                        .width *
+                                                    0.78,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 9,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: fromMe
+                                                ? _accentBlue.withOpacity(0.26)
+                                                : _cardDark,
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            border: Border.all(
+                                              color: fromMe
+                                                  ? _accentBlue
+                                                      .withOpacity(0.45)
+                                                  : Colors.white12,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                (m['text'] ?? '').toString(),
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                (m['time'] ?? '').toString(),
+                                                style: const TextStyle(
+                                                  color: Colors.white54,
+                                                  fontSize: 10.5,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
+                                      );
+                                    },
+                                  ),
+                          ),
+                          Container(
+                            color: _surfaceDark,
+                            padding: const EdgeInsets.fromLTRB(
+                              12,
+                              10,
+                              12,
+                              12,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: inputCtrl,
+                                    enabled: !blockedNow,
+                                    textInputAction: TextInputAction.send,
+                                    onSubmitted: (_) => unawaited(sendNow()),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13.5,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      hintText: blockedNow
+                                          ? 'المراسلة متوقفة'
+                                          : 'اكتب رسالتك...',
+                                      hintStyle: const TextStyle(
+                                          color: Colors.white38),
+                                      filled: true,
+                                      fillColor: _cardDark,
+                                      border: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(14),
+                                        borderSide: BorderSide.none,
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: inputCtrl,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => unawaited(sendNow()),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'اكتب رسالتك...',
-                            hintStyle: const TextStyle(color: Colors.white38),
-                            filled: true,
-                            fillColor: _bgDark,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide.none,
+                                const SizedBox(width: 8),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: _accentBlue,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 12,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                  onPressed: blockedNow
+                                      ? null
+                                      : () => unawaited(sendNow()),
+                                  child: const Text(
+                                    'إرسال',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _accentBlue,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: () => unawaited(sendNow()),
-                        child: const Text(
-                          'إرسال',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           );
         },
       ),
     );
-    await chatSub?.cancel();
-    inputCtrl.dispose();
   }
 
   Future<void> _showFoundAccountDialog(Map<String, dynamic> found) async {
@@ -1164,7 +1237,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       return;
     }
 
-    // ✅ إرسال فعلي عبر Firestore
     final targetDocKey = _normKey(resolvedName);
     if (targetDocKey.isNotEmpty && _accountId.isNotEmpty) {
       try {
@@ -1198,7 +1270,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
     if (name.isEmpty && id.isEmpty) return;
 
-    // ✅ حذف الطلب من Firestore أيضاً
     final myDocKey = _normKey(_accountName);
     final fromDocId = id.isNotEmpty ? id : _normKey(name);
     if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
@@ -1246,10 +1317,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
 
-    // حذف من Firestore (سواء كان وارداً لي أو صادراً مني)
     try {
       if (outgoing) {
-        // أنا مرسل: أحذف طلبي من collection الطرف الآخر
         final targetKey = _normKey(name);
         if (targetKey.isNotEmpty && _accountId.isNotEmpty) {
           await FirebaseFirestore.instance
@@ -1261,7 +1330,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .timeout(const Duration(seconds: 4));
         }
       } else {
-        // وارد إليّ: أحذفه من مجموعتي
         final myDocKey = _normKey(_accountName);
         final fromDocId = id.isNotEmpty ? id : _normKey(name);
         if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
@@ -1282,7 +1350,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _persistAndSync(syncCloud: false);
   }
 
-  // ✅ لا نغيّر _visibilityMode تلقائياً
   Future<void> _toggleAllow(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1360,7 +1427,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       bound['sosEnabled'] = false;
       bound['deadManSwitchEnabled'] = false;
       _friends.removeAt(idx);
-      // ✅ نحفظ الاسم والمعرّف معاً
       final already = _blocked.any((b) =>
           _normKey(b['name'] ?? '') == _normKey(name) ||
           (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
@@ -1391,7 +1457,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       );
       if (!exists) {
         _friends.add({
-          'id': id, // ✅ نحتفظ بالمعرّف
+          'id': id,
           'name': displayName,
           'radarOpen': false,
           'friendAllowedMe': true,
