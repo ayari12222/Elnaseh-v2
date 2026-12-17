@@ -7,9 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'friend_sync_service.dart';
-import 'mesh/mesh_service.dart';
-import 'models/friend.dart';
+// ✅ المسارات الصحيحة بناءً على صور GitHub
+import '../services/friend_sync_service.dart';
+import '../mesh/mesh_service.dart';
+import '../models/friend.dart';
 
 class SocialAccountsScreen extends StatefulWidget {
   final String? initialAccountId;
@@ -56,19 +57,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   DateTime? _lastRequestActionAt;
   Timer? _bannerTimer;
 
-  // ✅ أنواع صحيحة
   final List<Map<String, dynamic>> _friends = [];
   final List<Map<String, dynamic>> _friendRequests = [];
   final List<Map<String, dynamic>> _blocked = [];
   final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
   String _visibilityMode = 'all';
 
-  // ✅ اشتراكات الاستماع المباشر
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  // إشعار فوري لشاشة المحادثة المفتوحة عند وصول رسالة Mesh
   void Function(String threadKey, Map<String, dynamic> message)?
       _onIncomingMeshForOpenChat;
 
@@ -1288,7 +1286,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  Future<void> _unblockUser(Map<String, String> entry) async {
+  Future<void> _unblockUser(Map<String, dynamic> entry) async {
     final name = (entry['name'] ?? '').toString().trim();
     final id = (entry['id'] ?? '').toString().trim();
     setState(() {
