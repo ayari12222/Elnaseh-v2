@@ -34,6 +34,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const Color _accentGreen = Color(0xFF2ECC71);
   static const Color _accentAmber = Color(0xFFFFB300);
   static const int _maxDdmFriends = 10;
+  static const Duration _requestMaxAge = Duration(days: 30);
 
   static final RegExp _diacriticsRegex = RegExp(
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
@@ -50,6 +51,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _lookupBannerError = false;
   bool _loading = true;
   bool _lookupBusy = false;
+  DateTime? _lastRequestActionAt;
   Timer? _bannerTimer;
 
   // ✅ أنواع صحيحة
@@ -118,31 +120,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return _normKey(name);
   }
 
-  String _friendIdentityKey(Map<String, dynamic> friend) {
-    final id = (friend['id'] ?? '').toString().trim().toUpperCase();
-    final name = _normKey((friend['name'] ?? '').toString());
-    if (id.isNotEmpty && name.isNotEmpty) return '$id|$name';
-    if (id.isNotEmpty) return id;
-    return name;
-  }
-
   int _findFriendIndex(Map<String, dynamic> target) {
-    final targetKey = _friendIdentityKey(target);
     final targetId = (target['id'] ?? '').toString().trim().toUpperCase();
     final targetName = _normKey((target['name'] ?? '').toString());
 
     for (int i = 0; i < _friends.length; i++) {
       final current = _friends[i];
-      if (identical(current, target)) return i;
-      if (targetKey.isNotEmpty && _friendIdentityKey(current) == targetKey) {
-        return i;
-      }
       final curId = (current['id'] ?? '').toString().trim().toUpperCase();
-      final curName = _normKey((current['name'] ?? '').toString());
-      if (targetId.isNotEmpty && curId.isNotEmpty && curId == targetId) {
-        return i;
+      if (targetId.isNotEmpty && curId.isNotEmpty) {
+        if (targetId == curId) return i;
+        continue;
       }
-      if (targetName.isNotEmpty && curName.isNotEmpty && curName == targetName) {
+      final curName = _normKey((current['name'] ?? '').toString());
+      if (targetName.isNotEmpty &&
+          curName.isNotEmpty &&
+          targetName == curName) {
         return i;
       }
     }
@@ -164,14 +156,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return -1;
   }
 
-  void _setLookupNotice(String msg, {bool isError = false}) {
+  void _setLookupNotice(
+    String msg, {
+    bool isError = false,
+    Duration duration = const Duration(seconds: 6),
+  }) {
     _bannerTimer?.cancel();
     if (!mounted) return;
     setState(() {
       _lookupBanner = msg;
       _lookupBannerError = isError;
     });
-    _bannerTimer = Timer(const Duration(seconds: 5), () {
+    _bannerTimer = Timer(duration, () {
       if (mounted) setState(() => _lookupBanner = null);
     });
   }
@@ -231,6 +227,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
     if (clamp && count > _maxDdmFriends) return _maxDdmFriends;
     return count;
+  }
+
+  bool _isExpiredRequest(Map<String, dynamic> req) {
+    final rawTs = req['createdAtMs'];
+    if (rawTs is int) {
+      final created = DateTime.fromMillisecondsSinceEpoch(rawTs);
+      return DateTime.now().difference(created) > _requestMaxAge;
+    }
+    return false;
   }
 
   Future<void> _refreshPeerRadarStatuses() async {
@@ -296,7 +301,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('_refreshPeerRadarStatuses error: $e');
+    }
   }
 
   Future<void> _loadData() async {
@@ -333,7 +340,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               }
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('_loadData blocked decode error: $e');
+        }
       } else {
         final legacy = prefs.getStringList('elnaseh_blocked_users_v1') ?? [];
         for (final b in legacy) {
@@ -436,7 +445,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         if (decodedReq is Iterable) {
           for (final m in decodedReq) {
             if (m is Map) {
-              _friendRequests.add(Map<String, dynamic>.from(m));
+              final copy = Map<String, dynamic>.from(m);
+              copy['createdAtMs'] ??= DateTime.now().millisecondsSinceEpoch;
+              if (!_isExpiredRequest(copy)) {
+                _friendRequests.add(copy);
+              }
             }
           }
         }
@@ -450,7 +463,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType<Map>() // ✅ تم الإصلاح
+                  .whereType<Map>()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -465,10 +478,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .compareTo(_normKey((b['name'] ?? '').toString())));
 
       await _refreshPeerRadarStatuses();
-      await _persistAndSync(syncCloud: false);
+      await _persistAndSync(syncCloud: true);
 
       _startIncomingRequestsListener();
-    } catch (_) {}
+      _startOutgoingRequestsListener();
+    } catch (e) {
+      debugPrint('_loadData error: $e');
+    }
 
     if (mounted) setState(() => _loading = false);
   }
@@ -501,6 +517,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'id': fromId,
             'name': fromName,
             'outgoing': false,
+            'createdAtMs': DateTime.now().millisecondsSinceEpoch,
           });
           changed = true;
         }
@@ -509,7 +526,78 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         setState(() {});
         unawaited(_persistAndSync(syncCloud: false));
       }
-    }, onError: (_) {});
+    }, onError: (Object e) {
+      debugPrint('_startIncomingRequestsListener error: $e');
+    });
+  }
+
+  void _startOutgoingRequestsListener() {
+    _requestsSub?.cancel();
+    if (_accountId.trim().isEmpty) return;
+    final myUpperId = _accountId.trim().toUpperCase();
+
+    _requestsSub = FirebaseFirestore.instance
+        .collectionGroup('friend_requests')
+        .where('fromId', isEqualTo: myUpperId)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      final activeTargetKeys = <String>{};
+      for (final doc in snap.docs) {
+        final parentUserDoc = doc.reference.parent.parent;
+        if (parentUserDoc != null) {
+          activeTargetKeys.add(_normKey(parentUserDoc.id));
+        }
+      }
+
+      bool changed = false;
+      final remaining = <Map<String, dynamic>>[];
+      for (final req in _friendRequests) {
+        final isOutgoing = req['outgoing'] == true;
+        if (!isOutgoing) {
+          remaining.add(req);
+          continue;
+        }
+        final reqName = (req['name'] ?? '').toString().trim();
+        final reqId = (req['id'] ?? '').toString().trim().toUpperCase();
+        final stillPending = activeTargetKeys.contains(_normKey(reqName));
+
+        if (!stillPending && (reqName.isNotEmpty || reqId.isNotEmpty)) {
+          final alreadyFriend = _friends.any(
+            (f) =>
+                (reqId.isNotEmpty &&
+                    (f['id'] ?? '').toString().toUpperCase() == reqId) ||
+                _normKey((f['name'] ?? '').toString()) == _normKey(reqName),
+          );
+          if (!alreadyFriend && !_isBlockedLocally(reqName, reqId)) {
+            _friends.add({
+              'id': reqId,
+              'name': reqName.isNotEmpty ? reqName : reqId,
+              'radarOpen': true,
+              'friendAllowedMe': true,
+              'friendBlockedMe': false,
+              'sosEnabled': false,
+              'deadManSwitchEnabled': false,
+            });
+          }
+          changed = true;
+        } else {
+          remaining.add(req);
+        }
+      }
+
+      if (changed) {
+        _friendRequests
+          ..clear()
+          ..addAll(remaining);
+        _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
+            .compareTo(_normKey((b['name'] ?? '').toString())));
+        if (mounted) setState(() {});
+        unawaited(_persistAndSync(syncCloud: true));
+      }
+    }, onError: (Object e) {
+      debugPrint('_startOutgoingRequestsListener error: $e');
+    });
   }
 
   Future<void> _persistAndSync({bool syncCloud = true}) async {
@@ -544,8 +632,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setStringList('elnaseh_friends_list_v1', names);
       await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
       await prefs.setStringList('allowedRadarFriendIds', allowedIds);
-      await prefs.setString(
-          'elnaseh_blocked_users_v2', jsonEncode(_blocked));
+      await prefs.setString('elnaseh_blocked_users_v2', jsonEncode(_blocked));
       await prefs.setString(
           'elnaseh_friend_requests_v1', jsonEncode(_friendRequests));
       await prefs.setString(
@@ -615,10 +702,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('_persistAndSync error: $e');
+    }
   }
 
-  // ✅ نوع الإرجاع صحيح
   Future<Map<String, dynamic>?> _findRealAccountByQuery(
       String rawQuery) async {
     final q = rawQuery.trim();
@@ -709,7 +797,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           };
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('_findRealAccountByQuery error: $e');
+    }
 
     return null;
   }
@@ -725,347 +815,36 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       return;
     }
 
-    final key = _peerThreadKey(name: cleanName, id: cleanId);
-    final pair = [_accountId.trim().toUpperCase(), cleanId]..sort();
-    final threadId = pair.join('_');
-    final bool canUseCloud = cleanId.isNotEmpty && _accountId.isNotEmpty;
+    final tKey = _peerThreadKey(name: cleanName, id: cleanId);
 
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) {
-          final inputCtrl = TextEditingController();
-          final scrollCtrl = ScrollController();
-          StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? chatSub;
-          // ✅ نوع صحيح
-          final List<Map<String, dynamic>> liveMessages = [];
-          bool subStarted = false;
-
-          void scrollToBottom() {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (scrollCtrl.hasClients) {
-                scrollCtrl.animateTo(
-                  scrollCtrl.position.maxScrollExtent,
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOut,
-                );
-              }
-            });
-          }
-
-          return StatefulBuilder(
-            builder: (screenCtx, setScreenState) {
-              if (canUseCloud && !subStarted) {
-                subStarted = true;
-                chatSub = FirebaseFirestore.instance
-                    .collection('elnaseh_chats')
-                    .doc(threadId)
-                    .collection('messages')
-                    .orderBy('createdAt', descending: false)
-                    .snapshots()
-                    .listen((snap) {
-                  liveMessages.clear();
-                  for (final d in snap.docs) {
-                    final m = d.data();
-                    liveMessages.add({
-                      'text': (m['text'] ?? '').toString(),
-                      'fromId': (m['fromId'] ?? '').toString(),
-                      'fromName': (m['fromName'] ?? '').toString(),
-                      'time': (m['timeLabel'] ?? '').toString(),
-                    });
-                  }
-                  if (screenCtx.mounted) {
-                    setScreenState(() {});
-                    scrollToBottom();
-                  }
-                }, onError: (_) {});
-              }
-
-              final blockedNow = _isBlockedLocally(cleanName, cleanId);
-              // ✅ نوع صحيح
-              final localThread = List<Map<String, dynamic>>.from(
-                _messagesByPeer[key] ?? const [],
-              );
-              final thread = canUseCloud ? liveMessages : localThread;
-
-              Future<void> sendNow() async {
-                final text = inputCtrl.text.trim();
-                if (text.isEmpty) return;
-                if (_isBlockedLocally(cleanName, cleanId)) {
-                  _setLookupNotice(
-                    'المراسلة متوقفة بسبب الحظر المتبادل',
-                    isError: true,
-                  );
-                  if (screenCtx.mounted) setScreenState(() {});
-                  return;
-                }
-
-                final entry = {
-                  'text': text,
-                  'fromId': _accountId,
-                  'fromName': _accountName,
-                  'time': TimeOfDay.now().format(context),
-                };
-
-                if (canUseCloud) {
-                  try {
-                    await FirebaseFirestore.instance
-                        .collection('elnaseh_chats')
-                        .doc(threadId)
-                        .collection('messages')
-                        .add({
-                      'text': text,
-                      'fromId': _accountId,
-                      'fromName': _accountName,
-                      'timeLabel': entry['time'],
-                      'createdAt': FieldValue.serverTimestamp(),
-                    }).timeout(const Duration(seconds: 5));
-                  } catch (_) {}
-                }
-
-                setState(() {
-                  _messagesByPeer.putIfAbsent(key, () => []).add(entry);
-                });
-                if (!canUseCloud && screenCtx.mounted) {
-                  setScreenState(() {});
-                }
-                inputCtrl.clear();
-                scrollToBottom();
-                await _persistAndSync(syncCloud: false);
-                _setLookupNotice(
-                  'تم إرسال الرسالة إلى ${cleanName.isNotEmpty ? cleanName : cleanId}',
-                );
-              }
-
-              return PopScope(
-                canPop: true,
-                onPopInvokedWithResult: (_, __) {
-                  unawaited(chatSub?.cancel());
-                  inputCtrl.dispose();
-                  scrollCtrl.dispose();
-                },
-                child: Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Scaffold(
-                    backgroundColor: _bgDark,
-                    resizeToAvoidBottomInset: true,
-                    appBar: AppBar(
-                      backgroundColor: _surfaceDark,
-                      elevation: 0,
-                      leading: IconButton(
-                        icon: const Icon(Icons.arrow_forward,
-                            color: Colors.white),
-                        onPressed: () async {
-                          await chatSub?.cancel();
-                          if (screenCtx.mounted) Navigator.pop(screenCtx);
-                        },
-                      ),
-                      title: Row(
-                        children: [
-                          _buildAvatarBadge(
-                            cleanName.isNotEmpty ? cleanName : cleanId,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  cleanName.isNotEmpty ? cleanName : cleanId,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                if (cleanId.isNotEmpty)
-                                  Text(
-                                    cleanId,
-                                    style: const TextStyle(
-                                      color: _accentCyan,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    body: SafeArea(
-                      top: false,
-                      child: Column(
-                        children: [
-                          if (blockedNow)
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              color: _accentRed.withOpacity(0.18),
-                              child: const Text(
-                                'المراسلة متوقفة بسبب الحظر المتبادل',
-                                style: TextStyle(
-                                  color: _accentRed,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          Expanded(
-                            child: thread.isEmpty
-                                ? const Center(
-                                    child: Text(
-                                      'لا توجد رسائل سابقة مع هذا الحساب',
-                                      style: TextStyle(
-                                        color: Colors.white38,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  )
-                                : ListView.separated(
-                                    controller: scrollCtrl,
-                                    padding: const EdgeInsets.fromLTRB(
-                                        14, 14, 14, 16),
-                                    itemCount: thread.length,
-                                    separatorBuilder: (_, __) =>
-                                        const SizedBox(height: 8),
-                                    itemBuilder: (_, idx) {
-                                      final m = thread[idx];
-                                      final fromMe = (m['fromId'] ?? '')
-                                              .toString()
-                                              .toUpperCase() ==
-                                          _accountId.toUpperCase();
-                                      return Align(
-                                        alignment: fromMe
-                                            ? Alignment.centerLeft
-                                            : Alignment.centerRight,
-                                        child: Container(
-                                          constraints: BoxConstraints(
-                                            maxWidth:
-                                                MediaQuery.of(screenCtx)
-                                                        .size
-                                                        .width *
-                                                    0.78,
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 9,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: fromMe
-                                                ? _accentBlue.withOpacity(0.26)
-                                                : _cardDark,
-                                            borderRadius:
-                                                BorderRadius.circular(14),
-                                            border: Border.all(
-                                              color: fromMe
-                                                  ? _accentBlue
-                                                      .withOpacity(0.45)
-                                                  : Colors.white12,
-                                            ),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                (m['text'] ?? '').toString(),
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                (m['time'] ?? '').toString(),
-                                                style: const TextStyle(
-                                                  color: Colors.white54,
-                                                  fontSize: 10.5,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                          ),
-                          Container(
-                            color: _surfaceDark,
-                            padding: const EdgeInsets.fromLTRB(
-                              12,
-                              10,
-                              12,
-                              12,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: inputCtrl,
-                                    enabled: !blockedNow,
-                                    textInputAction: TextInputAction.send,
-                                    onSubmitted: (_) => unawaited(sendNow()),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13.5,
-                                    ),
-                                    decoration: InputDecoration(
-                                      isDense: true,
-                                      hintText: blockedNow
-                                          ? 'المراسلة متوقفة'
-                                          : 'اكتب رسالتك...',
-                                      hintStyle: const TextStyle(
-                                          color: Colors.white38),
-                                      filled: true,
-                                      fillColor: _cardDark,
-                                      border: OutlineInputBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(14),
-                                        borderSide: BorderSide.none,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                ElevatedButton(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: _accentBlue,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 12,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                  ),
-                                  onPressed: blockedNow
-                                      ? null
-                                      : () => unawaited(sendNow()),
-                                  child: const Text(
-                                    'إرسال',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12.5,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          );
-        },
+        builder: (_) => _PeerChatScreen(
+          accountId: _accountId,
+          accountName: _accountName,
+          peerName: cleanName,
+          peerId: cleanId,
+          bgDark: _bgDark,
+          surfaceDark: _surfaceDark,
+          cardDark: _cardDark,
+          accentBlue: _accentBlue,
+          accentCyan: _accentCyan,
+          accentRed: _accentRed,
+          threadKey: tKey,
+          initialLocalMessages:
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+          isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
+          onMessagesUpdated: (threadKey, updatedMessages) {
+            if (!mounted) return;
+            _messagesByPeer[threadKey] =
+                List<Map<String, dynamic>>.from(updatedMessages);
+            unawaited(_persistAndSync(syncCloud: false));
+          },
+          onNotice: (msg, {bool isError = false}) {
+            _setLookupNotice(msg, isError: isError);
+          },
+          avatarBuilder: (label) => _buildAvatarBadge(label),
+        ),
       ),
     );
   }
@@ -1190,6 +969,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Future<void> _sendFriendRequest() async {
     if (_lookupBusy) return;
+    final now = DateTime.now();
+    if (_lastRequestActionAt != null &&
+        now.difference(_lastRequestActionAt!) <
+            const Duration(milliseconds: 900)) {
+      return;
+    }
+    _lastRequestActionAt = now;
+
     final raw = _quickAddCtrl.text.trim();
     if (raw.isEmpty) {
       _setLookupNotice('الحساب غير موجود', isError: true);
@@ -1250,7 +1037,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           'fromName': _accountName,
           'createdAt': FieldValue.serverTimestamp(),
         }).timeout(const Duration(seconds: 5));
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('_sendFriendRequest cloud error: $e');
+      }
     }
 
     setState(() {
@@ -1258,6 +1047,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         'id': resolvedId,
         'name': resolvedName,
         'outgoing': true,
+        'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
     });
     _quickAddCtrl.clear();
@@ -1281,7 +1071,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .doc(fromDocId)
             .delete()
             .timeout(const Duration(seconds: 4));
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('_acceptFriendRequest delete error: $e');
+      }
     }
 
     setState(() {
@@ -1342,7 +1134,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .timeout(const Duration(seconds: 4));
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('_rejectFriendRequest error: $e');
+    }
 
     setState(() {
       _friendRequests.remove(req);
@@ -2157,33 +1951,39 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   if (_lookupBanner != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: (_lookupBannerError
-                                  ? _accentRed
-                                  : _accentGreen)
-                              .withOpacity(0.14),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
+                      child: GestureDetector(
+                        onTap: () {
+                          _bannerTimer?.cancel();
+                          if (mounted) setState(() => _lookupBanner = null);
+                        },
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
                             color: (_lookupBannerError
                                     ? _accentRed
                                     : _accentGreen)
-                                .withOpacity(0.42),
+                                .withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: (_lookupBannerError
+                                      ? _accentRed
+                                      : _accentGreen)
+                                  .withOpacity(0.42),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          _lookupBanner!,
-                          style: TextStyle(
-                            color: _lookupBannerError
-                                ? _accentRed
-                                : _accentGreen,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                          child: Text(
+                            _lookupBanner!,
+                            style: TextStyle(
+                              color: _lookupBannerError
+                                  ? _accentRed
+                                  : _accentGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ),
@@ -2201,6 +2001,432 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   ),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// شاشة المحادثة
+// ============================================================
+
+class _PeerChatScreen extends StatefulWidget {
+  final String accountId;
+  final String accountName;
+  final String peerName;
+  final String peerId;
+  final Color bgDark;
+  final Color surfaceDark;
+  final Color cardDark;
+  final Color accentBlue;
+  final Color accentCyan;
+  final Color accentRed;
+  final String threadKey;
+  final List<Map<String, dynamic>> initialLocalMessages;
+  final bool Function() isBlockedCheck;
+  final void Function(String threadKey, List<Map<String, dynamic>> messages)
+      onMessagesUpdated;
+  final void Function(String msg, {bool isError}) onNotice;
+  final Widget Function(String label) avatarBuilder;
+
+  const _PeerChatScreen({
+    required this.accountId,
+    required this.accountName,
+    required this.peerName,
+    required this.peerId,
+    required this.bgDark,
+    required this.surfaceDark,
+    required this.cardDark,
+    required this.accentBlue,
+    required this.accentCyan,
+    required this.accentRed,
+    required this.threadKey,
+    required this.initialLocalMessages,
+    required this.isBlockedCheck,
+    required this.onMessagesUpdated,
+    required this.onNotice,
+    required this.avatarBuilder,
+  });
+
+  @override
+  State<_PeerChatScreen> createState() => _PeerChatScreenState();
+}
+
+class _PeerChatScreenState extends State<_PeerChatScreen>
+    with WidgetsBindingObserver {
+  final TextEditingController _inputCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  final List<Map<String, dynamic>> _messages = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
+  bool _sending = false;
+  bool _startingStream = false;
+
+  bool get _canUseCloud =>
+      widget.peerId.trim().isNotEmpty && widget.accountId.trim().isNotEmpty;
+
+  String get _threadId {
+    final pair = [
+      widget.accountId.trim().toUpperCase(),
+      widget.peerId.trim().toUpperCase(),
+    ]..sort();
+    return pair.join('_');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _messages.addAll(widget.initialLocalMessages);
+    _startChatStream();
+    _scrollToBottom();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_chatSub?.cancel());
+      _chatSub = null;
+    } else if (state == AppLifecycleState.resumed) {
+      if (_chatSub == null && _canUseCloud && !_startingStream) {
+        _startChatStream();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_chatSub?.cancel());
+    _inputCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _startChatStream() {
+    if (!_canUseCloud || _startingStream) return;
+    _startingStream = true;
+    _chatSub?.cancel();
+    _chatSub = FirebaseFirestore.instance
+        .collection('elnaseh_chats')
+        .doc(_threadId)
+        .collection('messages')
+        .orderBy('createdAt', descending: false)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      final synced = <Map<String, dynamic>>[];
+      for (final d in snap.docs) {
+        final m = d.data();
+        synced.add({
+          'id': d.id,
+          'text': (m['text'] ?? '').toString(),
+          'fromId': (m['fromId'] ?? '').toString(),
+          'fromName': (m['fromName'] ?? '').toString(),
+          'time': (m['timeLabel'] ?? '').toString(),
+        });
+      }
+      _startingStream = false;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(synced);
+      });
+      widget.onMessagesUpdated(widget.threadKey, _messages);
+      _scrollToBottom();
+    }, onError: (Object e) {
+      _startingStream = false;
+      debugPrint('_PeerChatScreen stream error: $e');
+    });
+  }
+
+  Future<void> _sendNow() async {
+    if (_sending) return;
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+
+    if (widget.isBlockedCheck()) {
+      widget.onNotice('المراسلة متوقفة بسبب الحظر المتبادل', isError: true);
+      if (mounted) setState(() {});
+      return;
+    }
+
+    setState(() => _sending = true);
+    final timeLabel = TimeOfDay.now().format(context);
+    final entry = <String, dynamic>{
+      'text': text,
+      'fromId': widget.accountId,
+      'fromName': widget.accountName,
+      'time': timeLabel,
+    };
+
+    bool cloudOk = false;
+    try {
+      if (_canUseCloud) {
+        await FirebaseFirestore.instance
+            .collection('elnaseh_chats')
+            .doc(_threadId)
+            .collection('messages')
+            .add({
+          'text': text,
+          'fromId': widget.accountId,
+          'fromName': widget.accountName,
+          'timeLabel': timeLabel,
+          'createdAt': FieldValue.serverTimestamp(),
+        }).timeout(const Duration(seconds: 5));
+        cloudOk = true;
+      }
+    } catch (e) {
+      debugPrint('_PeerChatScreen send error: $e');
+    }
+
+    if (!_canUseCloud || !cloudOk) {
+      // fallback محلي
+      if (mounted) {
+        setState(() {
+          _messages.add(entry);
+        });
+      }
+      widget.onMessagesUpdated(widget.threadKey, _messages);
+      if (!cloudOk && _canUseCloud) {
+        widget.onNotice('تعذر إرسال الرسالة سحابياً، تم حفظها محلياً',
+            isError: true);
+      }
+    }
+
+    _inputCtrl.clear();
+    _scrollToBottom();
+    if (cloudOk) {
+      widget.onNotice(
+        'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}',
+      );
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final blockedNow = widget.isBlockedCheck();
+    final titleText =
+        widget.peerName.isNotEmpty ? widget.peerName : widget.peerId;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: widget.bgDark,
+        resizeToAvoidBottomInset: true,
+        appBar: AppBar(
+          backgroundColor: widget.surfaceDark,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_forward, color: Colors.white),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Row(
+            children: [
+              widget.avatarBuilder(titleText),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (widget.peerId.isNotEmpty)
+                      Text(
+                        widget.peerId,
+                        style: TextStyle(
+                          color: widget.accentCyan,
+                          fontSize: 11,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        body: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              if (blockedNow)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  color: widget.accentRed.withOpacity(0.18),
+                  child: Text(
+                    'المراسلة متوقفة بسبب الحظر المتبادل',
+                    style: TextStyle(
+                      color: widget.accentRed,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: _messages.isEmpty
+                    ? const Center(
+                        child: Text(
+                          'لا توجد رسائل سابقة مع هذا الحساب',
+                          style: TextStyle(
+                            color: Colors.white38,
+                            fontSize: 13,
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        controller: _scrollCtrl,
+                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+                        itemCount: _messages.length,
+                        separatorBuilder: (_, __) =>
+                            const SizedBox(height: 8),
+                        itemBuilder: (_, idx) {
+                          final m = _messages[idx];
+                          final fromMe = (m['fromId'] ?? '')
+                                  .toString()
+                                  .toUpperCase() ==
+                              widget.accountId.toUpperCase();
+                          return Align(
+                            alignment: fromMe
+                                ? Alignment.centerLeft
+                                : Alignment.centerRight,
+                            child: Container(
+                              constraints: BoxConstraints(
+                                maxWidth:
+                                    MediaQuery.of(context).size.width * 0.78,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: fromMe
+                                    ? widget.accentBlue.withOpacity(0.26)
+                                    : widget.cardDark,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: fromMe
+                                      ? widget.accentBlue.withOpacity(0.45)
+                                      : Colors.white12,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    (m['text'] ?? '').toString(),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    (m['time'] ?? '').toString(),
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 10.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              Container(
+                color: widget.surfaceDark,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _inputCtrl,
+                        enabled: !blockedNow && !_sending,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => unawaited(_sendNow()),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText:
+                              blockedNow ? 'المراسلة متوقفة' : 'اكتب رسالتك...',
+                          hintStyle: const TextStyle(color: Colors.white38),
+                          filled: true,
+                          fillColor: widget.cardDark,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: widget.accentBlue,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: (blockedNow || _sending)
+                          ? null
+                          : () => unawaited(_sendNow()),
+                      child: _sending
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'إرسال',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
