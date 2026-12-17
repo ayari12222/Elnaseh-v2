@@ -6,8 +6,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart'; // ✅ أضفنا هذا
 
-// ✅ المسارات الصحيحة بناءً على صور GitHub
+// ✅ المسارات الصحيحة
 import '../services/friend_sync_service.dart';
 import '../mesh/mesh_service.dart';
 import '../models/friend.dart';
@@ -42,6 +43,27 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static final RegExp _diacriticsRegex = RegExp(
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
   );
+
+  // ✅ نظام منع التضارب: قفل محلي
+  final Map<String, Future<void>> _locks = {};
+  static const _uuid = Uuid();
+
+  Future<T> _runLocked<T>(String key, Future<T> Function() action) async {
+    final existing = _locks[key];
+    if (existing != null) {
+      try {
+        await existing;
+      } catch (_) {}
+    }
+    final completer = Completer<void>();
+    _locks[key] = completer.future;
+    try {
+      return await action();
+    } finally {
+      completer.complete();
+      _locks.remove(key);
+    }
+  }
 
   late final TabController _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
@@ -98,6 +120,46 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
+  // ✅ دمج الرسائل بدون تكرار (UUID-based)
+  String _messageFingerprint(Map<String, dynamic> m) {
+    final id = (m['id'] ?? '').toString().trim();
+    if (id.isNotEmpty) return 'id:$id';
+    final fromId = (m['fromId'] ?? '').toString().trim().toUpperCase();
+    final text = (m['text'] ?? '').toString().trim();
+    final ts = (m['timestampMs'] ?? m['timestamp'] ?? '').toString();
+    return 'fb:$fromId|$text|$ts';
+  }
+
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> secondary,
+  ) {
+    final Map<String, Map<String, dynamic>> unique = {};
+    for (final m in primary) {
+      unique[_messageFingerprint(m)] = Map<String, dynamic>.from(m);
+    }
+    for (final m in secondary) {
+      final k = _messageFingerprint(m);
+      if (!unique.containsKey(k)) {
+        unique[k] = Map<String, dynamic>.from(m);
+      } else {
+        // احتفظ بـ via: 'mesh' إن وجدت
+        final ex = (unique[k]!['via'] ?? '').toString();
+        final inc = (m['via'] ?? '').toString();
+        if (ex.isEmpty && inc.isNotEmpty) {
+          unique[k]!['via'] = inc;
+        }
+      }
+    }
+    final list = unique.values.toList();
+    list.sort((a, b) {
+      final ta = (a['timestampMs'] ?? 0) as int;
+      final tb = (b['timestampMs'] ?? 0) as int;
+      return ta.compareTo(tb);
+    });
+    return list;
+  }
+
   void _startMeshChatListener() {
     unawaited(_meshChatSub?.cancel());
     _meshChatSub = FriendSyncService.instance.meshMessages.listen((msg) {
@@ -111,20 +173,31 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (_isBlockedLocally(fromName, fromId)) return;
 
       final tKey = _peerThreadKey(name: fromName, id: fromId);
+      final existing = _messagesByPeer[tKey] ?? [];
+
+      // ✅ منع التكرار
+      final incomingId = (msg.messageId ?? '').trim();
+      if (incomingId.isNotEmpty &&
+          existing.any((m) => (m['id'] ?? '').toString() == incomingId)) {
+        return;
+      }
+
       final timeLabel = msg.timestamp.isNotEmpty
           ? msg.timestamp
           : TimeOfDay.now().format(context);
 
       final entry = <String, dynamic>{
+        'id': incomingId.isNotEmpty ? incomingId : _uuid.v4(),
         'text': text,
         'fromId': fromId,
         'fromName': fromName.isNotEmpty ? fromName : fromId,
         'time': timeLabel,
+        'timestampMs': DateTime.now().millisecondsSinceEpoch,
         'via': 'mesh',
       };
 
-      final list = _messagesByPeer.putIfAbsent(tKey, () => []);
-      list.add(entry);
+      existing.add(entry);
+      _messagesByPeer[tKey] = existing;
       unawaited(_persistAndSync(syncCloud: false));
 
       final cb = _onIncomingMeshForOpenChat;
@@ -883,8 +956,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
-            _messagesByPeer[threadKey] =
-                List<Map<String, dynamic>>.from(updatedMessages);
+            // ✅ دمج بدون تكرار
+            final merged = _mergeMessages(
+              _messagesByPeer[threadKey] ?? [],
+              List<Map<String, dynamic>>.from(updatedMessages),
+            );
+            _messagesByPeer[threadKey] = merged;
             unawaited(_persistAndSync(syncCloud: false));
           },
           onNotice: (msg, {bool isError = false}) {
@@ -1107,53 +1184,70 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _setLookupNotice('تم إرسال طلب صداقة إلى $resolvedName');
   }
 
+  // ✅ قبول الطلب بشكل ذري (منع التضارب)
   Future<void> _acceptFriendRequest(Map<String, dynamic> req) async {
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
     if (name.isEmpty && id.isEmpty) return;
 
-    final myDocKey = _normKey(_accountName);
-    final fromDocId = id.isNotEmpty ? id : _normKey(name);
-    if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
-      try {
-        await FirebaseFirestore.instance
-            .collection('elnaseh_usernames')
-            .doc(myDocKey)
-            .collection('friend_requests')
-            .doc(fromDocId)
-            .delete()
-            .timeout(const Duration(seconds: 4));
-      } catch (e) {
-        debugPrint('_acceptFriendRequest delete error: $e');
+    await _runLocked('friend_req_$id', () async {
+      final myDocKey = _normKey(_accountName);
+      if (myDocKey.isNotEmpty && id.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance.runTransaction((tx) async {
+            final reqRef = FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(myDocKey)
+                .collection('friend_requests')
+                .doc(id);
+            final reqSnap = await tx.get(reqRef);
+            if (!reqSnap.exists) return;
+            final userRef = FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(myDocKey);
+            final userSnap = await tx.get(userRef);
+            final friends =
+                List<String>.from(userSnap.data()?['friendIds'] ?? []);
+            if (!friends.contains(id)) friends.add(id);
+            tx.delete(reqRef);
+            tx.update(userRef, {
+              'friendIds': friends,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }).timeout(const Duration(seconds: 5));
+        } catch (e) {
+          debugPrint('_acceptFriendRequest tx error: $e');
+        }
       }
-    }
 
-    setState(() {
-      _friendRequests.remove(req);
-      _blocked.removeWhere((b) =>
-          _normKey(b['name'] ?? '') == _normKey(name) ||
-          (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
-      final exists = _friends.any(
-        (f) =>
-            _normKey((f['name'] ?? '').toString()) == _normKey(name) ||
-            (id.isNotEmpty &&
-                (f['id'] ?? '').toString().toUpperCase() == id),
-      );
-      if (!exists) {
-        _friends.add({
-          'id': id,
-          'name': name,
-          'radarOpen': true,
-          'friendAllowedMe': true,
-          'friendBlockedMe': false,
-          'sosEnabled': false,
-          'deadManSwitchEnabled': false,
-        });
-        _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
-            .compareTo(_normKey((b['name'] ?? '').toString())));
-      }
+      if (!mounted) return;
+      setState(() {
+        _friendRequests.remove(req);
+        _blocked.removeWhere((b) =>
+            _normKey(b['name'] ?? '') == _normKey(name) ||
+            (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
+        final exists = _friends.any(
+          (f) =>
+              _normKey((f['name'] ?? '').toString()) == _normKey(name) ||
+              (id.isNotEmpty &&
+                  (f['id'] ?? '').toString().toUpperCase() == id),
+        );
+        if (!exists) {
+          _friends.add({
+            'id': id,
+            'name': name,
+            'radarOpen': true,
+            'friendAllowedMe': true,
+            'friendBlockedMe': false,
+            'sosEnabled': false,
+            'deadManSwitchEnabled': false,
+          });
+          _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
+              .compareTo(_normKey((b['name'] ?? '').toString())));
+        }
+      });
+      unawaited(_persistAndSync());
     });
-    await _persistAndSync();
   }
 
   Future<void> _rejectFriendRequest(Map<String, dynamic> req) async {
@@ -1161,39 +1255,42 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
 
-    try {
-      if (outgoing) {
-        final targetKey = _normKey(name);
-        if (targetKey.isNotEmpty && _accountId.isNotEmpty) {
-          await FirebaseFirestore.instance
-              .collection('elnaseh_usernames')
-              .doc(targetKey)
-              .collection('friend_requests')
-              .doc(_accountId)
-              .delete()
-              .timeout(const Duration(seconds: 4));
+    await _runLocked('friend_req_$id', () async {
+      try {
+        if (outgoing) {
+          final targetKey = _normKey(name);
+          if (targetKey.isNotEmpty && _accountId.isNotEmpty) {
+            await FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(targetKey)
+                .collection('friend_requests')
+                .doc(_accountId)
+                .delete()
+                .timeout(const Duration(seconds: 4));
+          }
+        } else {
+          final myDocKey = _normKey(_accountName);
+          final fromDocId = id.isNotEmpty ? id : _normKey(name);
+          if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
+            await FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(myDocKey)
+                .collection('friend_requests')
+                .doc(fromDocId)
+                .delete()
+                .timeout(const Duration(seconds: 4));
+          }
         }
-      } else {
-        final myDocKey = _normKey(_accountName);
-        final fromDocId = id.isNotEmpty ? id : _normKey(name);
-        if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
-          await FirebaseFirestore.instance
-              .collection('elnaseh_usernames')
-              .doc(myDocKey)
-              .collection('friend_requests')
-              .doc(fromDocId)
-              .delete()
-              .timeout(const Duration(seconds: 4));
-        }
+      } catch (e) {
+        debugPrint('_rejectFriendRequest error: $e');
       }
-    } catch (e) {
-      debugPrint('_rejectFriendRequest error: $e');
-    }
 
-    setState(() {
-      _friendRequests.remove(req);
+      if (!mounted) return;
+      setState(() {
+        _friendRequests.remove(req);
+      });
+      unawaited(_persistAndSync(syncCloud: false));
     });
-    await _persistAndSync(syncCloud: false);
   }
 
   Future<void> _toggleAllow(Map<String, dynamic> friend) async {
@@ -1201,21 +1298,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (idx < 0) return;
     final bound = _friends[idx];
     final name = (bound['name'] ?? '').toString();
-    final id = (bound['id'] ?? '').toString();
+    final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     if (_isBlockedLocally(name, id) || bound['friendBlockedMe'] == true) {
       _setLookupNotice('ارفع الحظر أولاً لتفعيل السماح', isError: true);
       return;
     }
-    final nextState = !(bound['radarOpen'] == true);
-    setState(() {
-      bound['radarOpen'] = nextState;
+    await _runLocked('allow_$id', () async {
+      final nextState = !(bound['radarOpen'] == true);
+      if (!mounted) return;
+      setState(() {
+        bound['radarOpen'] = nextState;
+      });
+      await _persistAndSync();
+      _setLookupNotice(
+        nextState ? 'تم تفعيل السماح لـ $name' : 'تم إيقاف السماح عن $name',
+      );
     });
-    await _persistAndSync();
-    _setLookupNotice(
-      nextState ? 'تم تفعيل السماح لـ $name' : 'تم إيقاف السماح عن $name',
-    );
   }
 
+  // ✅ DDM بشكل ذري (منع التضارب)
   Future<void> _toggleDdm(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1230,27 +1331,66 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _setLookupNotice('لا يمكن تفعيل DDM بدون معرّف حساب', isError: true);
       return;
     }
-    final currentlyOn = bound['deadManSwitchEnabled'] == true;
-    if (!currentlyOn) {
-      final activeOthers = _countActiveDdm(excludeId: id, clamp: false);
-      if (activeOthers >= _maxDdmFriends) {
-        _setLookupNotice(
-          'الحد الأقصى لـ DDM هو $_maxDdmFriends أصدقاء فقط',
-          isError: true,
-        );
-        return;
+
+    await _runLocked('ddm_$id', () async {
+      final currentlyOn = bound['deadManSwitchEnabled'] == true;
+      if (!currentlyOn) {
+        final activeOthers = _countActiveDdm(excludeId: id, clamp: false);
+        if (activeOthers >= _maxDdmFriends) {
+          _setLookupNotice(
+            'الحد الأقصى لـ DDM هو $_maxDdmFriends أصدقاء فقط',
+            isError: true,
+          );
+          return;
+        }
       }
-    }
-    setState(() {
-      bound['deadManSwitchEnabled'] = !currentlyOn;
+
+      if (!mounted) return;
+      setState(() {
+        bound['deadManSwitchEnabled'] = !currentlyOn;
+      });
+      unawaited(_persistAndSync(syncCloud: false));
+
+      final docKey = _normKey(_accountName);
+      if (docKey.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance.runTransaction((tx) async {
+            final userRef = FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(docKey);
+            final snap = await tx.get(userRef);
+            if (!snap.exists) return;
+            final ddm =
+                List<String>.from(snap.data()?['ddmFriendIds'] ?? []);
+            if (!currentlyOn) {
+              if (!ddm.contains(id)) ddm.add(id);
+            } else {
+              ddm.remove(id);
+            }
+            tx.update(userRef, {
+              'ddmFriendIds': ddm,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }).timeout(const Duration(seconds: 5));
+        } catch (e) {
+          debugPrint('ddm tx error: $e');
+          if (mounted) {
+            setState(() {
+              bound['deadManSwitchEnabled'] = currentlyOn;
+            });
+          }
+          _setLookupNotice('تعذر تحديث DDM، حاول مرة أخرى', isError: true);
+          return;
+        }
+      }
+
+      final totalNow = _countActiveDdm();
+      _setLookupNotice(
+        !currentlyOn
+            ? 'تم تفعيل DDM لـ $name ($totalNow/$_maxDdmFriends)'
+            : 'تم إيقاف DDM عن $name ($totalNow/$_maxDdmFriends)',
+      );
     });
-    await _persistAndSync();
-    final totalNow = _countActiveDdm();
-    _setLookupNotice(
-      !currentlyOn
-          ? 'تم تفعيل DDM لـ $name ($totalNow/$_maxDdmFriends)'
-          : 'تم إيقاف DDM عن $name ($totalNow/$_maxDdmFriends)',
-    );
   }
 
   Future<void> _openMessageForFriend(Map<String, dynamic> friend) async {
@@ -1261,6 +1401,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _openPeerChatSheet(peerName: name, peerId: id);
   }
 
+  // ✅ حظر ذري (منع التضارب)
   Future<void> _blockFriend(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
     if (idx < 0) return;
@@ -1268,60 +1409,130 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final name = (bound['name'] ?? '').toString().trim();
     final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     final label = name.isNotEmpty ? name : id;
-    setState(() {
-      bound['radarOpen'] = false;
-      bound['sosEnabled'] = false;
-      bound['deadManSwitchEnabled'] = false;
-      _friends.removeAt(idx);
-      final already = _blocked.any((b) =>
-          _normKey(b['name'] ?? '') == _normKey(name) ||
-          (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
-      if (!already && (name.isNotEmpty || id.isNotEmpty)) {
-        _blocked.add({'name': name, 'id': id});
+
+    await _runLocked('block_$id', () async {
+      if (!mounted) return;
+      setState(() {
+        bound['radarOpen'] = false;
+        bound['sosEnabled'] = false;
+        bound['deadManSwitchEnabled'] = false;
+        _friends.removeAt(idx);
+        final already = _blocked.any((b) =>
+            _normKey(b['name'] ?? '') == _normKey(name) ||
+            (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
+        if (!already && (name.isNotEmpty || id.isNotEmpty)) {
+          _blocked.add({'name': name, 'id': id});
+        }
+      });
+      unawaited(_persistAndSync(syncCloud: false));
+
+      final docKey = _normKey(_accountName);
+      if (docKey.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance.runTransaction((tx) async {
+            final userRef = FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(docKey);
+            final snap = await tx.get(userRef);
+            if (!snap.exists) return;
+            final blocked =
+                List<String>.from(snap.data()?['blockedUsers'] ?? []);
+            final nId = id.toUpperCase();
+            final nName = name.toLowerCase();
+            final alreadyIn = blocked.any((b) =>
+                (nId.isNotEmpty && b.toUpperCase() == nId) ||
+                (nName.isNotEmpty && b.toLowerCase() == nName));
+            if (!alreadyIn) {
+              if (nId.isNotEmpty) blocked.add(nId);
+              if (nName.isNotEmpty) blocked.add(nName);
+              tx.update(userRef, {
+                'blockedUsers': blocked,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+          }).timeout(const Duration(seconds: 5));
+        } catch (e) {
+          debugPrint('block tx error: $e');
+        }
       }
+
+      _setLookupNotice('تم حظر $label');
     });
-    await _persistAndSync();
-    _setLookupNotice(
-      'تم حظر $label وإيقاف التواصل والظهور المتبادل بينكما فقط',
-    );
   }
 
+  // ✅ فك الحظر ذري (منع التضارب)
   Future<void> _unblockUser(Map<String, dynamic> entry) async {
     final name = (entry['name'] ?? '').toString().trim();
-    final id = (entry['id'] ?? '').toString().trim();
-    setState(() {
-      _blocked.removeWhere((b) =>
-          _normKey(b['name'] ?? '') == _normKey(name) &&
-          _normKey(b['id'] ?? '') == _normKey(id));
-      final displayName = name.isNotEmpty ? name : id;
-      if (displayName.isEmpty) return;
-      final exists = _friends.any(
-        (f) =>
-            _normKey((f['name'] ?? '').toString()) == _normKey(displayName) ||
-            (id.isNotEmpty &&
-                (f['id'] ?? '').toString().toUpperCase() == id.toUpperCase()),
-      );
-      if (!exists) {
-        _friends.add({
-          'id': id,
-          'name': displayName,
-          'radarOpen': false,
-          'friendAllowedMe': true,
-          'friendBlockedMe': false,
-          'sosEnabled': false,
-          'deadManSwitchEnabled': false,
-        });
+    final id = (entry['id'] ?? '').toString().trim().toUpperCase();
+
+    await _runLocked('block_$id', () async {
+      if (!mounted) return;
+      setState(() {
+        _blocked.removeWhere((b) =>
+            _normKey(b['name'] ?? '') == _normKey(name) &&
+            _normKey(b['id'] ?? '') == _normKey(id));
+        final displayName = name.isNotEmpty ? name : id;
+        if (displayName.isEmpty) return;
+        final exists = _friends.any(
+          (f) =>
+              _normKey((f['name'] ?? '').toString()) ==
+                  _normKey(displayName) ||
+              (id.isNotEmpty &&
+                  (f['id'] ?? '').toString().toUpperCase() == id.toUpperCase()),
+        );
+        if (!exists) {
+          _friends.add({
+            'id': id,
+            'name': displayName,
+            'radarOpen': false,
+            'friendAllowedMe': true,
+            'friendBlockedMe': false,
+            'sosEnabled': false,
+            'deadManSwitchEnabled': false,
+          });
+        }
+      });
+      unawaited(_persistAndSync(syncCloud: false));
+
+      final docKey = _normKey(_accountName);
+      if (docKey.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance.runTransaction((tx) async {
+            final userRef = FirebaseFirestore.instance
+                .collection('elnaseh_usernames')
+                .doc(docKey);
+            final snap = await tx.get(userRef);
+            if (!snap.exists) return;
+            final blocked =
+                List<String>.from(snap.data()?['blockedUsers'] ?? []);
+            final nId = id.toUpperCase();
+            final nName = name.toLowerCase();
+            blocked.removeWhere((b) =>
+                (nId.isNotEmpty && b.toUpperCase() == nId) ||
+                (nName.isNotEmpty && b.toLowerCase() == nName));
+            tx.update(userRef, {
+              'blockedUsers': blocked,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }).timeout(const Duration(seconds: 5));
+        } catch (e) {
+          debugPrint('unblock tx error: $e');
+        }
       }
+
+      await _refreshPeerRadarStatuses();
+      unawaited(_persistAndSync(syncCloud: true));
+      _setLookupNotice('تم فك الحظر عن ${name.isNotEmpty ? name : id}');
     });
-    await _refreshPeerRadarStatuses();
-    await _persistAndSync();
-    _setLookupNotice('تم فك الحظر عن ${name.isNotEmpty ? name : id}');
   }
 
   Future<void> _changeVisibilityMode(String mode) async {
-    setState(() => _visibilityMode = mode);
-    await _persistAndSync();
-    _setLookupNotice('تم تغيير وضع الظهور إلى: ${_visibilityLabel(mode)}');
+    await _runLocked('visibility', () async {
+      if (!mounted) return;
+      setState(() => _visibilityMode = mode);
+      await _persistAndSync();
+      _setLookupNotice('تم تغيير وضع الظهور إلى: ${_visibilityLabel(mode)}');
+    });
   }
 
   String _visibilityLabel(String mode) {
@@ -2117,6 +2328,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
   bool _sending = false;
   bool _startingStream = false;
+  static const _uuid = Uuid();
 
   bool get _canUseCloud =>
       widget.peerId.trim().isNotEmpty && widget.accountId.trim().isNotEmpty;
@@ -2127,6 +2339,32 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       widget.peerId.trim().toUpperCase(),
     ]..sort();
     return pair.join('_');
+  }
+
+  // ✅ دمج الرسائل بدون تكرار
+  String _fingerprint(Map<String, dynamic> m) {
+    final id = (m['id'] ?? '').toString().trim();
+    if (id.isNotEmpty) return 'id:$id';
+    final f = (m['fromId'] ?? '').toString().toUpperCase();
+    final t = (m['text'] ?? '').toString().trim();
+    final ts = (m['timestampMs'] ?? '').toString();
+    return 'fb:$f|$t|$ts';
+  }
+
+  List<Map<String, dynamic>> _merge(
+      List<Map<String, dynamic>> a, List<Map<String, dynamic>> b) {
+    final map = <String, Map<String, dynamic>>{};
+    for (final m in a) {
+      map[_fingerprint(m)] = Map<String, dynamic>.from(m);
+    }
+    for (final m in b) {
+      final k = _fingerprint(m);
+      if (!map.containsKey(k)) map[k] = Map<String, dynamic>.from(m);
+    }
+    final list = map.values.toList();
+    list.sort((x, y) => ((x['timestampMs'] ?? 0) as int)
+        .compareTo((y['timestampMs'] ?? 0) as int));
+    return list;
   }
 
   @override
@@ -2141,6 +2379,12 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
               (msg['fromId'] ?? '').toString().toUpperCase() ==
                   widget.peerId.toUpperCase());
       if (!matchesPeer) return;
+      // ✅ منع التكرار
+      final incomingId = (msg['id'] ?? '').toString().trim();
+      if (incomingId.isNotEmpty &&
+          _messages.any((m) => (m['id'] ?? '').toString() == incomingId)) {
+        return;
+      }
       setState(() {
         _messages.add(msg);
       });
@@ -2186,6 +2430,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     });
   }
 
+  // ✅ دمج الرسائل السحابية مع المحلية بدون تكرار
   void _startChatStream() {
     if (!_canUseCloud || _startingStream) return;
     _startingStream = true;
@@ -2198,22 +2443,24 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
         .snapshots()
         .listen((snap) {
       if (!mounted) return;
-      final synced = <Map<String, dynamic>>[];
+      final cloudMessages = <Map<String, dynamic>>[];
       for (final d in snap.docs) {
         final m = d.data();
-        synced.add({
+        cloudMessages.add({
           'id': d.id,
           'text': (m['text'] ?? '').toString(),
           'fromId': (m['fromId'] ?? '').toString(),
           'fromName': (m['fromName'] ?? '').toString(),
           'time': (m['timeLabel'] ?? '').toString(),
+          'timestampMs': m['timestampMs'] ?? 0,
         });
       }
+      final merged = _merge(_messages, cloudMessages);
       _startingStream = false;
       setState(() {
         _messages
           ..clear()
-          ..addAll(synced);
+          ..addAll(merged);
       });
       widget.onMessagesUpdated(widget.threadKey, _messages);
       _scrollToBottom();
@@ -2223,6 +2470,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     });
   }
 
+  // ✅ إرسال رسالة مع UUID (يمنع التكرار)
   Future<void> _sendNow() async {
     if (_sending) return;
     final text = _inputCtrl.text.trim();
@@ -2235,13 +2483,25 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     }
 
     setState(() => _sending = true);
+    final messageId = _uuid.v4();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final timeLabel = TimeOfDay.now().format(context);
     final entry = <String, dynamic>{
+      'id': messageId,
       'text': text,
       'fromId': widget.accountId,
       'fromName': widget.accountName,
       'time': timeLabel,
+      'timestampMs': nowMs,
     };
+
+    // أضف محلياً فوراً
+    if (mounted) {
+      setState(() => _messages.add(entry));
+    }
+    widget.onMessagesUpdated(widget.threadKey, _messages);
+    _scrollToBottom();
+    _inputCtrl.clear();
 
     bool meshOk = false;
     try {
@@ -2264,38 +2524,31 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     bool cloudOk = false;
     try {
       if (_canUseCloud) {
+        // ✅ UUID كـ Document ID → Idempotent
         await FirebaseFirestore.instance
             .collection('elnaseh_chats')
             .doc(_threadId)
             .collection('messages')
-            .add({
+            .doc(messageId)
+            .set({
           'text': text,
           'fromId': widget.accountId,
           'fromName': widget.accountName,
           'timeLabel': timeLabel,
+          'timestampMs': nowMs,
           'createdAt': FieldValue.serverTimestamp(),
-        }).timeout(const Duration(seconds: 5));
+        }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
         cloudOk = true;
       }
     } catch (e) {
       debugPrint('_PeerChatScreen send error: $e');
     }
 
-    if (!_canUseCloud || !cloudOk) {
-      if (mounted) {
-        setState(() {
-          _messages.add(entry);
-        });
-      }
-      widget.onMessagesUpdated(widget.threadKey, _messages);
-      if (!cloudOk && !meshOk && _canUseCloud) {
-        widget.onNotice('تعذر إرسال الرسالة سحابياً، تم حفظها محلياً',
-            isError: true);
-      }
+    if (!cloudOk && !meshOk && _canUseCloud) {
+      widget.onNotice('تعذر إرسال الرسالة سحابياً، تم حفظها محلياً',
+          isError: true);
     }
 
-    _inputCtrl.clear();
-    _scrollToBottom();
     if (meshOk || cloudOk) {
       widget.onNotice(
         'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}',
