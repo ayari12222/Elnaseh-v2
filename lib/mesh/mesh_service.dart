@@ -1,11 +1,9 @@
 import 'dart:async';
-import 'dart:typed_data';
 
-import 'package:geolocator/geolocator.dart';
+// ✅ استيراد MeshEngine من radar_screen.dart
+import '../screens/radar_screen.dart';
 
-import 'mesh_engine.dart'; // ✅ الملف الذي أرسلته لي (MeshEngine)
-
-/// نموذج رسالة موحد (متوافق مع ما يستدعيه freind_sync.dart)
+/// نموذج رسالة موحد (متوافق مع ما يستدعيه freind_sync.dart و social_accounts_screen.dart)
 class MeshMessage {
   final String type;
   final String fromId;
@@ -34,7 +32,7 @@ class MeshMessage {
       );
 }
 
-/// واجهة (Wrapper) حول MeshEngine الموجود فعلاً
+/// واجهة (Wrapper) حول MeshEngine الموجود فعلاً في radar_screen.dart
 class MeshService {
   MeshService._();
   static final MeshService instance = MeshService._();
@@ -64,7 +62,6 @@ class MeshService {
     if (_running) return;
     _running = true;
 
-    // ✅ أنشئ MeshEngine إذا لم يكن موجوداً
     _engine ??= MeshEngine(
       serviceId: 'com.elnaseh.app',
       onMessageReceived: (ev) {
@@ -74,18 +71,8 @@ class MeshService {
           _chatController.add(msg);
         }
       },
-      onPeerUpdated: (id, name, connected, {lat, lng}) {
-        // يمكن إضافة منطق لتتبع الأجهزة
-      },
-      onToast: (msg) {
-        // يمكن عرض رسالة
-      },
-      onStateChanged: () {
-        // يمكن تحديث الحالة
-      },
     );
 
-    // ✅ كوّن المحرك
     _engine!.configure(
       deviceId: _accountId,
       userName: _accountName.isNotEmpty ? _accountName : _accountId,
@@ -93,7 +80,6 @@ class MeshService {
       visibilityMode: 'all',
     );
 
-    // ✅ ابدأ الإعلان والاكتشاف
     await _engine!.restartMesh(force: true);
   }
 
