@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'friend_sync_service.dart';
+import 'mesh/mesh_service.dart';
+import 'models/friend.dart';
 
 class SocialAccountsScreen extends StatefulWidget {
   final String? initialAccountId;
@@ -57,13 +59,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   // ✅ أنواع صحيحة
   final List<Map<String, dynamic>> _friends = [];
   final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, String>> _blocked = [];
+  final List<Map<String, dynamic>> _blocked = [];
   final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
   String _visibilityMode = 'all';
 
   // ✅ اشتراكات الاستماع المباشر
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<MeshMessage>? _meshChatSub;
+
+  // إشعار فوري لشاشة المحادثة المفتوحة عند وصول رسالة Mesh
+  void Function(String threadKey, Map<String, dynamic> message)?
+      _onIncomingMeshForOpenChat;
 
   @override
   void initState() {
@@ -77,18 +84,60 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (initName != null && initName.trim().isNotEmpty) {
       _accountName = initName.trim();
     }
+    _startMeshChatListener();
     unawaited(_loadData());
   }
 
   @override
   void dispose() {
     _bannerTimer?.cancel();
-    _requestsSub?.cancel();
-    _incomingReqSub?.cancel();
+    unawaited(_requestsSub?.cancel());
+    unawaited(_incomingReqSub?.cancel());
+    unawaited(_meshChatSub?.cancel());
     _tabController.dispose();
     _searchCtrl.dispose();
     _quickAddCtrl.dispose();
     super.dispose();
+  }
+
+  void _startMeshChatListener() {
+    unawaited(_meshChatSub?.cancel());
+    _meshChatSub = FriendSyncService.instance.meshMessages.listen((msg) {
+      if (!mounted) return;
+      if (msg.type != 'chat') return;
+
+      final fromId = msg.fromId.trim().toUpperCase();
+      final fromName = msg.fromName.trim();
+      final text = msg.text.trim();
+      if (text.isEmpty) return;
+      if (_isBlockedLocally(fromName, fromId)) return;
+
+      final tKey = _peerThreadKey(name: fromName, id: fromId);
+      final timeLabel = msg.timestamp.isNotEmpty
+          ? msg.timestamp
+          : TimeOfDay.now().format(context);
+
+      final entry = <String, dynamic>{
+        'text': text,
+        'fromId': fromId,
+        'fromName': fromName.isNotEmpty ? fromName : fromId,
+        'time': timeLabel,
+        'via': 'mesh',
+      };
+
+      final list = _messagesByPeer.putIfAbsent(tKey, () => []);
+      list.add(entry);
+      unawaited(_persistAndSync(syncCloud: false));
+
+      final cb = _onIncomingMeshForOpenChat;
+      if (cb != null) {
+        cb(tKey, entry);
+      } else if (mounted) {
+        setState(() {});
+      }
+    }, onError: (Object e) {
+      debugPrint('_startMeshChatListener error: $e');
+    });
   }
 
   Future<File> _friendsJsonFile() async {
@@ -421,7 +470,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      final syncSvc = FriendSyncService();
+      final syncSvc = FriendSyncService.instance;
       for (final rawId in syncSvc.radarFriendIds) {
         final id = rawId.toString().trim().toUpperCase();
         if (id.isEmpty) continue;
@@ -492,7 +541,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   void _startIncomingRequestsListener() {
     final docKey = _normKey(_accountName);
     if (docKey.isEmpty) return;
-    _incomingReqSub?.cancel();
+    unawaited(_incomingReqSub?.cancel());
     _incomingReqSub = FirebaseFirestore.instance
         .collection('elnaseh_usernames')
         .doc(docKey)
@@ -532,7 +581,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   void _startOutgoingRequestsListener() {
-    _requestsSub?.cancel();
+    unawaited(_requestsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
     final myUpperId = _accountId.trim().toUpperCase();
 
@@ -653,7 +702,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .toList();
       await fFile.writeAsString(jsonEncode(jsonList), flush: true);
 
-      final syncSvc = FriendSyncService();
+      final syncSvc = FriendSyncService.instance;
       if (_accountId.isNotEmpty || _accountName.isNotEmpty) {
         syncSvc.updateAccountIdentity(
           accountId: _accountId,
@@ -844,9 +893,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _setLookupNotice(msg, isError: isError);
           },
           avatarBuilder: (label) => _buildAvatarBadge(label),
+          registerIncomingMeshCallback: (cb) {
+            _onIncomingMeshForOpenChat = cb;
+          },
         ),
       ),
     );
+    _onIncomingMeshForOpenChat = null;
+    if (mounted) setState(() {});
   }
 
   Future<void> _showFoundAccountDialog(Map<String, dynamic> found) async {
@@ -2024,10 +2078,14 @@ class _PeerChatScreen extends StatefulWidget {
   final String threadKey;
   final List<Map<String, dynamic>> initialLocalMessages;
   final bool Function() isBlockedCheck;
-  final void Function(String threadKey, List<Map<String, dynamic>> messages)
+  final void Function(
+          String threadKey, List<Map<String, dynamic>> messages)
       onMessagesUpdated;
   final void Function(String msg, {bool isError}) onNotice;
   final Widget Function(String label) avatarBuilder;
+  final void Function(
+    void Function(String threadKey, Map<String, dynamic> message)? cb,
+  )? registerIncomingMeshCallback;
 
   const _PeerChatScreen({
     required this.accountId,
@@ -2046,6 +2104,7 @@ class _PeerChatScreen extends StatefulWidget {
     required this.onMessagesUpdated,
     required this.onNotice,
     required this.avatarBuilder,
+    this.registerIncomingMeshCallback,
   });
 
   @override
@@ -2077,6 +2136,19 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _messages.addAll(widget.initialLocalMessages);
+    widget.registerIncomingMeshCallback?.call((threadKey, msg) {
+      if (!mounted) return;
+      final matchesPeer = threadKey == widget.threadKey ||
+          (widget.peerId.isNotEmpty &&
+              (msg['fromId'] ?? '').toString().toUpperCase() ==
+                  widget.peerId.toUpperCase());
+      if (!matchesPeer) return;
+      setState(() {
+        _messages.add(msg);
+      });
+      widget.onMessagesUpdated(widget.threadKey, _messages);
+      _scrollToBottom();
+    });
     _startChatStream();
     _scrollToBottom();
   }
@@ -2096,6 +2168,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
 
   @override
   void dispose() {
+    widget.registerIncomingMeshCallback?.call(null);
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_chatSub?.cancel());
     _inputCtrl.dispose();
@@ -2118,7 +2191,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
   void _startChatStream() {
     if (!_canUseCloud || _startingStream) return;
     _startingStream = true;
-    _chatSub?.cancel();
+    unawaited(_chatSub?.cancel());
     _chatSub = FirebaseFirestore.instance
         .collection('elnaseh_chats')
         .doc(_threadId)
@@ -2172,6 +2245,24 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       'time': timeLabel,
     };
 
+    bool meshOk = false;
+    try {
+      if (widget.accountId.isNotEmpty || widget.accountName.isNotEmpty) {
+        FriendSyncService.instance.updateAccountIdentity(
+          accountId: widget.accountId,
+          accountName: widget.accountName,
+        );
+      }
+      meshOk = await FriendSyncService.instance.sendMeshMessage(
+        peerId: widget.peerId,
+        peerName: widget.peerName,
+        text: text,
+      );
+      if (meshOk) entry['via'] = 'mesh';
+    } catch (e) {
+      debugPrint('_PeerChatScreen mesh send error: $e');
+    }
+
     bool cloudOk = false;
     try {
       if (_canUseCloud) {
@@ -2193,14 +2284,13 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     }
 
     if (!_canUseCloud || !cloudOk) {
-      // fallback محلي
       if (mounted) {
         setState(() {
           _messages.add(entry);
         });
       }
       widget.onMessagesUpdated(widget.threadKey, _messages);
-      if (!cloudOk && _canUseCloud) {
+      if (!cloudOk && !meshOk && _canUseCloud) {
         widget.onNotice('تعذر إرسال الرسالة سحابياً، تم حفظها محلياً',
             isError: true);
       }
@@ -2208,7 +2298,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
 
     _inputCtrl.clear();
     _scrollToBottom();
-    if (cloudOk) {
+    if (meshOk || cloudOk) {
       widget.onNotice(
         'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}',
       );
