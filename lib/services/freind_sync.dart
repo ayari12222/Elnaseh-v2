@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'mesh/mesh_service.dart';
-import 'models/friend.dart';
+import '../mesh/mesh_service.dart';
+import '../models/friend.dart';
 
 class FriendSyncService {
   FriendSyncService._();
@@ -17,14 +17,14 @@ class FriendSyncService {
   String _accountName = '';
 
   final List<String> _radarFriendIds = [];
-  final List<Map<String, dynamic>> _radarFriends = []; // ✅ تم الإصلاح
+  final List<Map<String, dynamic>> _radarFriends = [];
 
   StreamSubscription<MeshMessage>? _meshSub;
   bool _started = false;
 
   List<String> get radarFriendIds => List<String>.unmodifiable(_radarFriendIds);
   List<Map<String, dynamic>> get radarFriends =>
-      List<Map<String, dynamic>>.unmodifiable(_radarFriends); // ✅ تم الإصلاح
+      List<Map<String, dynamic>>.unmodifiable(_radarFriends);
 
   bool get isStarted => _started;
   bool get isMeshRunning => MeshService.instance.isRunning;
@@ -32,7 +32,6 @@ class FriendSyncService {
   Stream<MeshMessage> get meshMessages => MeshService.instance.messages;
   Stream<MeshMessage> get meshChatMessages => MeshService.instance.chatMessages;
 
-  // ===== الهوية =====
   void updateAccountIdentity({
     required String accountId,
     required String accountName,
@@ -48,24 +47,20 @@ class FriendSyncService {
   String get accountId => _accountId;
   String get accountName => _accountName;
 
-  // ===== التحميل من التخزين =====
   Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getStringList(_prefsKeyRadarFriends) ?? [];
       _radarFriendIds
         ..clear()
-        ..addAll(
-          saved
-              .map((e) => e.trim().toUpperCase())
-              .where((e) => e.isNotEmpty),
-        );
+        ..addAll(saved
+            .map((e) => e.trim().toUpperCase())
+            .where((e) => e.isNotEmpty));
     } catch (e) {
       debugPrint('FriendSyncService.load error: $e');
     }
   }
 
-  // ===== الحفظ في التخزين =====
   Future<void> _persist() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -75,43 +70,34 @@ class FriendSyncService {
     }
   }
 
-  // ===== مزامنة الأصدقاء إلى الرادار =====
   Future<void> syncFriendsToRadar({
-    List<Map<String, dynamic>>? externalFriends, // ✅ تم الإصلاح
+    List<Map<String, dynamic>>? externalFriends,
     String radarMode = 'all',
   }) async {
     try {
-      // 1) بدء Mesh
       await MeshService.instance.updateIdentity(
         accountId: _accountId,
         accountName: _accountName,
       );
       await MeshService.instance.start();
 
-      // 2) تحديث قائمة الأصدقاء
       if (externalFriends != null) {
         _radarFriendIds
           ..clear()
-          ..addAll(
-            externalFriends
-                .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
-                .where((e) => e.isNotEmpty),
-          );
+          ..addAll(externalFriends
+              .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+              .where((e) => e.isNotEmpty));
         _radarFriends
           ..clear()
           ..addAll(externalFriends.map((e) => Map<String, dynamic>.from(e)));
-
         await _persist();
       }
 
-      // 3) بث وجودنا
       if (_accountId.isNotEmpty) {
         await MeshService.instance.broadcastPresence();
       }
 
-      // 4) بدء الاستماع لرسائل Mesh
       _startMeshListener();
-
       _started = true;
     } catch (e) {
       debugPrint('FriendSyncService.syncFriendsToRadar error: $e');
@@ -125,7 +111,6 @@ class FriendSyncService {
     });
   }
 
-  // ===== إرسال رسالة Mesh =====
   Future<bool> sendMeshMessage({
     required String peerId,
     required String peerName,
@@ -146,7 +131,6 @@ class FriendSyncService {
     }
   }
 
-  // ===== إرسال طلب صداقة Mesh =====
   Future<bool> sendMeshFriendRequest({
     required String peerId,
     required String peerName,
@@ -165,7 +149,6 @@ class FriendSyncService {
     }
   }
 
-  // ===== بث وجودنا =====
   Future<void> broadcastPresence() async {
     try {
       await MeshService.instance.broadcastPresence();
@@ -174,7 +157,6 @@ class FriendSyncService {
     }
   }
 
-  // ===== إيقاف =====
   Future<void> stop() async {
     await _meshSub?.cancel();
     _meshSub = null;
@@ -187,5 +169,4 @@ class FriendSyncService {
   }
 }
 
-// Alias للتوافق مع الكود القديم
 typedef FriendSync = FriendSyncService;
