@@ -1,6 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
-/// نموذج الرسالة داخل Mesh
+import 'package:geolocator/geolocator.dart';
+
+import 'mesh_engine.dart'; // ✅ الملف الذي أرسلته لي (MeshEngine)
+
+/// نموذج رسالة موحد (متوافق مع ما يستدعيه freind_sync.dart)
 class MeshMessage {
   final String type;
   final String fromId;
@@ -18,17 +23,18 @@ class MeshMessage {
     this.messageId,
   });
 
-  Map<String, dynamic> toMap() => {
-        'type': type,
-        'fromId': fromId,
-        'fromName': fromName,
-        'text': text,
-        'timestamp': timestamp,
-        if (messageId != null) 'messageId': messageId,
-      };
+  factory MeshMessage.fromRelayEvent(MeshRelayEvent ev) => MeshMessage(
+        type: ev.type,
+        fromId: ev.senderId,
+        fromName: ev.senderName,
+        text: ev.text,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(ev.timestampMs)
+            .toIso8601String(),
+        messageId: ev.messageId,
+      );
 }
 
-/// خدمة Mesh — نسخة هيكلية متوافقة مع بقية الكود
+/// واجهة (Wrapper) حول MeshEngine الموجود فعلاً
 class MeshService {
   MeshService._();
   static final MeshService instance = MeshService._();
@@ -36,9 +42,11 @@ class MeshService {
   final _messagesController = StreamController<MeshMessage>.broadcast();
   final _chatController = StreamController<MeshMessage>.broadcast();
 
+  MeshEngine? _engine;
   bool _running = false;
   String _accountId = '';
   String _accountName = '';
+  String _sharedKey = '';
 
   Stream<MeshMessage> get messages => _messagesController.stream;
   Stream<MeshMessage> get chatMessages => _chatController.stream;
@@ -48,22 +56,57 @@ class MeshService {
     required String accountId,
     required String accountName,
   }) async {
-    _accountId = accountId;
-    _accountName = accountName;
+    _accountId = accountId.trim().toUpperCase();
+    _accountName = accountName.trim();
   }
 
   Future<void> start() async {
     if (_running) return;
     _running = true;
+
+    // ✅ أنشئ MeshEngine إذا لم يكن موجوداً
+    _engine ??= MeshEngine(
+      serviceId: 'com.elnaseh.app',
+      onMessageReceived: (ev) {
+        final msg = MeshMessage.fromRelayEvent(ev);
+        _messagesController.add(msg);
+        if (msg.type == 'chat') {
+          _chatController.add(msg);
+        }
+      },
+      onPeerUpdated: (id, name, connected, {lat, lng}) {
+        // يمكن إضافة منطق لتتبع الأجهزة
+      },
+      onToast: (msg) {
+        // يمكن عرض رسالة
+      },
+      onStateChanged: () {
+        // يمكن تحديث الحالة
+      },
+    );
+
+    // ✅ كوّن المحرك
+    _engine!.configure(
+      deviceId: _accountId,
+      userName: _accountName.isNotEmpty ? _accountName : _accountId,
+      sharedKey: _sharedKey.isNotEmpty ? _sharedKey : null,
+      visibilityMode: 'all',
+    );
+
+    // ✅ ابدأ الإعلان والاكتشاف
+    await _engine!.restartMesh(force: true);
   }
 
   Future<void> stop() async {
     if (!_running) return;
     _running = false;
+    await _engine?.dispose();
+    _engine = null;
   }
 
   Future<void> broadcastPresence() async {
-    if (!_running) return;
+    if (!_running || _engine == null) return;
+    await _engine!.sendPresencePing(force: true);
   }
 
   Future<bool> sendChat({
@@ -72,20 +115,39 @@ class MeshService {
     required String text,
     String? messageId,
   }) async {
-    if (!_running) return false;
-    return true;
+    if (!_running || _engine == null) return false;
+    try {
+      final pkt = await _engine!.createBroadcastPacket(
+        text: text,
+        type: 'chat',
+      );
+      return pkt != null;
+    } catch (e) {
+      print('[MeshService] sendChat error: $e');
+      return false;
+    }
   }
 
   Future<bool> sendFriendRequest({
     required String peerId,
     required String peerName,
   }) async {
-    if (!_running) return false;
-    return true;
+    if (!_running || _engine == null) return false;
+    try {
+      final pkt = await _engine!.createBroadcastPacket(
+        text: 'friend_request',
+        type: 'friend_request',
+      );
+      return pkt != null;
+    } catch (e) {
+      print('[MeshService] sendFriendRequest error: $e');
+      return false;
+    }
   }
 
   void dispose() {
     _messagesController.close();
     _chatController.close();
+    _engine?.dispose();
   }
 }
