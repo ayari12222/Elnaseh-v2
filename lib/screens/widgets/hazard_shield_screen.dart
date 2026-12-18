@@ -19,13 +19,10 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // ============================================================================
-// 1) النماذج والتصنيف + الإحداثيات
+// 1) النماذج
 // ============================================================================
 
-enum HazardKind {
-  earthquakeTremor,
-  explosionCandidate,
-}
+enum HazardKind { earthquakeTremor, explosionCandidate }
 
 enum HazardClassification {
   none,
@@ -34,11 +31,7 @@ enum HazardClassification {
   compoundEmergency,
 }
 
-enum DispatchChannel {
-  offlineMesh,
-  onlineFallback,
-  queuedRetry,
-}
+enum DispatchChannel { offlineMesh, onlineFallback, queuedRetry }
 
 class ShieldGeoPoint {
   final double latitude;
@@ -64,15 +57,13 @@ class ShieldGeoPoint {
         'mapsUrl': mapsUrl,
       };
 
-  factory ShieldGeoPoint.fromJson(Map<String, dynamic> json) {
-    return ShieldGeoPoint(
-      latitude: (json['latitude'] as num?)?.toDouble() ?? 0,
-      longitude: (json['longitude'] as num?)?.toDouble() ?? 0,
-      accuracyMeters: (json['accuracyMeters'] as num?)?.toDouble() ?? 0,
-      capturedAt: DateTime.tryParse(json['capturedAt'] as String? ?? '') ??
-          DateTime.now(),
-    );
-  }
+  factory ShieldGeoPoint.fromJson(Map<String, dynamic> json) => ShieldGeoPoint(
+        latitude: (json['latitude'] as num?)?.toDouble() ?? 0,
+        longitude: (json['longitude'] as num?)?.toDouble() ?? 0,
+        accuracyMeters: (json['accuracyMeters'] as num?)?.toDouble() ?? 0,
+        capturedAt:
+            DateTime.tryParse(json['capturedAt'] as String? ?? '') ?? DateTime.now(),
+      );
 }
 
 class EnvironmentalHazardEvent {
@@ -102,8 +93,8 @@ class EnvironmentalHazardEvent {
           ? HazardKind.explosionCandidate
           : HazardKind.earthquakeTremor,
       intensity: (json['intensity'] as num?)?.toDouble() ?? 0,
-      timestamp: DateTime.tryParse(json['timestamp'] as String? ?? '') ??
-          DateTime.now(),
+      timestamp:
+          DateTime.tryParse(json['timestamp'] as String? ?? '') ?? DateTime.now(),
       corroborated: json['corroborated'] as bool? ?? false,
     );
   }
@@ -115,6 +106,7 @@ class HazardClassificationResult {
   final double confidence;
   final double peakAccelDelta;
   final double peakDb;
+  final double dominantFreqHz;
   final DateTime timestamp;
 
   const HazardClassificationResult({
@@ -123,6 +115,7 @@ class HazardClassificationResult {
     required this.confidence,
     required this.peakAccelDelta,
     required this.peakDb,
+    this.dominantFreqHz = 0,
     required this.timestamp,
   });
 
@@ -132,6 +125,7 @@ class HazardClassificationResult {
         'confidence': confidence,
         'peakAccelDelta': peakAccelDelta,
         'peakDb': peakDb,
+        'dominantFreqHz': dominantFreqHz,
         'timestamp': timestamp.toIso8601String(),
       };
 
@@ -147,8 +141,9 @@ class HazardClassificationResult {
       confidence: (json['confidence'] as num?)?.toDouble() ?? 0,
       peakAccelDelta: (json['peakAccelDelta'] as num?)?.toDouble() ?? 0,
       peakDb: (json['peakDb'] as num?)?.toDouble() ?? 0,
-      timestamp: DateTime.tryParse(json['timestamp'] as String? ?? '') ??
-          DateTime.now(),
+      dominantFreqHz: (json['dominantFreqHz'] as num?)?.toDouble() ?? 0,
+      timestamp:
+          DateTime.tryParse(json['timestamp'] as String? ?? '') ?? DateTime.now(),
     );
   }
 }
@@ -182,20 +177,19 @@ class ShieldDispatchRecord {
     ShieldGeoPoint? location,
     bool? deliveredOffline,
     bool? deliveredOnline,
-  }) {
-    return ShieldDispatchRecord(
-      id: id,
-      classificationName: classificationName,
-      titleAr: titleAr,
-      intensity: intensity,
-      confidence: confidence,
-      recipients: recipients,
-      createdAt: createdAt,
-      location: location ?? this.location,
-      deliveredOffline: deliveredOffline ?? this.deliveredOffline,
-      deliveredOnline: deliveredOnline ?? this.deliveredOnline,
-    );
-  }
+  }) =>
+      ShieldDispatchRecord(
+        id: id,
+        classificationName: classificationName,
+        titleAr: titleAr,
+        intensity: intensity,
+        confidence: confidence,
+        recipients: recipients,
+        createdAt: createdAt,
+        location: location ?? this.location,
+        deliveredOffline: deliveredOffline ?? this.deliveredOffline,
+        deliveredOnline: deliveredOnline ?? this.deliveredOnline,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -221,8 +215,8 @@ class ShieldDispatchRecord {
       recipients: (json['recipients'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
-      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
-          DateTime.now(),
+      createdAt:
+          DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
       location: locJson is Map<String, dynamic>
           ? ShieldGeoPoint.fromJson(locJson)
           : null,
@@ -236,22 +230,23 @@ typedef OfflineMeshSender = Future<bool> Function(ShieldDispatchRecord record);
 typedef OnlineFallbackSender = Future<bool> Function(ShieldDispatchRecord record);
 
 // ============================================================================
-// 2) مفاتيح التخزين المستقلة والثوابت
+// 2) مفاتيح التخزين والثوابت
 // ============================================================================
 
 class HazardShieldPrefs {
-  static const String enabled = 'shield_bg_enabled_v1';
-  static const String manualStop = 'shield_manual_stop_v1';
-  static const String lastAccelG = 'shield_last_accel_g_v1';
-  static const String alertCount = 'shield_alert_count_v1';
-  static const String lastEventJson = 'shield_last_event_json_v1';
-  static const String pendingSosJson = 'shield_pending_sos_json_v1';
-  static const String alarmActive = 'shield_alarm_active_v1';
-  static const String lastHeartbeat = 'shield_last_heartbeat_v1';
-  static const String trustedFriends = 'shield_trusted_friends_v1';
-  static const String lastClassification = 'shield_last_classification_v1';
-  static const String dispatchQueue = 'shield_dispatch_queue_v1';
-  static const String lastGeoJson = 'shield_last_geo_json_v1';
+  static const enabled = 'shield_bg_enabled_v1';
+  static const manualStop = 'shield_manual_stop_v1';
+  static const lastAccelG = 'shield_last_accel_g_v1';
+  static const alertCount = 'shield_alert_count_v1';
+  static const lastEventJson = 'shield_last_event_json_v1';
+  static const pendingSosJson = 'shield_pending_sos_json_v1';
+  static const alarmActive = 'shield_alarm_active_v1';
+  static const lastHeartbeat = 'shield_last_heartbeat_v1';
+  static const lastAlertAt = 'shield_last_alert_at_v1';
+  static const trustedFriends = 'shield_trusted_friends_v1';
+  static const lastClassification = 'shield_last_classification_v1';
+  static const dispatchQueue = 'shield_dispatch_queue_v1';
+  static const lastGeoJson = 'shield_last_geo_json_v1';
 }
 
 const String _kShieldChannelId = 'elnaseh_hazard_shield_channel';
@@ -263,7 +258,83 @@ final FlutterLocalNotificationsPlugin _shieldNotifs =
     FlutterLocalNotificationsPlugin();
 
 // ============================================================================
-// 3) مزود الإحداثيات السريع (أوفلاين أولاً عبر آخر موقع ثم GPS)
+// 3) FFT بسيط (Cooley-Tukey)
+// ============================================================================
+
+class SimpleFFT {
+  static ({List<double> magnitudes, int fftSize}) transform(List<double> samples) {
+    final n = samples.length;
+    if (n < 2) return (magnitudes: const <double>[], fftSize: 0);
+
+    var size = 1;
+    while (size < n) {
+      size <<= 1;
+    }
+    final real = List<double>.filled(size, 0);
+    final imag = List<double>.filled(size, 0);
+    for (var i = 0; i < n; i++) {
+      real[i] = samples[i];
+    }
+
+    _fft(real, imag);
+
+    final out = List<double>.filled(size ~/ 2, 0);
+    for (var i = 0; i < size ~/ 2; i++) {
+      out[i] = sqrt(real[i] * real[i] + imag[i] * imag[i]);
+    }
+    return (magnitudes: out, fftSize: size);
+  }
+
+  static void _fft(List<double> real, List<double> imag) {
+    final n = real.length;
+
+    var j = 0;
+    for (var i = 0; i < n; i++) {
+      if (i < j) {
+        final tr = real[i];
+        real[i] = real[j];
+        real[j] = tr;
+        final ti = imag[i];
+        imag[i] = imag[j];
+        imag[j] = ti;
+      }
+      var m = n >> 1;
+      while (m >= 1 && j >= m) {
+        j -= m;
+        m >>= 1;
+      }
+      j += m;
+    }
+
+    var len = 2;
+    while (len <= n) {
+      final ang = -2 * pi / len;
+      final wr = cos(ang);
+      final wi = sin(ang);
+      for (var i = 0; i < n; i += len) {
+        var cr = 1.0;
+        var ci = 0.0;
+        for (var k = 0; k < len ~/ 2; k++) {
+          final ur = real[i + k];
+          final ui = imag[i + k];
+          final vr = real[i + k + len ~/ 2] * cr - imag[i + k + len ~/ 2] * ci;
+          final vi = real[i + k + len ~/ 2] * ci + imag[i + k + len ~/ 2] * cr;
+          real[i + k] = ur + vr;
+          imag[i + k] = ui + vi;
+          real[i + k + len ~/ 2] = ur - vr;
+          imag[i + k + len ~/ 2] = ui - vi;
+          final ncr = cr * wr - ci * wi;
+          ci = cr * wi + ci * wr;
+          cr = ncr;
+        }
+      }
+      len <<= 1;
+    }
+  }
+}
+
+// ============================================================================
+// 4) مزوّد الإحداثيات
 // ============================================================================
 
 class ShieldLocationProvider {
@@ -275,15 +346,16 @@ class ShieldLocationProvider {
   }) async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return await loadCachedLocation();
+      if (!serviceEnabled) return loadCachedLocation();
 
       var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied && requestPermissionIfMissing) {
+      if (permission == LocationPermission.denied &&
+          requestPermissionIfMissing) {
         permission = await Geolocator.requestPermission();
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        return await loadCachedLocation();
+        return loadCachedLocation();
       }
 
       Position? pos;
@@ -291,14 +363,14 @@ class ShieldLocationProvider {
         pos = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 4),
+            timeLimit: Duration(seconds: 8),
           ),
         );
       } catch (_) {
         pos = await Geolocator.getLastKnownPosition();
       }
 
-      if (pos == null) return await loadCachedLocation();
+      if (pos == null) return loadCachedLocation();
 
       final point = ShieldGeoPoint(
         latitude: pos.latitude,
@@ -309,7 +381,7 @@ class ShieldLocationProvider {
       await saveCachedLocation(point);
       return point;
     } catch (_) {
-      return await loadCachedLocation();
+      return loadCachedLocation();
     }
   }
 
@@ -335,7 +407,7 @@ class ShieldLocationProvider {
 }
 
 // ============================================================================
-// 4) محرك التمييز المتقدم (STA/LTA + مدة الموجة + حدة الصوت dB)
+// 5) محرك التصنيف (مع FFT + peakDb صحيح)
 // ============================================================================
 
 class HazardClassifierEngine {
@@ -344,10 +416,12 @@ class HazardClassifierEngine {
 
   final List<({DateTime t, double delta})> _accelSamples = [];
   final List<({DateTime t, double db})> _blastSamples = [];
+  final List<({DateTime t, double delta})> _fftWindow = [];
 
   double _lastAccelDelta = 0;
   double _lastDb = 0;
   double _baselineAccel = 0.25;
+
   HazardClassificationResult? _lastResult;
 
   double get lastAccelDelta => _lastAccelDelta;
@@ -357,29 +431,32 @@ class HazardClassifierEngine {
   HazardClassificationResult feedSensorSample({
     double? accelDelta,
     double? decibels,
+    double samplingHz = 10.0,
   }) {
     final now = DateTime.now();
 
     if (accelDelta != null) {
       _lastAccelDelta = accelDelta;
       _accelSamples.add((t: now, delta: accelDelta));
-      _baselineAccel =
-          (_baselineAccel * 0.94) + (accelDelta.clamp(0.0, 4.0) * 0.06);
+      _fftWindow.add((t: now, delta: accelDelta));
+
+      final clamped = accelDelta.clamp(0.0, 1.0);
+      _baselineAccel = (_baselineAccel * 0.96) + (clamped * 0.04);
     }
 
     if (decibels != null) {
       _lastDb = decibels;
-      if (decibels >= 102.0) {
+      if (decibels >= 100.0) {
         _blastSamples.add((t: now, db: decibels));
       }
     }
 
-    _accelSamples.removeWhere(
-      (s) => now.difference(s.t) > const Duration(seconds: 8),
-    );
-    _blastSamples.removeWhere(
-      (s) => now.difference(s.t) > const Duration(seconds: 4),
-    );
+    _accelSamples
+        .removeWhere((s) => now.difference(s.t) > const Duration(seconds: 8));
+    _blastSamples
+        .removeWhere((s) => now.difference(s.t) > const Duration(seconds: 4));
+    _fftWindow
+        .removeWhere((s) => now.difference(s.t) > const Duration(seconds: 2));
 
     final recentAccel = _accelSamples
         .where((s) => now.difference(s.t) <= const Duration(seconds: 6))
@@ -401,11 +478,17 @@ class HazardClassifierEngine {
         ? _lastDb
         : _blastSamples.map((s) => s.db).reduce(max);
 
+    final dominantFreq = _computeDominantFrequency(samplingHz);
+
+    final isQuakeFreq = dominantFreq >= 0.5 && dominantFreq <= 10.0;
+    final isBlastFreq = dominantFreq > 10.0;
+
     final isExplosionBlast = peakDb >= 114.0 ||
-        (peakDb >= 108.0 && staLtaRatio >= 4.5 && spanSec <= 2.5);
+        (peakDb >= 108.0 && staLtaRatio >= 4.5 && spanSec <= 2.5) ||
+        (peakDb >= 105.0 && isBlastFreq && staLtaRatio >= 3.0);
 
     final isSustainedQuake =
-        highHits >= 9 && spanSec >= 2.8 && peakDb < 114.0;
+        highHits >= 9 && spanSec >= 2.8 && peakDb < 114.0 && isQuakeFreq;
 
     HazardClassification cls = HazardClassification.none;
     String title = 'الرادار يراقب الاهتزاز والصوت';
@@ -422,7 +505,7 @@ class HazardClassifierEngine {
     } else if (isSustainedQuake) {
       cls = HazardClassification.earthquake;
       title = 'زلزال (اهتزاز مستمر)';
-      confidence = min(0.95, 0.65 + (highHits * 0.03));
+      confidence = min(0.95, 0.65 + (highHits * 0.02));
     }
 
     final res = HazardClassificationResult(
@@ -431,6 +514,7 @@ class HazardClassifierEngine {
       confidence: confidence,
       peakAccelDelta: peakDelta,
       peakDb: peakDb,
+      dominantFreqHz: dominantFreq,
       timestamp: now,
     );
 
@@ -439,6 +523,27 @@ class HazardClassifierEngine {
       unawaited(_persistResult(res));
     }
     return res;
+  }
+
+  double _computeDominantFrequency(double samplingHz) {
+    if (_fftWindow.length < 8) return 0;
+
+    final values = _fftWindow.map((e) => e.delta).toList();
+    final spec = SimpleFFT.transform(values);
+    if (spec.magnitudes.isEmpty || spec.fftSize == 0) return 0;
+
+    final binHz = samplingHz / spec.fftSize;
+    var bestIdx = 0;
+    var bestMag = 0.0;
+    for (var i = 1; i < spec.magnitudes.length; i++) {
+      final freq = i * binHz;
+      if (freq < 0.5 || freq > 25.0) continue;
+      if (spec.magnitudes[i] > bestMag) {
+        bestMag = spec.magnitudes[i];
+        bestIdx = i;
+      }
+    }
+    return bestIdx * binHz;
   }
 
   Future<void> _persistResult(HazardClassificationResult res) async {
@@ -483,7 +588,7 @@ class HazardClassifierEngine {
 }
 
 // ============================================================================
-// 5) كاشف الاهتزازات + خدمة الخلفية المستقلة
+// 6) كاشف الاهتزازات — stream واحد فقط عبر onSample callback
 // ============================================================================
 
 class EnvironmentalHazardDetector {
@@ -517,7 +622,7 @@ class EnvironmentalHazardDetector {
   double get lastAccelG => _lastAccelG;
   EnvironmentalHazardEvent? get lastEvent => _lastEvent;
 
-  void start() {
+  void start({void Function(double delta, double g)? onSample}) {
     if (_running || _disposed) return;
     _running = true;
     _tremorHits.clear();
@@ -533,8 +638,9 @@ class EnvironmentalHazardDetector {
         );
         _lastAccelG = mag / _gravity;
         final delta = (mag - _gravity).abs();
-        final now = DateTime.now();
+        onSample?.call(delta, _lastAccelG);
 
+        final now = DateTime.now();
         if (delta >= tremorDeltaThreshold) {
           _tremorHits.add(now);
         }
@@ -612,6 +718,290 @@ class EnvironmentalHazardDetector {
   }
 }
 
+// ============================================================================
+// 7) التقاط الصوت
+// ============================================================================
+
+class RecordAcousticBridge {
+  RecordAcousticBridge._();
+  static final RecordAcousticBridge instance = RecordAcousticBridge._();
+
+  AudioRecorder? _recorder;
+  Timer? _pollTimer;
+  bool _listening = false;
+  double _lastDb = 0;
+  String? _tempPath;
+
+  bool get isListening => _listening;
+  double get lastDb => _lastDb;
+
+  Future<bool> start({
+    double blastThresholdDb = 108.0,
+    Duration pollInterval = const Duration(milliseconds: 320),
+    bool requestPermissionIfMissing = true,
+    void Function(double db)? onPeak,
+  }) async {
+    if (_listening) return true;
+
+    if (requestPermissionIfMissing) {
+      final micStatus = await Permission.microphone.request();
+      if (!micStatus.isGranted) return false;
+    }
+
+    final recorder = AudioRecorder();
+    final hasPerm = await recorder.hasPermission();
+    if (!hasPerm) {
+      await recorder.dispose();
+      return false;
+    }
+
+    final dir = await getTemporaryDirectory();
+    final tempPath =
+        '${dir.path}${Platform.pathSeparator}shield_mic_probe.m4a';
+
+    try {
+      await recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          sampleRate: 44100,
+          numChannels: 1,
+        ),
+        path: tempPath,
+      );
+    } catch (_) {
+      await recorder.dispose();
+      return false;
+    }
+
+    _recorder = recorder;
+    _tempPath = tempPath;
+    _listening = true;
+
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(pollInterval, (_) async {
+      if (!_listening || _recorder == null) return;
+      try {
+        final amp = await _recorder!.getAmplitude();
+        final normalizedDb = (amp.current + 96.0).clamp(0.0, 140.0);
+        _lastDb = normalizedDb;
+        HazardClassifierEngine.instance.feedSensorSample(decibels: normalizedDb);
+
+        if (normalizedDb >= blastThresholdDb) {
+          EnvironmentalHazardDetector.instance.reportAcousticPeak(normalizedDb);
+          onPeak?.call(normalizedDb);
+        }
+      } catch (_) {}
+    });
+
+    return true;
+  }
+
+  Future<void> stop() async {
+    _listening = false;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+
+    final recorder = _recorder;
+    _recorder = null;
+    if (recorder != null) {
+      try {
+        await recorder.stop();
+      } catch (_) {}
+      try {
+        await recorder.dispose();
+      } catch (_) {}
+    }
+
+    final path = _tempPath;
+    _tempPath = null;
+    if (path != null) {
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+  }
+}
+
+// ============================================================================
+// 8) المرسل الأوفلاين + Firebase + الطابور
+// ============================================================================
+
+class ShieldOfflineDispatcher {
+  ShieldOfflineDispatcher._();
+  static final ShieldOfflineDispatcher instance = ShieldOfflineDispatcher._();
+
+  OfflineMeshSender? offlineMeshSender;
+  OnlineFallbackSender? onlineFallbackSender;
+
+  Future<DispatchChannel> dispatchHazard({
+    required EnvironmentalHazardEvent event,
+    required HazardClassificationResult classification,
+    required List<String> recipients,
+    ShieldGeoPoint? location,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (prefs.getBool(HazardShieldPrefs.manualStop) ?? false) {
+      return DispatchChannel.queuedRetry;
+    }
+
+    final cleanRecipients = recipients
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (cleanRecipients.isEmpty) return DispatchChannel.queuedRetry;
+
+    final resolvedGeo = location ??
+        await ShieldLocationProvider.instance.captureCurrentLocation();
+
+    var record = ShieldDispatchRecord(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      classificationName: classification.classification.name,
+      titleAr: classification.titleAr,
+      intensity: event.intensity,
+      confidence: classification.confidence,
+      recipients: cleanRecipients,
+      createdAt: DateTime.now(),
+      location: resolvedGeo,
+    );
+
+    await _upsertRecord(record);
+
+    bool meshOk = false;
+    final mesh = offlineMeshSender;
+    if (mesh != null) {
+      try {
+        meshOk = await mesh(record);
+      } catch (_) {
+        meshOk = false;
+      }
+    }
+    if (meshOk) {
+      record = record.copyWith(deliveredOffline: true);
+      await _upsertRecord(record);
+    }
+
+    bool onlineOk = false;
+    final online = onlineFallbackSender;
+    if (online != null) {
+      try {
+        onlineOk = await online(record);
+      } catch (_) {
+        onlineOk = false;
+      }
+    } else {
+      onlineOk = await _sendToFirebaseFallback(record);
+    }
+
+    if (onlineOk) {
+      record = record.copyWith(deliveredOnline: true);
+      await _upsertRecord(record);
+    }
+
+    if (meshOk) return DispatchChannel.offlineMesh;
+    if (onlineOk) return DispatchChannel.onlineFallback;
+    return DispatchChannel.queuedRetry;
+  }
+
+  Future<bool> _sendToFirebaseFallback(ShieldDispatchRecord record) async {
+    try {
+      if (Firebase.apps.isEmpty) return false;
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? 'anonymous';
+      await FirebaseFirestore.instance
+          .collection('hazard_alerts')
+          .doc(record.id)
+          .set(
+        <String, dynamic>{
+          'id': record.id,
+          'senderUid': uid,
+          'classification': record.classificationName,
+          'titleAr': record.titleAr,
+          'intensity': record.intensity,
+          'confidence': record.confidence,
+          'recipients': record.recipients,
+          'location': record.location?.toJson(),
+          'deliveredOffline': record.deliveredOffline,
+          'createdAt': record.createdAt.toIso8601String(),
+          'serverTimestamp': FieldValue.serverTimestamp(),
+          'source': 'elnaseh_hazard_shield_all_in_one',
+        },
+        SetOptions(merge: true),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<ShieldDispatchRecord>> loadQueue() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final raw = prefs.getString(HazardShieldPrefs.dispatchQueue);
+    if (raw == null || raw.isEmpty) return <ShieldDispatchRecord>[];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => ShieldDispatchRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return <ShieldDispatchRecord>[];
+    }
+  }
+
+  Future<void> retryPending() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (prefs.getBool(HazardShieldPrefs.manualStop) ?? false) return;
+
+    final queue = await loadQueue();
+    for (var item in queue) {
+      if (item.deliveredOffline && item.deliveredOnline) continue;
+
+      if (!item.deliveredOffline && offlineMeshSender != null) {
+        try {
+          final ok = await offlineMeshSender!(item);
+          if (ok) {
+            item = item.copyWith(deliveredOffline: true);
+            await _upsertRecord(item);
+          }
+        } catch (_) {}
+      }
+
+      if (!item.deliveredOnline) {
+        final ok = onlineFallbackSender != null
+            ? await onlineFallbackSender!(item)
+            : await _sendToFirebaseFallback(item);
+        if (ok) {
+          item = item.copyWith(deliveredOnline: true);
+          await _upsertRecord(item);
+        }
+      }
+    }
+  }
+
+  Future<void> _upsertRecord(ShieldDispatchRecord record) async {
+    final current = await loadQueue();
+    final idx = current.indexWhere((e) => e.id == record.id);
+    if (idx >= 0) {
+      current[idx] = record;
+    } else {
+      current.insert(0, record);
+    }
+    final trimmed = current.take(50).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      HazardShieldPrefs.dispatchQueue,
+      jsonEncode(trimmed.map((e) => e.toJson()).toList()),
+    );
+  }
+}
+
+// ============================================================================
+// 9) خدمة الخلفية — stream واحد + حفظ آخر إنذار + ميكروفون اختياري
+// ============================================================================
+
 class HazardBackgroundShield {
   HazardBackgroundShield._();
   static final HazardBackgroundShield instance = HazardBackgroundShield._();
@@ -640,6 +1030,7 @@ class HazardBackgroundShield {
           isForegroundMode: true,
           foregroundServiceTypes: [
             AndroidForegroundType.dataSync,
+            AndroidForegroundType.location,
           ],
           notificationChannelId: _kShieldChannelId,
           initialNotificationTitle: 'الناصح • درع الزلازل والانفجار',
@@ -672,6 +1063,7 @@ class HazardBackgroundShield {
     if (await service.isRunning()) {
       service.invoke('stopShield');
     }
+    await RecordAcousticBridge.instance.stop();
     await _shieldNotifs.cancel(_kShieldAlertNotifId);
   }
 
@@ -744,21 +1136,16 @@ void _onShieldServiceStart(ServiceInstance service) async {
   }
   await _ensureChannels();
 
-  try {
-    if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp();
-    }
-  } catch (_) {}
+  unawaited(
+    RecordAcousticBridge.instance.start(
+      blastThresholdDb: 108.0,
+      requestPermissionIfMissing: false,
+    ),
+  );
 
   final detector = EnvironmentalHazardDetector.instance;
-  detector.start();
 
-  final List<DateTime> hits = <DateTime>[];
-  DateTime? lastAlertAt;
-
-  final accelSub = accelerometerEventStream(
-    samplingPeriod: const Duration(milliseconds: 140),
-  ).listen((ev) async {
+  detector.start(onSample: (delta, g) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
 
@@ -766,103 +1153,103 @@ void _onShieldServiceStart(ServiceInstance service) async {
     final enabled = prefs.getBool(HazardShieldPrefs.enabled) ?? true;
     if (manualStop || !enabled) return;
 
-    final mag = sqrt(ev.x * ev.x + ev.y * ev.y + ev.z * ev.z);
-    final g = mag / 9.81;
-    final delta = (mag - 9.81).abs();
     final now = DateTime.now();
 
-    final cls = HazardClassifierEngine.instance.feedSensorSample(
+    HazardClassifierEngine.instance.feedSensorSample(
       accelDelta: delta,
+      samplingHz: 10.0,
     );
 
-    if (delta >= detector.tremorDeltaThreshold) {
-      hits.add(now);
-    }
-    hits.removeWhere((t) => now.difference(t) > detector.windowDuration);
-
     await prefs.setDouble(HazardShieldPrefs.lastAccelG, g);
-    await prefs.setString(HazardShieldPrefs.lastHeartbeat, now.toIso8601String());
+    await prefs.setString(
+      HazardShieldPrefs.lastHeartbeat,
+      now.toIso8601String(),
+    );
+  });
 
-    final canAlert =
-        lastAlertAt == null || now.difference(lastAlertAt!) >= detector.cooldown;
+  final eventSub = detector.events.listen((event) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
 
-    if (hits.length >= detector.minTremorSamplesInWindow && canAlert) {
-      lastAlertAt = now;
-      hits.clear();
+    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
+    final enabled = prefs.getBool(HazardShieldPrefs.enabled) ?? true;
+    if (manualStop || !enabled) return;
 
-      final isBlast = cls.classification == HazardClassification.explosion ||
-          cls.classification == HazardClassification.compoundEmergency;
-
-      final event = EnvironmentalHazardEvent(
-        kind: isBlast
-            ? HazardKind.explosionCandidate
-            : HazardKind.earthquakeTremor,
-        intensity: delta,
-        timestamp: now,
-        corroborated: true,
-      );
-
-      final resolvedCls = cls.classification == HazardClassification.none
-          ? HazardClassificationResult(
-              classification: HazardClassification.earthquake,
-              titleAr: 'زلزال (اهتزاز مستمر)',
-              confidence: 0.85,
-              peakAccelDelta: delta,
-              peakDb: 0,
-              timestamp: now,
-            )
-          : cls;
-
-      final count = (prefs.getInt(HazardShieldPrefs.alertCount) ?? 0) + 1;
-      await prefs.setInt(HazardShieldPrefs.alertCount, count);
-      await prefs.setBool(HazardShieldPrefs.alarmActive, true);
-      await prefs.setString(
-        HazardShieldPrefs.lastEventJson,
-        jsonEncode(event.toJson()),
-      );
-      await prefs.setString(
-        HazardShieldPrefs.pendingSosJson,
-        jsonEncode(event.toJson()),
-      );
-
-      final geo = await ShieldLocationProvider.instance.captureCurrentLocation();
-      final friends =
-          prefs.getStringList(HazardShieldPrefs.trustedFriends) ?? <String>[];
-
-      if (friends.isNotEmpty) {
-        await ShieldOfflineDispatcher.instance.dispatchHazard(
-          event: event,
-          classification: resolvedCls,
-          recipients: friends,
-          location: geo,
-        );
-      }
-
-      final locText = geo == null
-          ? 'بدون إحداثيات'
-          : '${geo.latitude.toStringAsFixed(4)}, ${geo.longitude.toStringAsFixed(4)}';
-
-      await _shieldNotifs.show(
-        _kShieldAlertNotifId,
-        resolvedCls.titleAr,
-        'الشدة ${delta.toStringAsFixed(1)} • الموقع: $locText',
-        const NotificationDetails(
-          android: AndroidNotificationDetails(
-            _kShieldAlertChannelId,
-            'إنذار خطر بيئي',
-            importance: Importance.max,
-            priority: Priority.high,
-            fullScreenIntent: true,
-          ),
-        ),
-      );
-
-      service.invoke('hazardDetected', event.toJson());
+    final now = DateTime.now();
+    final lastAlertRaw = prefs.getString(HazardShieldPrefs.lastAlertAt);
+    final lastAlert = lastAlertRaw != null ? DateTime.tryParse(lastAlertRaw) : null;
+    if (lastAlert != null && now.difference(lastAlert) < detector.cooldown) {
+      return;
     }
+    await prefs.setString(HazardShieldPrefs.lastAlertAt, now.toIso8601String());
+
+    final cls = HazardClassifierEngine.instance.lastResult;
+    final resolvedCls = (cls == null ||
+            cls.classification == HazardClassification.none)
+        ? HazardClassificationResult(
+            classification: event.kind == HazardKind.explosionCandidate
+                ? HazardClassification.explosion
+                : HazardClassification.earthquake,
+            titleAr: event.kind == HazardKind.explosionCandidate
+                ? 'انفجار (موجة صوتية / صدمة)'
+                : 'زلزال (اهتزاز مستمر)',
+            confidence: 0.85,
+            peakAccelDelta: event.intensity,
+            peakDb: event.kind == HazardKind.explosionCandidate
+                ? event.intensity
+                : 0,
+            timestamp: now,
+          )
+        : cls;
+
+    final count = (prefs.getInt(HazardShieldPrefs.alertCount) ?? 0) + 1;
+    await prefs.setInt(HazardShieldPrefs.alertCount, count);
+    await prefs.setBool(HazardShieldPrefs.alarmActive, true);
+    await prefs.setString(
+      HazardShieldPrefs.lastEventJson,
+      jsonEncode(event.toJson()),
+    );
+    await prefs.setString(
+      HazardShieldPrefs.pendingSosJson,
+      jsonEncode(event.toJson()),
+    );
+
+    final geo = await ShieldLocationProvider.instance.captureCurrentLocation();
+    final friends =
+        prefs.getStringList(HazardShieldPrefs.trustedFriends) ?? <String>[];
+
+    if (friends.isNotEmpty) {
+      await ShieldOfflineDispatcher.instance.dispatchHazard(
+        event: event,
+        classification: resolvedCls,
+        recipients: friends,
+        location: geo,
+      );
+    }
+
+    final locText = geo == null
+        ? 'بدون إحداثيات'
+        : '${geo.latitude.toStringAsFixed(4)}, ${geo.longitude.toStringAsFixed(4)}';
+
+    await _shieldNotifs.show(
+      _kShieldAlertNotifId,
+      resolvedCls.titleAr,
+      'الشدة ${event.intensity.toStringAsFixed(1)} • الموقع: $locText',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _kShieldAlertChannelId,
+          'إنذار خطر بيئي',
+          importance: Importance.max,
+          priority: Priority.high,
+          fullScreenIntent: true,
+        ),
+      ),
+    );
+
+    service.invoke('hazardDetected', event.toJson());
   });
 
   service.on('ackSafe').listen((_) async {
-    hits.clear();
     await _shieldNotifs.cancel(_kShieldAlertNotifId);
   });
 
@@ -876,280 +1263,16 @@ void _onShieldServiceStart(ServiceInstance service) async {
   });
 
   service.on('stopShield').listen((_) async {
-    await accelSub.cancel();
+    await eventSub.cancel();
     await detector.stop();
+    await RecordAcousticBridge.instance.stop();
     await _shieldNotifs.cancel(_kShieldAlertNotifId);
     await service.stopSelf();
   });
 }
 
 // ============================================================================
-// 6) التقاط الصوت عبر حزمة record
-// ============================================================================
-
-class RecordAcousticBridge {
-  RecordAcousticBridge._();
-  static final RecordAcousticBridge instance = RecordAcousticBridge._();
-
-  AudioRecorder? _recorder;
-  Timer? _pollTimer;
-  bool _listening = false;
-  double _lastDb = 0;
-
-  bool get isListening => _listening;
-  double get lastDb => _lastDb;
-
-  Future<bool> start({
-    double blastThresholdDb = 108.0,
-    Duration pollInterval = const Duration(milliseconds: 220),
-    void Function(double db)? onPeak,
-  }) async {
-    if (_listening) return true;
-
-    final micStatus = await Permission.microphone.request();
-    if (!micStatus.isGranted) return false;
-
-    final recorder = AudioRecorder();
-    final hasPerm = await recorder.hasPermission();
-    if (!hasPerm) {
-      await recorder.dispose();
-      return false;
-    }
-
-    final dir = await getTemporaryDirectory();
-    final tempPath =
-        '${dir.path}${Platform.pathSeparator}shield_mic_probe.m4a';
-
-    try {
-      await recorder.start(
-        const RecordConfig(
-          encoder: AudioEncoder.aacLc,
-          sampleRate: 16000,
-          numChannels: 1,
-        ),
-        path: tempPath,
-      );
-    } catch (_) {
-      await recorder.dispose();
-      return false;
-    }
-
-    _recorder = recorder;
-    _listening = true;
-
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(pollInterval, (_) async {
-      if (!_listening || _recorder == null) return;
-      try {
-        final amp = await _recorder!.getAmplitude();
-        final normalizedDb = (amp.current + 96.0).clamp(0.0, 140.0);
-        _lastDb = normalizedDb;
-
-        if (normalizedDb >= blastThresholdDb) {
-          EnvironmentalHazardDetector.instance.reportAcousticPeak(normalizedDb);
-          onPeak?.call(normalizedDb);
-        }
-      } catch (_) {}
-    });
-
-    return true;
-  }
-
-  Future<void> stop() async {
-    _listening = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-
-    final recorder = _recorder;
-    _recorder = null;
-    if (recorder != null) {
-      try {
-        await recorder.stop();
-      } catch (_) {}
-      try {
-        await recorder.dispose();
-      } catch (_) {}
-    }
-  }
-}
-
-// ============================================================================
-// 7) المرسل الأوفلاين أولاً (Mesh) + Firebase الاحتياطي + الطابور + GPS
-// ============================================================================
-
-class ShieldOfflineDispatcher {
-  ShieldOfflineDispatcher._();
-  static final ShieldOfflineDispatcher instance = ShieldOfflineDispatcher._();
-
-  OfflineMeshSender? offlineMeshSender;
-  OnlineFallbackSender? onlineFallbackSender;
-
-  Future<DispatchChannel> dispatchHazard({
-    required EnvironmentalHazardEvent event,
-    required HazardClassificationResult classification,
-    required List<String> recipients,
-    ShieldGeoPoint? location,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
-    if (manualStop) return DispatchChannel.queuedRetry;
-
-    final cleanRecipients = recipients
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toSet()
-        .toList();
-    if (cleanRecipients.isEmpty) return DispatchChannel.queuedRetry;
-
-    final resolvedGeo = location ??
-        await ShieldLocationProvider.instance.captureCurrentLocation();
-
-    var record = ShieldDispatchRecord(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      classificationName: classification.classification.name,
-      titleAr: classification.titleAr,
-      intensity: event.intensity,
-      confidence: classification.confidence,
-      recipients: cleanRecipients,
-      createdAt: DateTime.now(),
-      location: resolvedGeo,
-    );
-
-    await _upsertRecord(record);
-
-    bool meshOk = false;
-    if (offlineMeshSender != null) {
-      try {
-        meshOk = await offlineMeshSender!(record);
-      } catch (_) {
-        meshOk = false;
-      }
-    }
-    if (meshOk) {
-      record = record.copyWith(deliveredOffline: true);
-      await _upsertRecord(record);
-    }
-
-    bool onlineOk = false;
-    if (onlineFallbackSender != null) {
-      try {
-        onlineOk = await onlineFallbackSender!(record);
-      } catch (_) {
-        onlineOk = false;
-      }
-    } else {
-      onlineOk = await _sendToFirebaseFallback(record);
-    }
-
-    if (onlineOk) {
-      record = record.copyWith(deliveredOnline: true);
-      await _upsertRecord(record);
-    }
-
-    if (meshOk) return DispatchChannel.offlineMesh;
-    if (onlineOk) return DispatchChannel.onlineFallback;
-    return DispatchChannel.queuedRetry;
-  }
-
-  Future<bool> _sendToFirebaseFallback(ShieldDispatchRecord record) async {
-    try {
-      if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp();
-      }
-      final uid = FirebaseAuth.instance.currentUser?.uid ?? 'anonymous';
-      await FirebaseFirestore.instance
-          .collection('hazard_alerts')
-          .doc(record.id)
-          .set(
-        <String, dynamic>{
-          'id': record.id,
-          'senderUid': uid,
-          'classification': record.classificationName,
-          'titleAr': record.titleAr,
-          'intensity': record.intensity,
-          'confidence': record.confidence,
-          'recipients': record.recipients,
-          'location': record.location?.toJson(),
-          'deliveredOffline': record.deliveredOffline,
-          'createdAt': record.createdAt.toIso8601String(),
-          'serverTimestamp': FieldValue.serverTimestamp(),
-          'source': 'elnaseh_hazard_shield_all_in_one',
-        },
-        SetOptions(merge: true),
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<List<ShieldDispatchRecord>> loadQueue() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final raw = prefs.getString(HazardShieldPrefs.dispatchQueue);
-    if (raw == null || raw.isEmpty) return <ShieldDispatchRecord>[];
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => ShieldDispatchRecord.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return <ShieldDispatchRecord>[];
-    }
-  }
-
-  Future<void> retryPending() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
-    if (manualStop) return;
-
-    final queue = await loadQueue();
-    for (var item in queue) {
-      if (item.deliveredOffline && item.deliveredOnline) continue;
-
-      if (!item.deliveredOffline && offlineMeshSender != null) {
-        try {
-          final ok = await offlineMeshSender!(item);
-          if (ok) {
-            item = item.copyWith(deliveredOffline: true);
-            await _upsertRecord(item);
-          }
-        } catch (_) {}
-      }
-
-      if (!item.deliveredOnline) {
-        final ok = onlineFallbackSender != null
-            ? await onlineFallbackSender!(item)
-            : await _sendToFirebaseFallback(item);
-        if (ok) {
-          item = item.copyWith(deliveredOnline: true);
-          await _upsertRecord(item);
-        }
-      }
-    }
-  }
-
-  Future<void> _upsertRecord(ShieldDispatchRecord record) async {
-    final current = await loadQueue();
-    final idx = current.indexWhere((e) => e.id == record.id);
-    if (idx >= 0) {
-      current[idx] = record;
-    } else {
-      current.insert(0, record);
-    }
-    final trimmed = current.take(50).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      HazardShieldPrefs.dispatchQueue,
-      jsonEncode(trimmed.map((e) => e.toJson()).toList()),
-    );
-  }
-}
-
-// ============================================================================
-// 8) زر الشاشة الرئيسية + الشاشة الفاخرة مع رادار وإحداثيات GPS
+// 10) زر الشاشة الرئيسية
 // ============================================================================
 
 class HazardShieldHomeButton extends StatelessWidget {
@@ -1231,6 +1354,10 @@ class HazardShieldHomeButton extends StatelessWidget {
   }
 }
 
+// ============================================================================
+// 11) شاشة الدرع
+// ============================================================================
+
 class HazardShieldScreen extends StatefulWidget {
   final int countdownSeconds;
 
@@ -1249,6 +1376,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
 
   late final AnimationController _radarCtrl;
   StreamSubscription<AccelerometerEvent>? _liveAccelSub;
+  StreamSubscription? _serviceEventSub;
   Timer? _pollTimer;
   Timer? _countdownTimer;
 
@@ -1278,7 +1406,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     )..repeat();
     _loadInitialAndSync();
     _startLivePocketPreview();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+    _listenToServiceEvents();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
       unawaited(_syncState());
     });
   }
@@ -1300,6 +1429,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
         }
       });
     }, onError: (_) {});
+  }
+
+  void _listenToServiceEvents() {
+    final service = FlutterBackgroundService();
+    _serviceEventSub = service.on('hazardDetected').listen((_) {
+      if (!mounted) return;
+      unawaited(_syncState());
+    });
   }
 
   Future<void> _loadInitialAndSync() async {
@@ -1384,7 +1521,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   }
 
   void _startCountdown(EnvironmentalHazardEvent ev) {
-    if (_countdownTimer?.isActive == true) return;
+    _countdownTimer?.cancel();
     setState(() => _countdown = widget.countdownSeconds);
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
@@ -1499,6 +1636,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     _countdownTimer?.cancel();
     _pollTimer?.cancel();
     unawaited(_liveAccelSub?.cancel());
+    unawaited(_serviceEventSub?.cancel());
     super.dispose();
   }
 
@@ -1509,6 +1647,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     final clsText = _classification?.titleAr ?? 'الرادار يراقب الاهتزاز والصوت';
     final confPct = ((_classification?.confidence ?? 0) * 100).toStringAsFixed(0);
     final latestRec = _queue.isNotEmpty ? _queue.first : null;
+    final freqHz = (_classification?.dominantFreqHz ?? 0).toStringAsFixed(1);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -1560,28 +1699,30 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               ),
               child: Column(
                 children: [
-                  SizedBox(
-                    width: 118,
-                    height: 118,
-                    child: AnimatedBuilder(
-                      animation: _radarCtrl,
-                      builder: (_, __) {
-                        return CustomPaint(
-                          painter: _RadarPulsePainter(
-                            progress: _radarCtrl.value,
-                            color: accent,
-                          ),
-                          child: Center(
-                            child: Icon(
-                              danger
-                                  ? Icons.warning_amber_rounded
-                                  : Icons.shield_rounded,
-                              color: Colors.white,
-                              size: 40,
+                  RepaintBoundary(
+                    child: SizedBox(
+                      width: 118,
+                      height: 118,
+                      child: AnimatedBuilder(
+                        animation: _radarCtrl,
+                        builder: (_, __) {
+                          return CustomPaint(
+                            painter: _RadarPulsePainter(
+                              progress: _radarCtrl.value,
+                              color: accent,
                             ),
-                          ),
-                        );
-                      },
+                            child: Center(
+                              child: Icon(
+                                danger
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.shield_rounded,
+                                color: Colors.white,
+                                size: 40,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -1595,7 +1736,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'الثقة $confPct% • Mesh أوفلاين + Firebase تلقائي',
+                    'الثقة $confPct% • التردد $freqHz Hz • Mesh + Firebase',
                     style: TextStyle(color: accent, fontWeight: FontWeight.w700),
                   ),
                 ],
@@ -1710,7 +1851,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
             const SizedBox(height: 10),
             _SwitchCard(
               title: 'التقاط الصوت عبر الميكروفون',
-              subtitle: 'تمييز موجة الزلزال عن قمة الانفجار',
+              subtitle: 'تمييز موجة الزلزال عن قمة الانفجار (FFT)',
               value: _micActive,
               onChanged: _toggleMic,
             ),
