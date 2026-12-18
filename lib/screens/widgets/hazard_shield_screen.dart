@@ -361,10 +361,8 @@ class ShieldLocationProvider {
       Position? pos;
       try {
         pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 8),
-          ),
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 8),
         );
       } catch (_) {
         pos = await Geolocator.getLastKnownPosition();
@@ -2136,7 +2134,7 @@ class _SwitchCard extends StatelessWidget {
       child: SwitchListTile(
         value: value,
         onChanged: onChanged,
-        activeThumbColor: const Color(0xFF38BDF8),
+        activeColor: const Color(0xFF38BDF8),
         title: Text(
           title,
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
