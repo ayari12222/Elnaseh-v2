@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -28,7 +29,7 @@ class SmartDmsAlert {
   });
 }
 
-/// خدمة DMS الذكي مع منع الإنذارات الكاذبة
+/// خدمة DMS الذكي مع منع الإنذارات الكاذبة وتتبع التفاعل ودورة الحياة
 class SmartDmsService {
   SmartDmsService._();
   static final SmartDmsService instance = SmartDmsService._();
@@ -36,6 +37,7 @@ class SmartDmsService {
   // ==================== الحالة ====================
   bool _running = false;
   bool _disposed = false;
+  AppLifecycleState? _lifecycleState;
 
   StreamSubscription<AccelerometerEvent>? _accelSub;
   StreamSubscription<GyroscopeEvent>? _gyroSub;
@@ -82,6 +84,7 @@ class SmartDmsService {
 
     _running = true;
     _lastMovement = DateTime.now();
+    _lastFallTime = null;
     _alertLevel = 0;
     _alertReasons.clear();
     _lastEscalationAt = null;
@@ -242,9 +245,11 @@ class SmartDmsService {
       _isNightTime = computeIsNightTime();
 
       final inactiveDuration = DateTime.now().difference(_lastMovement);
-      final threshold = _isNightTime
+      final baseThreshold = _lifecycleState == AppLifecycleState.paused ||
+              _lifecycleState == AppLifecycleState.detached
           ? _inactivityThreshold * 2
           : _inactivityThreshold;
+      final threshold = _isNightTime ? baseThreshold * 2 : baseThreshold;
 
       if (inactiveDuration > threshold) {
         _raiseAlert(
@@ -254,6 +259,7 @@ class SmartDmsService {
             'inactiveMinutes': inactiveDuration.inMinutes,
             'activity': _activity,
             'isNightTime': _isNightTime,
+            'lifecycleState': _lifecycleState?.name ?? 'unknown',
           },
         );
       }
@@ -322,6 +328,7 @@ class SmartDmsService {
         'accel': _lastAccelMagnitude.toStringAsFixed(2),
         'gyro': _lastGyroMagnitude.toStringAsFixed(2),
         'isNightTime': _isNightTime,
+        'lifecycleState': _lifecycleState?.name ?? 'unknown',
         ...details,
       },
     );
@@ -342,12 +349,30 @@ class SmartDmsService {
     }
   }
 
+  // ==================== التفاعل ودورة الحياة ====================
+  void recordInteraction() {
+    if (_disposed) return;
+    _lastMovement = DateTime.now();
+    _lastFallTime = null;
+    _fallConfirmTimer?.cancel();
+  }
+
+  void updateLifecycleState(AppLifecycleState state) {
+    if (_disposed) return;
+    _lifecycleState = state;
+    if (state == AppLifecycleState.resumed) {
+      _lastMovement = DateTime.now();
+      _isNightTime = computeIsNightTime();
+    }
+  }
+
   // ==================== تأكيد "أنا بخير" ====================
   void confirmAlive() {
     _alertLevel = 0;
     _alertReasons.clear();
     _lastEscalationAt = null;
     _lastMovement = DateTime.now();
+    _lastFallTime = null;
     _fallConfirmTimer?.cancel();
     debugPrint('[SmartDms] confirmed alive - reset');
   }
@@ -389,6 +414,7 @@ class SmartDmsService {
   int get alertLevel => _alertLevel;
   String get activity => _activity;
   double get lastAccelMagnitude => _lastAccelMagnitude;
+  AppLifecycleState? get lifecycleState => _lifecycleState;
   List<String> get alertReasons => List.unmodifiable(_alertReasons);
 
   Future<void> dispose() async {
