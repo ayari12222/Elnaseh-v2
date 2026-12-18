@@ -29,6 +29,7 @@ import 'social_accounts_screen.dart';
 import 'radar_helpers.dart';
 import 'radar_painter.dart';
 import 'account_gate_screen.dart';
+import 'widgets/hazard_shield_screen.dart';
 
 class RadioPreset {
   final name;
@@ -4046,6 +4047,20 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   _isRadioActive ? _accentCyan : _accentBlue,
                   _openRadioModal,
                   label: 'الراديو',
+                ),
+                const SizedBox(width: 8),
+                _buildCircleIcon(
+                  Icons.shield_rounded,
+                  const Color(0xFF94A3B8),
+                  () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const HazardShieldScreen(),
+                      ),
+                    );
+                  },
+                  label: 'الدرع',
                 ),
               ],
             ),
