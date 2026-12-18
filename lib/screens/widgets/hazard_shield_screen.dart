@@ -1,11 +1,14 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 
@@ -85,9 +88,9 @@ class HazardShieldScreen extends StatefulWidget {
 }
 
 class _HazardShieldScreenState extends State<HazardShieldScreen> {
-  static const _bgDark = Color(0xFF121212);
-  static const _surfaceDark = Color(0xFF181818);
-  static const _cardDark = Color(0xFF1E1E1E);
+  static const _bgDark = Color(0xFF0E1116);
+  static const _surfaceDark = Color(0xFF141922);
+  static const _cardDark = Color(0xFF1A212C);
   static const _accentBlue = Color(0xFF1E88E5);
   static const _accentCyan = Color(0xFF00E5FF);
   static const _safeGreen = Color(0xFF22C55E);
@@ -96,15 +99,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   static const _sosSoundAsset = 'war-alarm-sound-long.mp3';
 
   final AudioPlayer _alarmPlayer = AudioPlayer();
-  final Random _rng = Random();
 
-  Timer? _telemetryTimer;
+  StreamSubscription<AccelerometerEvent>? _accelSub;
   Timer? _countdownTimer;
   Timer? _flashTimer;
   Timer? _vibrationTimer;
 
   bool _pocketMode = true;
-  bool _micEnabled = true;
+  bool _micEnabled = false;
   bool _dmsEnabled = false;
   bool _sosArmed = false;
   bool _beaconActive = false;
@@ -112,15 +114,19 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   bool _torchBusy = false;
   bool _sendingDispatch = false;
   bool _syncingQueue = false;
+  bool _loadingGps = false;
+  bool _accelAvailable = false;
   int _countdownSec = 0;
 
-  double _dbLevel = 38.0;
-  double _accelG = 1.00;
+  double _accelMagnitudeG = 0.0;
   double _riskScore = 12.0;
   int _dispatchesCount = 0;
   String _statusLabel = 'مستقر';
-  String _lastAction = 'المراقبة جاهزة — لا توجد بلاغات نشطة';
-  String _coordsText = '35.74212, 10.58485';
+  String _lastAction = 'جاري تهيئة الاستشعارات والموقع...';
+  String _coordsText = 'غير محدد بعد';
+  double? _lastLat;
+  double? _lastLng;
+  double? _lastAccuracy;
 
   final List _pendingMeshPayloads = [];
   final List _recentLogs = [];
@@ -128,18 +134,52 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   @override
   void initState() {
     super.initState();
-    _telemetryTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!mounted) return;
-      setState(() {
-        _accelG = 0.97 + _rng.nextDouble() * 0.08;
-        _dbLevel = _micEnabled ? (34 + _rng.nextDouble() * 14) : 0.0;
-      });
-    });
+    _startAccelerometer();
+    unawaited(_bootstrapShield());
+  }
+
+  void _startAccelerometer() {
+    try {
+      _accelSub = accelerometerEventStream().listen(
+        (event) {
+          if (!mounted) return;
+          final mag = _sqrtApprox(
+            event.x * event.x + event.y * event.y + event.z * event.z,
+          ) / 9.80665;
+          setState(() {
+            _accelAvailable = true;
+            _accelMagnitudeG = mag;
+          });
+        },
+        onError: (_) {
+          if (mounted) setState(() => _accelAvailable = false);
+        },
+      );
+    } catch (_) {
+      _accelAvailable = false;
+    }
+  }
+
+  double _sqrtApprox(double value) {
+    if (value <= 0) return 0;
+    var x = value;
+    for (var i = 0; i < 6; i++) {
+      x = 0.5 * (x + value / x);
+    }
+    return x;
+  }
+
+  Future<void> _bootstrapShield() async {
+    await _loadPersistedMeshQueue();
+    await _refreshRealLocation(silent: true);
+    if (mounted && _pendingMeshPayloads.isNotEmpty) {
+      await _syncPendingMeshQueue(silent: true);
+    }
   }
 
   @override
   void dispose() {
-    _telemetryTimer?.cancel();
+    _accelSub?.cancel();
     _countdownTimer?.cancel();
     _flashTimer?.cancel();
     _vibrationTimer?.cancel();
@@ -168,12 +208,130 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     return _safeGreen;
   }
 
-  ShieldDispatchLocation? _parseCoordsLocation() {
-    final parts = _coordsText.split(',');
-    final lat = parts.isNotEmpty ? double.tryParse(parts[0].trim()) : null;
-    final lng = parts.length > 1 ? double.tryParse(parts[1].trim()) : null;
-    if (lat == null || lng == null) return null;
-    return ShieldDispatchLocation(latitude: lat, longitude: lng, accuracy: 26.0);
+  String get _motionReadingText {
+    if (!_accelAvailable) return 'غير متاح';
+    final g = _accelMagnitudeG.toStringAsFixed(2);
+    if (_accelMagnitudeG > 2.3) return '$g g (صدمة/سقوط)';
+    if (_accelMagnitudeG > 1.35) return '$g g (حركة نشطة)';
+    return '$g g (ثابت)';
+  }
+
+  String get _plainExplanation {
+    final gpsOk = _lastLat != null && _lastLng != null;
+    final queueTxt = _pendingMeshPayloads.isNotEmpty
+        ? 'يوجد ${_pendingMeshPayloads.length} بلاغ بانتظار المزامنة.'
+        : 'لا توجد بلاغات معلقة.';
+    final gpsTxt = gpsOk
+        ? 'موقع GPS محدد بدقة ±${(_lastAccuracy ?? 0).round()}m.'
+        : 'لم يُلتقط GPS بعد؛ اضغط أيقونة الموقع.';
+    return '$gpsTxt $queueTxt';
+  }
+
+  File _queueFile() {
+    return File('${Directory.systemTemp.path}/elnaseh_shield_queue.json');
+  }
+
+  Future<void> _loadPersistedMeshQueue() async {
+    try {
+      final file = _queueFile();
+      if (!await file.exists()) {
+        if (mounted) {
+          setState(() => _lastAction = 'المراقبة جاهزة — لا توجد بلاغات معلقة');
+        }
+        return;
+      }
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is List && mounted) {
+        setState(() {
+          _pendingMeshPayloads
+            ..clear()
+            ..addAll(decoded);
+          if (_pendingMeshPayloads.isNotEmpty) {
+            _lastAction =
+                'تمت استعادة ${_pendingMeshPayloads.length} بلاغ معلق';
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _savePersistedMeshQueue() async {
+    try {
+      final serializable = >[];
+      for (final raw in _pendingMeshPayloads) {
+        if (raw is Map) {
+          final copy = Map<String, dynamic>.from(raw);
+          copy.remove('createdAt');
+          copy['queuedAtIso'] ??= DateTime.now().toIso8601String();
+          serializable.add(copy);
+        }
+      }
+      await _queueFile().writeAsString(jsonEncode(serializable));
+    } catch (_) {}
+  }
+
+  Future<void> _refreshRealLocation({bool silent = false}) async {
+    if (_loadingGps) return;
+    setState(() => _loadingGps = true);
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() => _lastAction = 'خدمة GPS متوقفة على الهاتف');
+          _pushLog('GPS متوقف');
+        }
+        if (!silent) _toast('فعّل خدمة الموقع (GPS) من الهاتف');
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() => _lastAction = 'إذن الموقع غير ممنوح');
+          _pushLog('رفض إذن GPS');
+        }
+        if (!silent) _toast('امنح التطبيق إذن الموقع من الإعدادات');
+        return;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 10),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _lastLat = pos.latitude;
+        _lastLng = pos.longitude;
+        _lastAccuracy = pos.accuracy;
+        _coordsText =
+            '${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
+        _lastAction = 'GPS محدث (±${pos.accuracy.round()}m)';
+        _pushLog('تحديث GPS (±${pos.accuracy.round()}m)');
+      });
+      if (!silent) _toast('تم تحديث موقع GPS الحقيقي');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _lastAction = 'تعذر التقاط إشارة GPS حالياً');
+      if (!silent) _toast('تعذر التقاط GPS');
+    } finally {
+      if (mounted) setState(() => _loadingGps = false);
+    }
+  }
+
+  ShieldDispatchLocation? _currentLocation() {
+    if (_lastLat == null || _lastLng == null) return null;
+    return ShieldDispatchLocation(
+      latitude: _lastLat!,
+      longitude: _lastLng!,
+      accuracy: _lastAccuracy,
+    );
   }
 
   void _pushLog(String text) {
@@ -200,7 +358,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       _beaconActive = true;
       _statusLabel = 'تنبيه صوتي/ضوئي';
       _lastAction = 'الصفارة والفلاش والاهتزاز يعملان الآن';
-      _pushLog('تشغيل الصفارة والفلاش');
+      _pushLog('تشغيل المنارة');
     });
 
     try {
@@ -341,24 +499,33 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
   Map<String, dynamic> _buildPayload(String kind) {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final loc = _currentLocation();
     return {
       'kind': kind,
       'coords': _coordsText,
+      'location': loc?.toJson(),
+      'accelMagnitudeG': _accelAvailable
+          ? double.parse(_accelMagnitudeG.toStringAsFixed(2))
+          : null,
       'riskScore': _riskScore.round(),
-      'dbLevel': _dbLevel.round(),
-      'accelG': double.parse(_accelG.toStringAsFixed(2)),
       'pocketMode': _pocketMode,
+      'micToggleEnabled': _micEnabled,
       'dmsEnabled': _dmsEnabled,
       'userId': _senderId,
       'userName': _senderName,
       'authUid': uid,
       'channel': 'firebase',
+      'queuedAtIso': DateTime.now().toIso8601String(),
       'createdAt': FieldValue.serverTimestamp(),
     };
   }
 
   Future<void> _dispatchAlert({required String kind}) async {
     if (_sendingDispatch) return;
+    if (_lastLat == null || _lastLng == null) {
+      await _refreshRealLocation(silent: true);
+    }
+
     HapticFeedback.mediumImpact();
     setState(() => _sendingDispatch = true);
 
@@ -379,7 +546,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       _toast('تم إرسال $kind');
     } catch (_) {
       if (!mounted) return;
-      _pendingMeshPayloads.add(payload);
+      final localCopy = Map<String, dynamic>.from(payload)..remove('createdAt');
+      _pendingMeshPayloads.add(localCopy);
+      await _savePersistedMeshQueue();
 
       var sentViaMesh = false;
       final meshSender = ShieldOfflineDispatcher.instance.offlineMeshSender;
@@ -391,26 +560,27 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               coords: _coordsText,
               riskScore: _riskScore.round(),
               channel: 'mesh',
-              location: _parseCoordsLocation(),
+              location: _currentLocation(),
             ),
           );
         } catch (_) {}
       }
 
+      if (!mounted) return;
       setState(() {
         _dispatchesCount++;
         _lastAction = sentViaMesh
-            ? 'أُرسل بلاغ $kind عبر Mesh مباشرة'
-            : 'بلاغ $kind محفوظ في Mesh بانتظار المزامنة';
-        _pushLog(sentViaMesh ? 'إرسال $kind (Mesh)' : 'حفظ $kind في Mesh');
+            ? 'أُرسل $kind عبر Mesh وحُفظ محلياً'
+            : 'بلاغ $kind محفوظ محلياً بانتظار المزامنة';
+        _pushLog(sentViaMesh ? 'إرسال $kind (Mesh)' : 'حفظ $kind محلياً');
       });
-      _toast(sentViaMesh ? 'تم إرسال $kind عبر Mesh' : 'حُفظ في طابور Mesh');
+      _toast(sentViaMesh ? 'تم إرسال $kind عبر Mesh' : 'حُفظ في التخزين المحلي');
     } finally {
       if (mounted) setState(() => _sendingDispatch = false);
     }
   }
 
-  Future<void> _syncPendingMeshQueue() async {
+  Future<void> _syncPendingMeshQueue({bool silent = false}) async {
     if (_syncingQueue || _pendingMeshPayloads.isEmpty) return;
     setState(() => _syncingQueue = true);
 
@@ -419,7 +589,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     final remaining = [];
 
     for (final raw in snapshot) {
-      final item = Map<String, dynamic>.from(raw as Map);
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
       try {
         item['channel'] = 'mesh_synced';
         item['createdAt'] = FieldValue.serverTimestamp();
@@ -429,35 +600,30 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             .timeout(const Duration(seconds: 6));
         synced++;
       } catch (_) {
+        item.remove('createdAt');
         remaining.add(item);
       }
     }
 
+    _pendingMeshPayloads
+      ..clear()
+      ..addAll(remaining);
+    await _savePersistedMeshQueue();
+
     if (!mounted) return;
     setState(() {
-      _pendingMeshPayloads
-        ..clear()
-        ..addAll(remaining);
       _syncingQueue = false;
       if (synced > 0) {
-        _lastAction = 'تمت مزامنة $synced بلاغ من Mesh إلى Firebase';
+        _lastAction = 'تمت مزامنة $synced بلاغ إلى Firebase';
         _pushLog('مزامنة $synced بلاغ');
       }
     });
 
-    _toast(
-      synced > 0 ? 'تمت مزامنة $synced بلاغ' : 'الاتصال غير متاح للمزامنة',
-    );
-  }
-
-  void _refreshSampleCoords() {
-    final lat = (35.73 + _rng.nextDouble() * 0.04).toStringAsFixed(5);
-    final lng = (10.57 + _rng.nextDouble() * 0.04).toStringAsFixed(5);
-    setState(() {
-      _coordsText = '$lat, $lng';
-      _pushLog('تحديث الإحداثيات');
-    });
-    _toast('تم تحديث الإحداثيات');
+    if (!silent) {
+      _toast(
+        synced > 0 ? 'تمت مزامنة $synced بلاغ' : 'الاتصال غير متاح للمزامنة',
+      );
+    }
   }
 
   void _toast(String msg) {
@@ -475,6 +641,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final accText =
+        _lastAccuracy != null ? '±${_lastAccuracy!.round()}m' : '—';
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -483,14 +651,23 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           backgroundColor: _surfaceDark,
           elevation: 0,
           title: const Text(
-            'درع الطوارئ',
+            'رادار درع الطوارئ',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
           ),
           actions: [
             IconButton(
-              tooltip: 'تحديث الإحداثيات',
-              onPressed: _refreshSampleCoords,
-              icon: const Icon(Icons.refresh_rounded, color: _accentCyan),
+              tooltip: 'تحديث GPS الحقيقي',
+              onPressed: _loadingGps ? null : () => _refreshRealLocation(),
+              icon: _loadingGps
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: _accentCyan,
+                      ),
+                    )
+                  : const Icon(Icons.my_location_rounded, color: _accentCyan),
             ),
             IconButton(
               tooltip: 'نسخ الإحداثيات',
@@ -505,7 +682,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
         body: ListView(
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
           children: [
-            _buildSummaryCard(),
+            _buildHeroStatusCard(),
             const SizedBox(height: 10),
             _buildActionsBar(),
             if (_pendingMeshPayloads.isNotEmpty) ...[
@@ -513,7 +690,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               _buildMeshSyncCard(),
             ],
             const SizedBox(height: 12),
-            _buildDispatchPacketCard(),
+            _buildSensorsGrid(accText),
+            const SizedBox(height: 12),
+            _buildDispatchPacketCard(accText),
             const SizedBox(height: 12),
             _buildPresetsRow(),
             const SizedBox(height: 12),
@@ -528,16 +707,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
-  Widget _buildSummaryCard() {
+  Widget _buildHeroStatusCard() {
     final pct = (_riskScore / 100).clamp(0.0, 1.0);
-    final channelText =
-        _pendingMeshPayloads.isNotEmpty ? 'Mesh معلق' : 'Firebase جاهز';
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: _cardDark,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _riskColor.withValues(alpha: 0.55)),
+        border: Border.all(color: _riskColor.withValues(alpha: 0.65)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -547,7 +724,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: _riskColor.withValues(alpha: 0.16),
+                  color: _riskColor.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
@@ -555,16 +732,24 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                   style: TextStyle(
                     color: _riskColor,
                     fontSize: 12,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                channelText,
-                style: const TextStyle(color: _accentCyan, fontSize: 12),
+              Expanded(
+                child: Text(
+                  _lastAction,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 '${_riskScore.toStringAsFixed(0)}%',
                 style: TextStyle(
@@ -574,15 +759,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _lastAction,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-            ),
           ),
           const SizedBox(height: 10),
           ClipRRect(
@@ -594,17 +770,69 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               valueColor: AlwaysStoppedAnimation<Color>(_riskColor),
             ),
           ),
+          const SizedBox(height: 8),
+          Text(
+            _plainExplanation,
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSensorsGrid(String accText) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _cardDark,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'قراءات الاستشعار المباشرة',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 10),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _kv('المرسلة', '$_dispatchesCount'),
-              _kv('المعلق Mesh', '${_pendingMeshPayloads.length}'),
-              _kv(
-                'الصوت',
-                _micEnabled ? '${_dbLevel.toStringAsFixed(0)} dB' : 'مغلق',
+              _sensorTile(
+                Icons.gps_fixed_rounded,
+                'GPS',
+                _lastLat != null ? accText : 'غير مقروء',
+                _lastLat != null ? _safeGreen : _warnAmber,
               ),
-              _kv('التسارع', '${_accelG.toStringAsFixed(2)} g'),
+              const SizedBox(width: 8),
+              _sensorTile(
+                Icons.vibration_rounded,
+                'التسارع',
+                _motionReadingText,
+                _accelAvailable ? _accentCyan : Colors.white38,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _sensorTile(
+                Icons.cloud_done_rounded,
+                'المرسلة',
+                '$_dispatchesCount بلاغ',
+                _accentBlue,
+              ),
+              const SizedBox(width: 8),
+              _sensorTile(
+                Icons.sd_storage_rounded,
+                'طابور Mesh',
+                '${_pendingMeshPayloads.length} معلق',
+                _pendingMeshPayloads.isNotEmpty ? _warnAmber : _safeGreen,
+              ),
             ],
           ),
         ],
@@ -612,20 +840,43 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
-  Widget _kv(String k, String v) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(k, style: const TextStyle(color: Colors.white54, fontSize: 10.5)),
-        Text(
-          v,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w800,
-          ),
+  Widget _sensorTile(IconData icon, String title, String val, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: _surfaceDark,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
         ),
-      ],
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                  ),
+                  Text(
+                    val,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -707,7 +958,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
-  Widget _buildDispatchPacketCard() {
+  Widget _buildDispatchPacketCard(String accText) {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -728,10 +979,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           ),
           const SizedBox(height: 8),
           _rowInfo('المرسل', '$_senderName ($_senderId)'),
-          _rowInfo('الإحداثيات', _coordsText),
+          _rowInfo('GPS', '$_coordsText ($accText)'),
           _rowInfo(
             'الأوضاع',
-            'الجيب: ${_pocketMode ? "نعم" : "لا"} • DMS: ${_dmsEnabled ? "نعم" : "لا"}',
+            'الجيب: ${_pocketMode ? "نعم" : "لا"} • DMS العادي: ${_dmsEnabled ? "مفعل" : "متوقف"}',
           ),
         ],
       ),
@@ -775,7 +1026,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'بلاغات معلقة في Mesh: ${_pendingMeshPayloads.length}',
+              'بلاغات معلقة محلياً: ${_pendingMeshPayloads.length}',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12.5,
@@ -784,7 +1035,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             ),
           ),
           TextButton(
-            onPressed: _syncingQueue ? null : _syncPendingMeshQueue,
+            onPressed: _syncingQueue ? null : () => _syncPendingMeshQueue(),
             child: Text(
               _syncingQueue ? 'مزامنة...' : 'مزامنة الآن',
               style: const TextStyle(
@@ -848,13 +1099,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           const Divider(height: 1, color: Colors.white10),
           SwitchListTile.adaptive(
             value: _micEnabled,
-            onChanged: (v) => setState(() {
-              _micEnabled = v;
-              if (!v) _dbLevel = 0;
-            }),
+            onChanged: (v) => setState(() => _micEnabled = v),
             activeTrackColor: _accentBlue,
             title: const Text(
-              'تحليل الصوت عبر الميكروفون',
+              'تفضيل الميكروفون في البلاغ',
               style: TextStyle(color: Colors.white, fontSize: 13.5),
             ),
           ),
@@ -864,7 +1112,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             onChanged: (v) => setState(() => _dmsEnabled = v),
             activeTrackColor: _accentBlue,
             title: const Text(
-              'DMS الذكي (حركة وسقوط)',
+              'Dead Man\'s Switch (العادي)',
               style: TextStyle(color: Colors.white, fontSize: 13.5),
             ),
           ),
