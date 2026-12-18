@@ -18,6 +18,8 @@ import 'package:record/record.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/smart_dms_service.dart';
+
 // ============================================================================
 // 1) النماذج
 // ============================================================================
@@ -1375,13 +1377,18 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   late final AnimationController _radarCtrl;
   StreamSubscription<AccelerometerEvent>? _liveAccelSub;
   StreamSubscription? _serviceEventSub;
+  StreamSubscription<SmartDmsAlert>? _dmsSub;
   Timer? _pollTimer;
   Timer? _countdownTimer;
 
   bool _bgActive = false;
   bool _micActive = false;
+  bool _dmsActive = false;
   bool _alarmActive = false;
   bool _dispatched = false;
+
+  String _dmsActivity = 'unknown';
+  RiskLevel _dmsRisk = RiskLevel.safe;
 
   double _accelG = 1.0;
   double _lastDb = 0;
@@ -1402,6 +1409,16 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       vsync: this,
       duration: const Duration(seconds: 3),
     )..repeat();
+    _dmsActive = SmartDmsService.instance.isRunning;
+    _dmsActivity = SmartDmsService.instance.activity;
+    _dmsSub = SmartDmsService.instance.alerts.listen((alert) {
+      if (!mounted) return;
+      setState(() {
+        _dmsRisk = alert.level;
+        _dmsActivity = (alert.details['activity'] as String?) ??
+            SmartDmsService.instance.activity;
+      });
+    });
     _loadInitialAndSync();
     _startLivePocketPreview();
     _listenToServiceEvents();
@@ -1497,6 +1514,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     setState(() {
       _bgActive = running;
       _micActive = RecordAcousticBridge.instance.isListening;
+      _dmsActive = SmartDmsService.instance.isRunning;
+      _dmsActivity = SmartDmsService.instance.activity;
       _lastDb = micDb;
       _alarmActive = alarm;
       _accelG = accel;
@@ -1616,14 +1635,30 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     await _syncState();
   }
 
+  Future<void> _toggleSmartDms(bool value) async {
+    if (value) {
+      await SmartDmsService.instance.start();
+    } else {
+      await SmartDmsService.instance.stop();
+    }
+    if (!mounted) return;
+    setState(() {
+      _dmsActive = SmartDmsService.instance.isRunning;
+      _dmsActivity = SmartDmsService.instance.activity;
+      if (!value) _dmsRisk = RiskLevel.safe;
+    });
+  }
+
   Future<void> _confirmSafe() async {
     _countdownTimer?.cancel();
+    SmartDmsService.instance.confirmAlive();
     await HazardBackgroundShield.instance.acknowledgeSafe();
     if (!mounted) return;
     setState(() {
       _alarmActive = false;
       _dispatched = false;
       _countdown = 0;
+      _dmsRisk = RiskLevel.safe;
     });
   }
 
@@ -1635,6 +1670,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     _pollTimer?.cancel();
     unawaited(_liveAccelSub?.cancel());
     unawaited(_serviceEventSub?.cancel());
+    unawaited(_dmsSub?.cancel());
     super.dispose();
   }
 
@@ -1852,6 +1888,13 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               subtitle: 'تمييز موجة الزلزال عن قمة الانفجار (FFT)',
               value: _micActive,
               onChanged: _toggleMic,
+            ),
+            const SizedBox(height: 10),
+            _SwitchCard(
+              title: 'DMS الذكي (حركة وسقوط)',
+              subtitle: 'النشاط: $_dmsActivity • المستوى: ${_dmsRisk.name}',
+              value: _dmsActive,
+              onChanged: _toggleSmartDms,
             ),
             const SizedBox(height: 14),
             Container(
