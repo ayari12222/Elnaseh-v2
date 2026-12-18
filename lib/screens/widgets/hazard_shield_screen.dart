@@ -144,8 +144,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
         (event) {
           if (!mounted) return;
           final mag = _sqrtApprox(
-            event.x * event.x + event.y * event.y + event.z * event.z,
-          ) / 9.80665;
+                event.x * event.x + event.y * event.y + event.z * event.z,
+              ) /
+              9.80665;
           setState(() {
             _accelAvailable = true;
             _accelMagnitudeG = mag;
@@ -257,7 +258,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
   Future<void> _savePersistedMeshQueue() async {
     try {
-      final serializable = >[];
+      final serializable = [];
       for (final raw in _pendingMeshPayloads) {
         if (raw is Map) {
           final copy = Map<String, dynamic>.from(raw);
