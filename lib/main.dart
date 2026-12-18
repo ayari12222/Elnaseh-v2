@@ -9,10 +9,10 @@ import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'dead_mans_switch_service.dart';
-import 'hazard_shield_screen.dart';
 import 'models/user_account.dart' as model_acc;
 import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
+import 'screens/widgets/hazard_shield_screen.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
 import 'services/friends_chat_service.dart';
