@@ -335,20 +335,19 @@ class ShieldLocationProvider {
 }
 
 // ============================================================================
-// 4) محرك التصنيف المستقل (زلزال / انفجار / طوارئ مركبة)
+// 4) محرك التمييز المتقدم (STA/LTA + مدة الموجة + حدة الصوت dB)
 // ============================================================================
 
 class HazardClassifierEngine {
   HazardClassifierEngine._();
   static final HazardClassifierEngine instance = HazardClassifierEngine._();
 
-  final List<DateTime> _accelHits = <DateTime>[];
-  final List<DateTime> _blastHits = <DateTime>[];
+  final List<({DateTime t, double delta})> _accelSamples = [];
+  final List<({DateTime t, double db})> _blastSamples = [];
 
   double _lastAccelDelta = 0;
   double _lastDb = 0;
-  DateTime? _lastAccelHitAt;
-  DateTime? _lastBlastAt;
+  double _baselineAccel = 0.25;
   HazardClassificationResult? _lastResult;
 
   double get lastAccelDelta => _lastAccelDelta;
@@ -363,54 +362,75 @@ class HazardClassifierEngine {
 
     if (accelDelta != null) {
       _lastAccelDelta = accelDelta;
-      if (accelDelta >= 2.0) {
-        _accelHits.add(now);
-        _lastAccelHitAt = now;
-      }
+      _accelSamples.add((t: now, delta: accelDelta));
+      _baselineAccel =
+          (_baselineAccel * 0.94) + (accelDelta.clamp(0.0, 4.0) * 0.06);
     }
 
     if (decibels != null) {
       _lastDb = decibels;
-      if (decibels >= 106.0) {
-        _blastHits.add(now);
-        _lastBlastAt = now;
+      if (decibels >= 102.0) {
+        _blastSamples.add((t: now, db: decibels));
       }
     }
 
-    _accelHits.removeWhere((t) => now.difference(t) > const Duration(seconds: 7));
-    _blastHits.removeWhere((t) => now.difference(t) > const Duration(seconds: 4));
+    _accelSamples.removeWhere(
+      (s) => now.difference(s.t) > const Duration(seconds: 8),
+    );
+    _blastSamples.removeWhere(
+      (s) => now.difference(s.t) > const Duration(seconds: 4),
+    );
 
-    final hasSustainedTremor = _accelHits.length >= 9;
-    final hasSharpBlast = _blastHits.isNotEmpty && _lastDb >= 108.0;
-    final recentBlast = _lastBlastAt != null &&
-        now.difference(_lastBlastAt!) <= const Duration(seconds: 4);
-    final recentShock = _lastAccelHitAt != null &&
-        now.difference(_lastAccelHitAt!) <= const Duration(seconds: 3);
+    final recentAccel = _accelSamples
+        .where((s) => now.difference(s.t) <= const Duration(seconds: 6))
+        .toList();
+
+    final highHits = recentAccel.where((s) => s.delta >= 2.0).length;
+    final peakDelta = recentAccel.isEmpty
+        ? _lastAccelDelta
+        : recentAccel.map((s) => s.delta).reduce(max);
+
+    final staLtaRatio = peakDelta / max(0.2, _baselineAccel);
+
+    final spanSec = recentAccel.length >= 2
+        ? recentAccel.last.t.difference(recentAccel.first.t).inMilliseconds /
+            1000.0
+        : 0.0;
+
+    final peakDb = _blastSamples.isEmpty
+        ? _lastDb
+        : _blastSamples.map((s) => s.db).reduce(max);
+
+    final isExplosionBlast = peakDb >= 114.0 ||
+        (peakDb >= 108.0 && staLtaRatio >= 4.5 && spanSec <= 2.5);
+
+    final isSustainedQuake =
+        highHits >= 9 && spanSec >= 2.8 && peakDb < 114.0;
 
     HazardClassification cls = HazardClassification.none;
-    String title = 'الوضع مستقر';
+    String title = 'الرادار يراقب الاهتزاز والصوت';
     double confidence = 0.0;
 
-    if (hasSustainedTremor && (hasSharpBlast || recentBlast)) {
+    if (isSustainedQuake && isExplosionBlast) {
       cls = HazardClassification.compoundEmergency;
       title = 'زلزال + انفجار محتمل';
       confidence = 0.96;
-    } else if (hasSharpBlast && (recentShock || _lastDb >= 118.0)) {
+    } else if (isExplosionBlast) {
       cls = HazardClassification.explosion;
-      title = 'انفجار صوتي / موجة صدمة';
-      confidence = _lastDb >= 118.0 ? 0.92 : 0.82;
-    } else if (hasSustainedTremor && !hasSharpBlast) {
+      title = 'انفجار (موجة صوتية / صدمة)';
+      confidence = min(0.95, 0.78 + ((peakDb - 108) * 0.015));
+    } else if (isSustainedQuake) {
       cls = HazardClassification.earthquake;
-      title = 'اهتزاز زلزالي مستمر';
-      confidence = min(0.95, 0.65 + (_accelHits.length * 0.03));
+      title = 'زلزال (اهتزاز مستمر)';
+      confidence = min(0.95, 0.65 + (highHits * 0.03));
     }
 
     final res = HazardClassificationResult(
       classification: cls,
       titleAr: title,
       confidence: confidence,
-      peakAccelDelta: _lastAccelDelta,
-      peakDb: _lastDb,
+      peakAccelDelta: peakDelta,
+      peakDb: peakDb,
       timestamp: now,
     );
 
@@ -751,6 +771,10 @@ void _onShieldServiceStart(ServiceInstance service) async {
     final delta = (mag - 9.81).abs();
     final now = DateTime.now();
 
+    final cls = HazardClassifierEngine.instance.feedSensorSample(
+      accelDelta: delta,
+    );
+
     if (delta >= detector.tremorDeltaThreshold) {
       hits.add(now);
     }
@@ -766,12 +790,28 @@ void _onShieldServiceStart(ServiceInstance service) async {
       lastAlertAt = now;
       hits.clear();
 
+      final isBlast = cls.classification == HazardClassification.explosion ||
+          cls.classification == HazardClassification.compoundEmergency;
+
       final event = EnvironmentalHazardEvent(
-        kind: HazardKind.earthquakeTremor,
+        kind: isBlast
+            ? HazardKind.explosionCandidate
+            : HazardKind.earthquakeTremor,
         intensity: delta,
         timestamp: now,
         corroborated: true,
       );
+
+      final resolvedCls = cls.classification == HazardClassification.none
+          ? HazardClassificationResult(
+              classification: HazardClassification.earthquake,
+              titleAr: 'زلزال (اهتزاز مستمر)',
+              confidence: 0.85,
+              peakAccelDelta: delta,
+              peakDb: 0,
+              timestamp: now,
+            )
+          : cls;
 
       final count = (prefs.getInt(HazardShieldPrefs.alertCount) ?? 0) + 1;
       await prefs.setInt(HazardShieldPrefs.alertCount, count);
@@ -788,19 +828,11 @@ void _onShieldServiceStart(ServiceInstance service) async {
       final geo = await ShieldLocationProvider.instance.captureCurrentLocation();
       final friends =
           prefs.getStringList(HazardShieldPrefs.trustedFriends) ?? <String>[];
-      final cls = HazardClassificationResult(
-        classification: HazardClassification.earthquake,
-        titleAr: 'اهتزاز زلزالي مستمر',
-        confidence: 0.88,
-        peakAccelDelta: delta,
-        peakDb: 0,
-        timestamp: now,
-      );
 
       if (friends.isNotEmpty) {
         await ShieldOfflineDispatcher.instance.dispatchHazard(
           event: event,
-          classification: cls,
+          classification: resolvedCls,
           recipients: friends,
           location: geo,
         );
@@ -812,7 +844,7 @@ void _onShieldServiceStart(ServiceInstance service) async {
 
       await _shieldNotifs.show(
         _kShieldAlertNotifId,
-        'تحذير اهتزاز زلزالي مؤكد',
+        resolvedCls.titleAr,
         'الشدة ${delta.toStringAsFixed(1)} • الموقع: $locText',
         const NotificationDetails(
           android: AndroidNotificationDetails(
@@ -1140,7 +1172,9 @@ class HazardShieldHomeButton extends StatelessWidget {
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
         ),
-        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.75)),
+        border: Border.all(
+          color: const Color(0xFF38BDF8).withValues(alpha: 0.75),
+        ),
         boxShadow: [
           BoxShadow(
             color: const Color(0xFF0284C7).withValues(alpha: 0.32),
@@ -1509,7 +1543,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
         body: ListView(
           padding: const EdgeInsets.all(18),
           children: [
-            // بطاقة الرادار الحيّة
             Container(
               padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(
@@ -1569,7 +1602,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               ),
             ),
             const SizedBox(height: 12),
-            // بطاقة إحداثيات GPS
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -1683,7 +1715,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               onChanged: _toggleMic,
             ),
             const SizedBox(height: 14),
-            // قائمة الأصدقاء
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
