@@ -9,6 +9,27 @@ import 'package:flutter/services.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 
+class ShieldDispatchRecord {
+  final String kind;
+  final String coords;
+  final int riskScore;
+  final String channel;
+
+  const ShieldDispatchRecord({
+    required this.kind,
+    required this.coords,
+    required this.riskScore,
+    required this.channel,
+  });
+}
+
+class ShieldOfflineDispatcher {
+  ShieldOfflineDispatcher._();
+  static final ShieldOfflineDispatcher instance = ShieldOfflineDispatcher._();
+
+  Future<void> Function(ShieldDispatchRecord record)? offlineMeshSender;
+}
+
 class HazardShieldScreen extends StatefulWidget {
   final String userId;
   final String userName;
@@ -61,8 +82,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   String _lastAction = 'المراقبة جاهزة — لا توجد بلاغات نشطة';
   String _coordsText = '35.74212, 10.58485';
 
-  final List> _pendingMeshPayloads = [];
-  final List<String> _recentLogs = [];
+  final List _pendingMeshPayloads = [];
+  final List _recentLogs = [];
 
   @override
   void initState() {
@@ -311,6 +332,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     } catch (_) {
       if (!mounted) return;
       _pendingMeshPayloads.add(payload);
+
+      final meshSender = ShieldOfflineDispatcher.instance.offlineMeshSender;
+      if (meshSender != null) {
+        try {
+          await meshSender(
+            ShieldDispatchRecord(
+              kind: kind,
+              coords: _coordsText,
+              riskScore: _riskScore.round(),
+              channel: 'mesh',
+            ),
+          );
+        } catch (_) {}
+      }
+
       setState(() {
         _dispatchesCount++;
         _lastAction = 'بلاغ $kind محفوظ في Mesh بانتظار المزامنة';
@@ -327,16 +363,17 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     setState(() => _syncingQueue = true);
 
     var synced = 0;
-    final remaining = >[];
+    final snapshot = List.from(_pendingMeshPayloads);
+    final remaining = [];
 
-    for (final item in List>.from(_pendingMeshPayloads)) {
+    for (final raw in snapshot) {
+      final item = Map<String, dynamic>.from(raw as Map);
       try {
-        final copy = Map<String, dynamic>.from(item);
-        copy['channel'] = 'mesh_synced';
-        copy['createdAt'] = FieldValue.serverTimestamp();
+        item['channel'] = 'mesh_synced';
+        item['createdAt'] = FieldValue.serverTimestamp();
         await FirebaseFirestore.instance
             .collection('sos_alerts')
-            .add(copy)
+            .add(item)
             .timeout(const Duration(seconds: 6));
         synced++;
       } catch (_) {
@@ -511,7 +548,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             children: [
               _kv('المرسلة', '$_dispatchesCount'),
               _kv('المعلق Mesh', '${_pendingMeshPayloads.length}'),
-              _kv('الصوت', _micEnabled ? '${_dbLevel.toStringAsFixed(0)} dB' : 'مغلق'),
+              _kv(
+                'الصوت',
+                _micEnabled ? '${_dbLevel.toStringAsFixed(0)} dB' : 'مغلق',
+              ),
               _kv('التسارع', '${_accelG.toStringAsFixed(2)} g'),
             ],
           ),
@@ -590,7 +630,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             style: OutlinedButton.styleFrom(
               foregroundColor: _beaconActive ? _warnAmber : _accentCyan,
               side: BorderSide(
-                color: _beaconActive ? _warnAmber : _accentCyan.withValues(alpha: 0.6),
+                color: _beaconActive
+                    ? _warnAmber
+                    : _accentCyan.withValues(alpha: 0.6),
               ),
               padding: const EdgeInsets.symmetric(vertical: 11),
               shape: RoundedRectangleBorder(
@@ -803,7 +845,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             (line) => Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Text(
-                line,
+                '$line',
                 style: const TextStyle(color: Colors.white60, fontSize: 11.5),
               ),
             ),
