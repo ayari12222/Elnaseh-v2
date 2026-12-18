@@ -4,9 +4,14 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
@@ -14,7 +19,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // ============================================================================
-// 1) النماذج والتصنيف
+// 1) النماذج والتصنيف + الإحداثيات
 // ============================================================================
 
 enum HazardKind {
@@ -33,6 +38,41 @@ enum DispatchChannel {
   offlineMesh,
   onlineFallback,
   queuedRetry,
+}
+
+class ShieldGeoPoint {
+  final double latitude;
+  final double longitude;
+  final double accuracyMeters;
+  final DateTime capturedAt;
+
+  const ShieldGeoPoint({
+    required this.latitude,
+    required this.longitude,
+    required this.accuracyMeters,
+    required this.capturedAt,
+  });
+
+  String get mapsUrl =>
+      'https://maps.google.com/?q=${latitude.toStringAsFixed(6)},${longitude.toStringAsFixed(6)}';
+
+  Map<String, dynamic> toJson() => {
+        'latitude': latitude,
+        'longitude': longitude,
+        'accuracyMeters': accuracyMeters,
+        'capturedAt': capturedAt.toIso8601String(),
+        'mapsUrl': mapsUrl,
+      };
+
+  factory ShieldGeoPoint.fromJson(Map<String, dynamic> json) {
+    return ShieldGeoPoint(
+      latitude: (json['latitude'] as num?)?.toDouble() ?? 0,
+      longitude: (json['longitude'] as num?)?.toDouble() ?? 0,
+      accuracyMeters: (json['accuracyMeters'] as num?)?.toDouble() ?? 0,
+      capturedAt: DateTime.tryParse(json['capturedAt'] as String? ?? '') ??
+          DateTime.now(),
+    );
+  }
 }
 
 class EnvironmentalHazardEvent {
@@ -121,6 +161,7 @@ class ShieldDispatchRecord {
   final double confidence;
   final List<String> recipients;
   final DateTime createdAt;
+  final ShieldGeoPoint? location;
   final bool deliveredOffline;
   final bool deliveredOnline;
 
@@ -132,11 +173,13 @@ class ShieldDispatchRecord {
     required this.confidence,
     required this.recipients,
     required this.createdAt,
+    this.location,
     this.deliveredOffline = false,
     this.deliveredOnline = false,
   });
 
   ShieldDispatchRecord copyWith({
+    ShieldGeoPoint? location,
     bool? deliveredOffline,
     bool? deliveredOnline,
   }) {
@@ -148,6 +191,7 @@ class ShieldDispatchRecord {
       confidence: confidence,
       recipients: recipients,
       createdAt: createdAt,
+      location: location ?? this.location,
       deliveredOffline: deliveredOffline ?? this.deliveredOffline,
       deliveredOnline: deliveredOnline ?? this.deliveredOnline,
     );
@@ -161,11 +205,13 @@ class ShieldDispatchRecord {
         'confidence': confidence,
         'recipients': recipients,
         'createdAt': createdAt.toIso8601String(),
+        'location': location?.toJson(),
         'deliveredOffline': deliveredOffline,
         'deliveredOnline': deliveredOnline,
       };
 
   factory ShieldDispatchRecord.fromJson(Map<String, dynamic> json) {
+    final locJson = json['location'];
     return ShieldDispatchRecord(
       id: json['id'] as String? ?? '',
       classificationName: json['classificationName'] as String? ?? 'unknown',
@@ -177,6 +223,9 @@ class ShieldDispatchRecord {
           .toList(),
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
+      location: locJson is Map<String, dynamic>
+          ? ShieldGeoPoint.fromJson(locJson)
+          : null,
       deliveredOffline: json['deliveredOffline'] as bool? ?? false,
       deliveredOnline: json['deliveredOnline'] as bool? ?? false,
     );
@@ -192,6 +241,7 @@ typedef OnlineFallbackSender = Future<bool> Function(ShieldDispatchRecord record
 
 class HazardShieldPrefs {
   static const String enabled = 'shield_bg_enabled_v1';
+  static const String manualStop = 'shield_manual_stop_v1';
   static const String lastAccelG = 'shield_last_accel_g_v1';
   static const String alertCount = 'shield_alert_count_v1';
   static const String lastEventJson = 'shield_last_event_json_v1';
@@ -201,6 +251,7 @@ class HazardShieldPrefs {
   static const String trustedFriends = 'shield_trusted_friends_v1';
   static const String lastClassification = 'shield_last_classification_v1';
   static const String dispatchQueue = 'shield_dispatch_queue_v1';
+  static const String lastGeoJson = 'shield_last_geo_json_v1';
 }
 
 const String _kShieldChannelId = 'elnaseh_hazard_shield_channel';
@@ -212,7 +263,79 @@ final FlutterLocalNotificationsPlugin _shieldNotifs =
     FlutterLocalNotificationsPlugin();
 
 // ============================================================================
-// 3) محرك التصنيف المستقل (زلزال / انفجار / طوارئ مركبة)
+// 3) مزود الإحداثيات السريع (أوفلاين أولاً عبر آخر موقع ثم GPS)
+// ============================================================================
+
+class ShieldLocationProvider {
+  ShieldLocationProvider._();
+  static final ShieldLocationProvider instance = ShieldLocationProvider._();
+
+  Future<ShieldGeoPoint?> captureCurrentLocation({
+    bool requestPermissionIfMissing = false,
+  }) async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return await loadCachedLocation();
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermissionIfMissing) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return await loadCachedLocation();
+      }
+
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 4),
+          ),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+
+      if (pos == null) return await loadCachedLocation();
+
+      final point = ShieldGeoPoint(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracyMeters: pos.accuracy,
+        capturedAt: DateTime.now(),
+      );
+      await saveCachedLocation(point);
+      return point;
+    } catch (_) {
+      return await loadCachedLocation();
+    }
+  }
+
+  Future<void> saveCachedLocation(ShieldGeoPoint point) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      HazardShieldPrefs.lastGeoJson,
+      jsonEncode(point.toJson()),
+    );
+  }
+
+  Future<ShieldGeoPoint?> loadCachedLocation() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final raw = prefs.getString(HazardShieldPrefs.lastGeoJson);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return ShieldGeoPoint.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+// ============================================================================
+// 4) محرك التصنيف المستقل (زلزال / انفجار / طوارئ مركبة)
 // ============================================================================
 
 class HazardClassifierEngine {
@@ -340,7 +463,7 @@ class HazardClassifierEngine {
 }
 
 // ============================================================================
-// 4) كاشف الاهتزازات + خدمة الخلفية المستقلة
+// 5) كاشف الاهتزازات + خدمة الخلفية المستقلة
 // ============================================================================
 
 class EnvironmentalHazardDetector {
@@ -477,9 +600,15 @@ class HazardBackgroundShield {
 
   Future<void> initAndStart() async {
     await _ensureChannels();
+    unawaited(
+      ShieldLocationProvider.instance.captureCurrentLocation(
+        requestPermissionIfMissing: true,
+      ),
+    );
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(HazardShieldPrefs.enabled, true);
+    await prefs.setBool(HazardShieldPrefs.manualStop, false);
 
     final service = FlutterBackgroundService();
     if (!_configured) {
@@ -516,6 +645,7 @@ class HazardBackgroundShield {
   Future<void> stop() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(HazardShieldPrefs.enabled, false);
+    await prefs.setBool(HazardShieldPrefs.manualStop, true);
     await prefs.setBool(HazardShieldPrefs.alarmActive, false);
 
     final service = FlutterBackgroundService();
@@ -594,6 +724,12 @@ void _onShieldServiceStart(ServiceInstance service) async {
   }
   await _ensureChannels();
 
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
+  } catch (_) {}
+
   final detector = EnvironmentalHazardDetector.instance;
   detector.start();
 
@@ -603,6 +739,13 @@ void _onShieldServiceStart(ServiceInstance service) async {
   final accelSub = accelerometerEventStream(
     samplingPeriod: const Duration(milliseconds: 140),
   ).listen((ev) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+
+    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
+    final enabled = prefs.getBool(HazardShieldPrefs.enabled) ?? true;
+    if (manualStop || !enabled) return;
+
     final mag = sqrt(ev.x * ev.x + ev.y * ev.y + ev.z * ev.z);
     final g = mag / 9.81;
     final delta = (mag - 9.81).abs();
@@ -613,7 +756,6 @@ void _onShieldServiceStart(ServiceInstance service) async {
     }
     hits.removeWhere((t) => now.difference(t) > detector.windowDuration);
 
-    final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(HazardShieldPrefs.lastAccelG, g);
     await prefs.setString(HazardShieldPrefs.lastHeartbeat, now.toIso8601String());
 
@@ -643,10 +785,35 @@ void _onShieldServiceStart(ServiceInstance service) async {
         jsonEncode(event.toJson()),
       );
 
+      final geo = await ShieldLocationProvider.instance.captureCurrentLocation();
+      final friends =
+          prefs.getStringList(HazardShieldPrefs.trustedFriends) ?? <String>[];
+      final cls = HazardClassificationResult(
+        classification: HazardClassification.earthquake,
+        titleAr: 'اهتزاز زلزالي مستمر',
+        confidence: 0.88,
+        peakAccelDelta: delta,
+        peakDb: 0,
+        timestamp: now,
+      );
+
+      if (friends.isNotEmpty) {
+        await ShieldOfflineDispatcher.instance.dispatchHazard(
+          event: event,
+          classification: cls,
+          recipients: friends,
+          location: geo,
+        );
+      }
+
+      final locText = geo == null
+          ? 'بدون إحداثيات'
+          : '${geo.latitude.toStringAsFixed(4)}, ${geo.longitude.toStringAsFixed(4)}';
+
       await _shieldNotifs.show(
         _kShieldAlertNotifId,
         'تحذير اهتزاز زلزالي مؤكد',
-        'الشدة ${delta.toStringAsFixed(1)} m/s² • افتح التطبيق لتأكيد الأمان',
+        'الشدة ${delta.toStringAsFixed(1)} • الموقع: $locText',
         const NotificationDetails(
           android: AndroidNotificationDetails(
             _kShieldAlertChannelId,
@@ -685,7 +852,7 @@ void _onShieldServiceStart(ServiceInstance service) async {
 }
 
 // ============================================================================
-// 5) التقاط الصوت عبر حزمة record
+// 6) التقاط الصوت عبر حزمة record
 // ============================================================================
 
 class RecordAcousticBridge {
@@ -775,7 +942,7 @@ class RecordAcousticBridge {
 }
 
 // ============================================================================
-// 6) المرسل الأوفلاين أولاً مع طابور إعادة المحاولة
+// 7) المرسل الأوفلاين أولاً (Mesh) + Firebase الاحتياطي + الطابور + GPS
 // ============================================================================
 
 class ShieldOfflineDispatcher {
@@ -789,12 +956,22 @@ class ShieldOfflineDispatcher {
     required EnvironmentalHazardEvent event,
     required HazardClassificationResult classification,
     required List<String> recipients,
+    ShieldGeoPoint? location,
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
+    if (manualStop) return DispatchChannel.queuedRetry;
+
     final cleanRecipients = recipients
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
+    if (cleanRecipients.isEmpty) return DispatchChannel.queuedRetry;
+
+    final resolvedGeo = location ??
+        await ShieldLocationProvider.instance.captureCurrentLocation();
 
     var record = ShieldDispatchRecord(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
@@ -804,6 +981,7 @@ class ShieldOfflineDispatcher {
       confidence: classification.confidence,
       recipients: cleanRecipients,
       createdAt: DateTime.now(),
+      location: resolvedGeo,
     );
 
     await _upsertRecord(record);
@@ -828,7 +1006,10 @@ class ShieldOfflineDispatcher {
       } catch (_) {
         onlineOk = false;
       }
+    } else {
+      onlineOk = await _sendToFirebaseFallback(record);
     }
+
     if (onlineOk) {
       record = record.copyWith(deliveredOnline: true);
       await _upsertRecord(record);
@@ -837,6 +1018,38 @@ class ShieldOfflineDispatcher {
     if (meshOk) return DispatchChannel.offlineMesh;
     if (onlineOk) return DispatchChannel.onlineFallback;
     return DispatchChannel.queuedRetry;
+  }
+
+  Future<bool> _sendToFirebaseFallback(ShieldDispatchRecord record) async {
+    try {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp();
+      }
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? 'anonymous';
+      await FirebaseFirestore.instance
+          .collection('hazard_alerts')
+          .doc(record.id)
+          .set(
+        <String, dynamic>{
+          'id': record.id,
+          'senderUid': uid,
+          'classification': record.classificationName,
+          'titleAr': record.titleAr,
+          'intensity': record.intensity,
+          'confidence': record.confidence,
+          'recipients': record.recipients,
+          'location': record.location?.toJson(),
+          'deliveredOffline': record.deliveredOffline,
+          'createdAt': record.createdAt.toIso8601String(),
+          'serverTimestamp': FieldValue.serverTimestamp(),
+          'source': 'elnaseh_hazard_shield_all_in_one',
+        },
+        SetOptions(merge: true),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<List<ShieldDispatchRecord>> loadQueue() async {
@@ -855,6 +1068,11 @@ class ShieldOfflineDispatcher {
   }
 
   Future<void> retryPending() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final manualStop = prefs.getBool(HazardShieldPrefs.manualStop) ?? false;
+    if (manualStop) return;
+
     final queue = await loadQueue();
     for (var item in queue) {
       if (item.deliveredOffline && item.deliveredOnline) continue;
@@ -869,14 +1087,14 @@ class ShieldOfflineDispatcher {
         } catch (_) {}
       }
 
-      if (!item.deliveredOnline && onlineFallbackSender != null) {
-        try {
-          final ok = await onlineFallbackSender!(item);
-          if (ok) {
-            item = item.copyWith(deliveredOnline: true);
-            await _upsertRecord(item);
-          }
-        } catch (_) {}
+      if (!item.deliveredOnline) {
+        final ok = onlineFallbackSender != null
+            ? await onlineFallbackSender!(item)
+            : await _sendToFirebaseFallback(item);
+        if (ok) {
+          item = item.copyWith(deliveredOnline: true);
+          await _upsertRecord(item);
+        }
       }
     }
   }
@@ -899,7 +1117,7 @@ class ShieldOfflineDispatcher {
 }
 
 // ============================================================================
-// 7) زر الشاشة الرئيسية + الشاشة الكاملة
+// 8) زر الشاشة الرئيسية + الشاشة الفاخرة مع رادار وإحداثيات GPS
 // ============================================================================
 
 class HazardShieldHomeButton extends StatelessWidget {
@@ -916,27 +1134,25 @@ class HazardShieldHomeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         gradient: const LinearGradient(
-          colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
+          colors: [Color(0xFF091224), Color(0xFF172554), Color(0xFF0F172A)],
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
         ),
-        border: Border.all(
-          color: const Color(0xFF38BDF8).withValues(alpha: 0.72),
-        ),
+        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.75)),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF0EA5E9).withValues(alpha: 0.24),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+            color: const Color(0xFF0284C7).withValues(alpha: 0.32),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
           onTap: () {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -947,18 +1163,18 @@ class HazardShieldHomeButton extends StatelessWidget {
             );
           },
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(12),
+                    color: const Color(0xFF38BDF8).withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(13),
                   ),
                   child: const Icon(
-                    Icons.crisis_alert_rounded,
+                    Icons.radar_rounded,
                     color: Color(0xFF38BDF8),
                     size: 22,
                   ),
@@ -993,9 +1209,11 @@ class HazardShieldScreen extends StatefulWidget {
   State<HazardShieldScreen> createState() => _HazardShieldScreenState();
 }
 
-class _HazardShieldScreenState extends State<HazardShieldScreen> {
+class _HazardShieldScreenState extends State<HazardShieldScreen>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _friendController = TextEditingController();
 
+  late final AnimationController _radarCtrl;
   StreamSubscription<AccelerometerEvent>? _liveAccelSub;
   Timer? _pollTimer;
   Timer? _countdownTimer;
@@ -1011,6 +1229,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   int _countdown = 0;
   String _heartbeat = '—';
 
+  ShieldGeoPoint? _geo;
   EnvironmentalHazardEvent? _lastEvent;
   HazardClassificationResult? _classification;
   List<String> _trustedFriends = <String>[];
@@ -1019,6 +1238,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   @override
   void initState() {
     super.initState();
+    _radarCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat();
     _loadInitialAndSync();
     _startLivePocketPreview();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
@@ -1049,13 +1272,24 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     final friends = await HazardClassifierEngine.instance.loadTrustedFriends();
     final savedCls = await HazardClassifierEngine.instance.loadLastResult();
     final queue = await ShieldOfflineDispatcher.instance.loadQueue();
+    final cachedGeo = await ShieldLocationProvider.instance.loadCachedLocation();
     if (!mounted) return;
     setState(() {
       _trustedFriends = friends;
       _classification = savedCls;
       _queue = queue;
+      _geo = cachedGeo;
     });
+    unawaited(_refreshGeo());
     await _syncState();
+  }
+
+  Future<void> _refreshGeo() async {
+    final p = await ShieldLocationProvider.instance.captureCurrentLocation(
+      requestPermissionIfMissing: true,
+    );
+    if (!mounted || p == null) return;
+    setState(() => _geo = p);
   }
 
   Future<void> _syncState() async {
@@ -1068,6 +1302,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     final count = prefs.getInt(HazardShieldPrefs.alertCount) ?? 0;
     final hbRaw = prefs.getString(HazardShieldPrefs.lastHeartbeat);
     final queue = await ShieldOfflineDispatcher.instance.loadQueue();
+    final cachedGeo = await ShieldLocationProvider.instance.loadCachedLocation();
 
     EnvironmentalHazardEvent? ev;
     final evRaw = prefs.getString(HazardShieldPrefs.lastEventJson);
@@ -1099,6 +1334,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       _alertCount = count;
       _lastEvent = ev;
       _queue = queue;
+      if (cachedGeo != null) _geo = cachedGeo;
       if (hbRaw != null) {
         final dt = DateTime.tryParse(hbRaw);
         if (dt != null) {
@@ -1136,6 +1372,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   }
 
   Future<void> _dispatchNow(EnvironmentalHazardEvent ev) async {
+    final geo = _geo ??
+        await ShieldLocationProvider.instance.captureCurrentLocation(
+          requestPermissionIfMissing: true,
+        );
     final cls = _classification ??
         HazardClassifierEngine.instance.feedSensorSample(
           accelDelta: ev.kind == HazardKind.earthquakeTremor ? ev.intensity : 0,
@@ -1145,12 +1385,13 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       event: ev,
       classification: cls,
       recipients: _trustedFriends,
+      location: geo,
     );
     await _syncState();
     if (!mounted) return;
     final msg = switch (channel) {
-      DispatchChannel.offlineMesh => 'تم الإرسال أوفلاين عبر Mesh',
-      DispatchChannel.onlineFallback => 'تم الإرسال عبر الإنترنت',
+      DispatchChannel.offlineMesh => 'تم الإرسال أوفلاين عبر Mesh مع الإحداثيات',
+      DispatchChannel.onlineFallback => 'تم الإرسال عبر Firebase مع الإحداثيات',
       DispatchChannel.queuedRetry => 'حُفظ في الطابور لإعادة المحاولة تلقائياً',
     };
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -1219,6 +1460,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
   @override
   void dispose() {
+    _radarCtrl.dispose();
     _friendController.dispose();
     _countdownTimer?.cancel();
     _pollTimer?.cancel();
@@ -1229,15 +1471,15 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   @override
   Widget build(BuildContext context) {
     final danger = _alarmActive || _countdown > 0;
-    final accent = danger ? const Color(0xFFEF4444) : const Color(0xFF22C55E);
-    final clsText = _classification?.titleAr ?? 'في انتظار رصد إشارة';
+    final accent = danger ? const Color(0xFFEF4444) : const Color(0xFF38BDF8);
+    final clsText = _classification?.titleAr ?? 'الرادار يراقب الاهتزاز والصوت';
     final confPct = ((_classification?.confidence ?? 0) * 100).toStringAsFixed(0);
     final latestRec = _queue.isNotEmpty ? _queue.first : null;
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: const Color(0xFF060911),
+        backgroundColor: const Color(0xFF050811),
         appBar: AppBar(
           backgroundColor: Colors.transparent,
           elevation: 0,
@@ -1246,42 +1488,143 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
           ),
           iconTheme: const IconThemeData(color: Colors.white),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Chip(
+                backgroundColor: const Color(0xFF0F172A),
+                side: BorderSide(color: accent.withValues(alpha: 0.6)),
+                label: Text(
+                  _bgActive ? 'وضع الجيب نشط' : 'استعداد',
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
         body: ListView(
           padding: const EdgeInsets.all(18),
           children: [
+            // بطاقة الرادار الحيّة
             Container(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [accent.withValues(alpha: 0.16), const Color(0xFF0F172A)],
+                  colors: [
+                    accent.withValues(alpha: 0.18),
+                    const Color(0xFF0B1324),
+                    const Color(0xFF060911),
+                  ],
                   begin: Alignment.topRight,
                   end: Alignment.bottomLeft,
                 ),
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(28),
                 border: Border.all(color: accent.withValues(alpha: 0.65)),
               ),
               child: Column(
                 children: [
-                  Icon(
-                    danger ? Icons.warning_amber_rounded : Icons.shield_rounded,
-                    color: accent,
-                    size: 48,
+                  SizedBox(
+                    width: 118,
+                    height: 118,
+                    child: AnimatedBuilder(
+                      animation: _radarCtrl,
+                      builder: (_, __) {
+                        return CustomPaint(
+                          painter: _RadarPulsePainter(
+                            progress: _radarCtrl.value,
+                            color: accent,
+                          ),
+                          child: Center(
+                            child: Icon(
+                              danger
+                                  ? Icons.warning_amber_rounded
+                                  : Icons.shield_rounded,
+                              color: Colors.white,
+                              size: 40,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Text(
                     clsText,
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 19,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w900,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'الثقة: $confPct% • ${_bgActive ? 'يعمل في الخلفية' : 'متوقف'}',
+                    'الثقة $confPct% • Mesh أوفلاين + Firebase تلقائي',
                     style: TextStyle(color: accent, fontWeight: FontWeight.w700),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            // بطاقة إحداثيات GPS
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.my_location_rounded, color: Color(0xFF38BDF8)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'إحداثيات الطوارئ المرفقة بالبلاغ',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _geo == null
+                              ? 'جاري التقاط الإحداثيات...'
+                              : '${_geo!.latitude.toStringAsFixed(5)}, ${_geo!.longitude.toStringAsFixed(5)} (±${_geo!.accuracyMeters.toStringAsFixed(0)}m)',
+                          style: const TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'تحديث الإحداثيات',
+                    onPressed: _refreshGeo,
+                    icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
+                  ),
+                  if (_geo != null)
+                    IconButton(
+                      tooltip: 'نسخ الإحداثيات',
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: _geo!.mapsUrl),
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('تم نسخ رابط الموقع')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, color: Color(0xFF38BDF8)),
+                    ),
                 ],
               ),
             ),
@@ -1328,23 +1671,24 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             const SizedBox(height: 12),
             _SwitchCard(
               title: 'العمل في الخلفية (والهاتف في الجيب)',
-              subtitle: 'Foreground Service + إشعار دائم',
+              subtitle: 'إرسال تلقائي مع الإحداثيات ما لم تُوقف الخدمة يدوياً',
               value: _bgActive,
               onChanged: _toggleBackground,
             ),
             const SizedBox(height: 10),
             _SwitchCard(
               title: 'التقاط الصوت عبر الميكروفون',
-              subtitle: 'التمييز بين موجة الزلزال وقمة الانفجار',
+              subtitle: 'تمييز موجة الزلزال عن قمة الانفجار',
               value: _micActive,
               onChanged: _toggleMic,
             ),
             const SizedBox(height: 14),
+            // قائمة الأصدقاء
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: Colors.white12),
               ),
               child: Column(
@@ -1368,7 +1712,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                             hintText: 'معرّف صديق أو رقم/رمز Mesh',
                             hintStyle: const TextStyle(color: Colors.white38),
                             filled: true,
-                            fillColor: const Color(0xFF060911),
+                            fillColor: const Color(0xFF050811),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12),
                               borderSide: BorderSide.none,
@@ -1415,7 +1759,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: const Color(0xFF0F172A),
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: Colors.white12),
                 ),
                 child: Row(
@@ -1436,13 +1780,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                             latestRec.deliveredOffline
                                 ? 'أوفلاين Mesh: تم'
                                 : latestRec.deliveredOnline
-                                    ? 'أونلاين: تم'
+                                    ? 'Firebase: تم'
                                     : 'في الطابور بانتظار الإرسال',
                             style: const TextStyle(
                               color: Color(0xFF38BDF8),
                               fontSize: 12,
                             ),
                           ),
+                          if (latestRec.location != null)
+                            Text(
+                              'GPS: ${latestRec.location!.latitude.toStringAsFixed(4)}, ${latestRec.location!.longitude.toStringAsFixed(4)}',
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 11.5,
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1467,7 +1819,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                   border: Border.all(color: const Color(0xFFEF4444)),
                 ),
                 child: Text(
-                  'إرسال نداء للقائمة خلال $_countdown ثانية',
+                  'إرسال نداء مع الإحداثيات خلال $_countdown ثانية',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Colors.white,
@@ -1490,7 +1842,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                 onPressed: () => _dispatchNow(_lastEvent!),
                 icon: const Icon(Icons.send_rounded),
                 label: Text(
-                  'إرسال فوري إلى ${_trustedFriends.length} صديق',
+                  'إرسال فوري بالإحداثيات إلى ${_trustedFriends.length} صديق',
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
@@ -1516,6 +1868,35 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       ),
     );
   }
+}
+
+class _RadarPulsePainter extends CustomPainter {
+  final double progress;
+  final Color color;
+
+  const _RadarPulsePainter({required this.progress, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final maxR = size.width / 2;
+
+    for (var i = 0; i < 2; i++) {
+      final p = (progress + i * 0.5) % 1.0;
+      final paint = Paint()
+        ..color = color.withValues(alpha: (1 - p) * 0.42)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2;
+      canvas.drawCircle(center, maxR * (0.35 + p * 0.65), paint);
+    }
+
+    final fillPaint = Paint()..color = color.withValues(alpha: 0.16);
+    canvas.drawCircle(center, maxR * 0.36, fillPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarPulsePainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
 }
 
 class _MetricTile extends StatelessWidget {
