@@ -9,25 +9,65 @@ import 'package:flutter/services.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 
+class ShieldDispatchLocation {
+  final double latitude;
+  final double longitude;
+  final double? accuracy;
+
+  const ShieldDispatchLocation({
+    required this.latitude,
+    required this.longitude,
+    this.accuracy,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'latitude': latitude,
+        'longitude': longitude,
+        if (accuracy != null) 'accuracy': accuracy,
+      };
+}
+
 class ShieldDispatchRecord {
+  final String id;
   final String kind;
+  final String classificationName;
+  final String titleAr;
   final String coords;
+  final double intensity;
+  final double confidence;
   final int riskScore;
   final String channel;
+  final List<String> recipients;
+  final DateTime createdAt;
+  final ShieldDispatchLocation? location;
 
-  const ShieldDispatchRecord({
+  ShieldDispatchRecord({
+    String? id,
     required this.kind,
+    String? classificationName,
+    String? titleAr,
     required this.coords,
+    double? intensity,
+    double? confidence,
     required this.riskScore,
     required this.channel,
-  });
+    this.recipients = const [],
+    DateTime? createdAt,
+    this.location,
+  })  : id = id ?? 'SHD-${DateTime.now().millisecondsSinceEpoch}',
+        classificationName = classificationName ?? kind,
+        titleAr = titleAr ??
+            (kind == 'SOS' ? 'نداء استغاثة SOS' : 'إحداثيات طوارئ'),
+        intensity = intensity ?? (riskScore / 100.0).clamp(0.0, 1.0),
+        confidence = confidence ?? (riskScore / 100.0).clamp(0.0, 1.0),
+        createdAt = createdAt ?? DateTime.now();
 }
 
 class ShieldOfflineDispatcher {
   ShieldOfflineDispatcher._();
   static final ShieldOfflineDispatcher instance = ShieldOfflineDispatcher._();
 
-  Future<void> Function(ShieldDispatchRecord record)? offlineMeshSender;
+  Future<bool> Function(ShieldDispatchRecord record)? offlineMeshSender;
 }
 
 class HazardShieldScreen extends StatefulWidget {
@@ -126,6 +166,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     if (_riskScore >= 70 || _sosArmed || _beaconActive) return _dangerRed;
     if (_riskScore >= 35 || _dmsEnabled) return _warnAmber;
     return _safeGreen;
+  }
+
+  ShieldDispatchLocation? _parseCoordsLocation() {
+    final parts = _coordsText.split(',');
+    final lat = parts.isNotEmpty ? double.tryParse(parts[0].trim()) : null;
+    final lng = parts.length > 1 ? double.tryParse(parts[1].trim()) : null;
+    if (lat == null || lng == null) return null;
+    return ShieldDispatchLocation(latitude: lat, longitude: lng, accuracy: 26.0);
   }
 
   void _pushLog(String text) {
@@ -333,15 +381,17 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       if (!mounted) return;
       _pendingMeshPayloads.add(payload);
 
+      var sentViaMesh = false;
       final meshSender = ShieldOfflineDispatcher.instance.offlineMeshSender;
       if (meshSender != null) {
         try {
-          await meshSender(
+          sentViaMesh = await meshSender(
             ShieldDispatchRecord(
               kind: kind,
               coords: _coordsText,
               riskScore: _riskScore.round(),
               channel: 'mesh',
+              location: _parseCoordsLocation(),
             ),
           );
         } catch (_) {}
@@ -349,10 +399,12 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
       setState(() {
         _dispatchesCount++;
-        _lastAction = 'بلاغ $kind محفوظ في Mesh بانتظار المزامنة';
-        _pushLog('حفظ $kind في Mesh');
+        _lastAction = sentViaMesh
+            ? 'أُرسل بلاغ $kind عبر Mesh مباشرة'
+            : 'بلاغ $kind محفوظ في Mesh بانتظار المزامنة';
+        _pushLog(sentViaMesh ? 'إرسال $kind (Mesh)' : 'حفظ $kind في Mesh');
       });
-      _toast('حُفظ في طابور Mesh');
+      _toast(sentViaMesh ? 'تم إرسال $kind عبر Mesh' : 'حُفظ في طابور Mesh');
     } finally {
       if (mounted) setState(() => _sendingDispatch = false);
     }
