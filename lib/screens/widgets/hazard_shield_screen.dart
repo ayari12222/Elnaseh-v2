@@ -69,9 +69,6 @@ class ShieldDetector {
       );
     } else if (_sawFreeFall && (nowMs - _freeFallAtMs) > fallWindowMs) {
       _sawFreeFall = false;
-      if (nowMs - _lastFallAlertAtMs > labelHoldMs) {
-        fallStateLabel = 'طبيعي';
-      }
     }
 
     // 2) مؤشر ذروة: تزامن صوت مرتفع + اهتزاز قوي
@@ -85,9 +82,6 @@ class ShieldDetector {
       );
     }
 
-    if (nowMs - _lastBlastAlertAtMs > labelHoldMs) {
-      blastStateLabel = 'لا يوجد';
-    }
     return null;
   }
 
@@ -95,12 +89,15 @@ class ShieldDetector {
     if (_sawFreeFall && (nowMs - _freeFallAtMs) > fallWindowMs) {
       _sawFreeFall = false;
     }
-    if (_lastFallAlertAtMs > 0 && (nowMs - _lastFallAlertAtMs) > labelHoldMs) {
+    if (_lastFallAlertAtMs > 0 &&
+        (nowMs - _lastFallAlertAtMs) > labelHoldMs) {
       fallStateLabel = 'طبيعي';
+      _lastFallAlertAtMs = 0;
     }
     if (_lastBlastAlertAtMs > 0 &&
         (nowMs - _lastBlastAlertAtMs) > labelHoldMs) {
       blastStateLabel = 'لا يوجد';
+      _lastBlastAlertAtMs = 0;
     }
   }
 
@@ -256,12 +253,17 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   final ValueNotifier<double> _accelNotifier = ValueNotifier<double>(0.0);
   final ValueNotifier<List<double>> _dbHistoryNotifier =
       ValueNotifier<List<double>>(<double>[]);
+  final ValueNotifier<String> _fallLabelNotifier =
+      ValueNotifier<String>('طبيعي');
+  final ValueNotifier<String> _blastLabelNotifier =
+      ValueNotifier<String>('لا يوجد');
 
   // الاشتراكات
   StreamSubscription<AccelerometerEvent>? _accelSub;
-  StreamSubscription? _noiseSub;
+  StreamSubscription<NoiseReading>? _noiseSub;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _countdownTimer;
+  Timer? _micReadyTimeout;
   NoiseMeter? _noiseMeter;
   final ShieldDetector _detector = ShieldDetector();
 
@@ -270,6 +272,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   bool _accelAvailable = false;
   double _liveDb = 0.0;
   double _accelMagnitudeG = 0.0;
+  bool _bootstrapped = false;
 
   // الموقع
   double? _lastLat;
@@ -282,7 +285,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   bool _dryRunTest = false;
   double _autoDbTrigger = 100.0;
   int _lastAutoFireMs = 0;
-  int _lastUiUpdateMs = 0;
 
   // العرض
   String _statusLabel = 'مستقر';
@@ -311,8 +313,12 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
 
   @override
   void dispose() {
+    if (_sosArmed) {
+      _pushLog('تحذير: أُغلقت الشاشة أثناء العد التنازلي — أُلغي الإرسال');
+    }
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
+    _micReadyTimeout?.cancel();
     unawaited(_accelSub?.cancel());
     unawaited(_noiseSub?.cancel());
     unawaited(_connectivitySub?.cancel());
@@ -321,11 +327,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     _dbNotifier.dispose();
     _accelNotifier.dispose();
     _dbHistoryNotifier.dispose();
+    _fallLabelNotifier.dispose();
+    _blastLabelNotifier.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_bootstrapped) return;
     if (state == AppLifecycleState.paused) {
       unawaited(_pauseSensors());
     } else if (state == AppLifecycleState.resumed) {
@@ -335,7 +344,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
 
   Future<void> _stopNoiseMeterQuietly() async {
     try {
-      final dynamic meter = _noiseMeter;
+      final NoiseMeter? meter = _noiseMeter;
       if (meter != null) {
         await meter.stop();
       }
@@ -348,6 +357,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     await _noiseSub?.cancel();
     _noiseSub = null;
     await _stopNoiseMeterQuietly();
+    _noiseMeter = null;
     if (mounted) {
       setState(() {
         _accelAvailable = false;
@@ -386,17 +396,25 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     try {
       await _refreshLocation();
     } catch (_) {}
+    _bootstrapped = true;
   }
 
   Future<void> _startConnectivityListener() async {
     try {
-      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-        final hasNet = results.any((r) => r != ConnectivityResult.none);
-        if (hasNet && _queuedCount > 0) {
-          unawaited(_flushPendingQueue());
-        }
-      });
-    } catch (_) {}
+      _connectivitySub = Connectivity().onConnectivityChanged.listen(
+        (List<ConnectivityResult> results) {
+          final hasNet = results.any((r) => r != ConnectivityResult.none);
+          if (hasNet && _queuedCount > 0) {
+            unawaited(_flushPendingQueue());
+          }
+        },
+        onError: (Object e) {
+          _pushLog('خطأ في مراقبة الاتصال: $e');
+        },
+      );
+    } catch (e) {
+      _pushLog('فشل بدء مراقبة الاتصال: $e');
+    }
   }
 
   // ---------- الطابور ----------
@@ -424,6 +442,15 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     _flushing = true;
 
     try {
+      // التحقق من وجود اتصال قبل المحاولة
+      try {
+        final results = await Connectivity().checkConnectivity();
+        final hasNet = results.any((r) => r != ConnectivityResult.none);
+        if (!hasNet) return;
+      } catch (_) {
+        return;
+      }
+
       final prefs = await SharedPreferences.getInstance();
       final rawList = prefs.getStringList(_queuePrefsKey) ?? <String>[];
       if (rawList.isEmpty) return;
@@ -474,7 +501,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               9.80665;
           _onAccelSample(totalG);
         },
-        onError: (_) {
+        onError: (Object _) {
           if (!mounted) return;
           setState(() => _accelAvailable = false);
         },
@@ -499,7 +526,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     }
 
     try {
-      _noiseMeter ??= NoiseMeter();
+      await _stopNoiseMeterQuietly();
+      _noiseMeter = NoiseMeter();
       _noiseSub = _noiseMeter!.noise.listen(
         (NoiseReading reading) {
           final db = reading.meanDecibel.isFinite
@@ -507,13 +535,20 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               : 0.0;
           _onDbSample(db);
         },
-        onError: (_) {
+        onError: (Object _) {
           if (!mounted) return;
           setState(() => _micReady = false);
         },
+        cancelOnError: false,
       );
-      if (!mounted) return;
-      setState(() => _micReady = true);
+
+      // مؤقت: إذا لم تصل قراءة خلال 3 ثوانٍ، سجّل تحذيراً
+      _micReadyTimeout?.cancel();
+      _micReadyTimeout = Timer(const Duration(seconds: 3), () {
+        if (mounted && !_micReady) {
+          _pushLog('تحذير: لم تصل قراءات من الميكروفون بعد 3 ثوانٍ');
+        }
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() => _micReady = false);
@@ -532,17 +567,20 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       nowMs: now,
     );
 
+    // تحديث التسميات في الـ notifiers
+    if (_detector.fallStateLabel != _fallLabelNotifier.value) {
+      _fallLabelNotifier.value = _detector.fallStateLabel;
+    }
+    if (_detector.blastStateLabel != _blastLabelNotifier.value) {
+      _blastLabelNotifier.value = _detector.blastStateLabel;
+    }
+
     if (detection != null) {
       _tryAutoTrigger(
         kind: detection.kind,
         reason: detection.reason,
         nowMs: now,
       );
-    }
-
-    if (mounted && now - _lastUiUpdateMs >= 100) {
-      _lastUiUpdateMs = now;
-      setState(() {});
     }
   }
 
@@ -555,7 +593,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       setState(() => _micReady = true);
     }
 
-    final history = List<double>.from(_dbHistoryNotifier.value)..add(db);
+    final history = List<double>.from(_dbHistoryNotifier.value);
+    history.add(db);
     if (history.length > 36) history.removeAt(0);
     _dbHistoryNotifier.value = history;
 
@@ -566,11 +605,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
             'تجاوز عتبة الصوت (${db.toStringAsFixed(0)} / ${_autoDbTrigger.round()} dB)',
         nowMs: now,
       );
-    }
-
-    if (mounted && now - _lastUiUpdateMs >= 100) {
-      _lastUiUpdateMs = now;
-      setState(() {});
     }
   }
 
@@ -675,6 +709,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       _sosArmed = false;
       _countdownSec = 5;
       _statusLabel = 'أُلغي العد';
+      if (_mode == ShieldMode.emergency) {
+        _mode = ShieldMode.monitoring;
+      }
       _pushLog('إلغاء العد التنازلي');
     });
   }
@@ -801,6 +838,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     required String reason,
   }) async {
     if (_sendingDispatch) return;
+    _lastAutoFireMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _sendingDispatch = true);
 
     try {
@@ -997,14 +1035,16 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
                 color: _dryRunTest ? _warnAmber : _safeGreen,
               ),
               const SizedBox(width: 6),
-              Text(
-                _dryRunTest
-                    ? 'وضع الاختبار نشط: لا يُرسل بلاغاً لـ Firebase'
-                    : 'وضع التشغيل الفعلي: يرسل لـ Firebase أو يحفظ محلياً',
-                style: TextStyle(
-                  color: _dryRunTest ? _warnAmber : _safeGreen,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12.5,
+              Expanded(
+                child: Text(
+                  _dryRunTest
+                      ? 'وضع الاختبار نشط: لا يُرسل بلاغاً لـ Firebase'
+                      : 'وضع التشغيل الفعلي: يرسل لـ Firebase أو يحفظ محلياً',
+                  style: TextStyle(
+                    color: _dryRunTest ? _warnAmber : _safeGreen,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                  ),
                 ),
               ),
             ],
@@ -1031,7 +1071,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   Widget _buildLivePulseCard() {
     return ValueListenableBuilder<double>(
       valueListenable: _dbNotifier,
-      builder: (context, db, _) {
+      builder: (BuildContext context, double db, Widget? _) {
         final ratio = (db / _autoDbTrigger).clamp(0.0, 1.0);
         final ringColor = _sosArmed
             ? _dangerRed
@@ -1049,7 +1089,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               end: Alignment.bottomLeft,
             ),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: ringColor.withValues(alpha: 0.45)),
+            border: Border.all(color: ringColor.withOpacity(0.45)),
           ),
           child: Row(
             children: [
@@ -1115,7 +1155,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
                       width: double.infinity,
                       child: ValueListenableBuilder<List<double>>(
                         valueListenable: _dbHistoryNotifier,
-                        builder: (context, samples, __) => CustomPaint(
+                        builder: (BuildContext context, List<double> samples,
+                                Widget? __) =>
+                            CustomPaint(
                           painter: _WaveformPainter(
                               samples: samples, color: ringColor),
                         ),
@@ -1150,7 +1192,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       children: [
         ValueListenableBuilder<double>(
           valueListenable: _dbNotifier,
-          builder: (_, db, __) => _metricTile(
+          builder: (BuildContext _, double db, Widget? __) => _metricTile(
             title: 'الصوت (مباشر)',
             value: _micReady ? '${db.toStringAsFixed(0)} dB' : 'إذن مطلوب',
             color: db >= _autoDbTrigger ? _dangerRed : _accentCyan,
@@ -1158,7 +1200,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
         ),
         ValueListenableBuilder<double>(
           valueListenable: _accelNotifier,
-          builder: (_, g, __) => _metricTile(
+          builder: (BuildContext _, double g, Widget? __) => _metricTile(
             title: 'الاهتزاز (مباشر)',
             value: _accelAvailable ? '${g.toStringAsFixed(2)} g' : 'غير متاح',
             color: g >= _detector.blastAccelTrigger
@@ -1166,19 +1208,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
                 : _safeGreen,
           ),
         ),
-        _metricTile(
-          title: 'السقوط (مبدئي)',
-          value: _detector.fallStateLabel,
-          color: _detector.fallStateLabel == 'طبيعي'
-              ? _safeGreen
-              : _dangerRed,
+        ValueListenableBuilder<String>(
+          valueListenable: _fallLabelNotifier,
+          builder: (BuildContext _, String label, Widget? __) => _metricTile(
+            title: 'السقوط (مبدئي)',
+            value: label,
+            color: label == 'طبيعي' ? _safeGreen : _dangerRed,
+          ),
         ),
-        _metricTile(
-          title: 'الذروة / الانفجار',
-          value: _detector.blastStateLabel,
-          color: _detector.blastStateLabel == 'لا يوجد'
-              ? Colors.white70
-              : _dangerRed,
+        ValueListenableBuilder<String>(
+          valueListenable: _blastLabelNotifier,
+          builder: (BuildContext _, String label, Widget? __) => _metricTile(
+            title: 'الذروة / الانفجار',
+            value: label,
+            color: label == 'لا يوجد' ? Colors.white70 : _dangerRed,
+          ),
         ),
       ],
     );
@@ -1255,7 +1299,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               style: TextStyle(color: Colors.white, fontSize: 13),
             ),
             value: _autoTriggerEnabled,
-            onChanged: (v) => setState(() => _autoTriggerEnabled = v),
+            onChanged: (bool v) => setState(() => _autoTriggerEnabled = v),
           ),
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
@@ -1264,7 +1308,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
               style: TextStyle(color: Colors.white, fontSize: 13),
             ),
             value: _dryRunTest,
-            onChanged: (v) => setState(() => _dryRunTest = v),
+            onChanged: (bool v) => setState(() => _dryRunTest = v),
           ),
         ],
       ),
@@ -1422,7 +1466,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   Widget _buildModeSelector() {
     return SegmentedButton<ShieldMode>(
       segments: ShieldMode.values
-          .map((m) => ButtonSegment<ShieldMode>(
+          .map((ShieldMode m) => ButtonSegment<ShieldMode>(
                 value: m,
                 label: Text(m.label),
               ))
@@ -1434,6 +1478,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
           _autoTriggerEnabled = _mode != ShieldMode.safe;
           if (_mode == ShieldMode.safe) {
             _detector.reset();
+            _fallLabelNotifier.value = 'طبيعي';
+            _blastLabelNotifier.value = 'لا يوجد';
           }
         });
       },
