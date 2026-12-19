@@ -7,8 +7,10 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:battery_plus/battery_plus.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,7 +22,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
@@ -91,12 +92,11 @@ class _RadarScreenState extends State<RadarScreen>
   static const int _presencePingCooldownMs = 45000;
   static const int _freshLocationMaxAgeMs = 30000;
   static const int _connectTimeoutMs = 15000;
-  static const int _broadcastThrottleMs = 100;
+  static const int _broadcastThrottleMs = 120;
   static const int _maxBroadcastQueue = 240;
   static const int _maxSenderNameChars = 32;
   static const int _maxContentChars = 500;
   static const int _maxPendingSos = 20;
-  static const int _maxTrustEntries = 200;
   static const int _maxVoiceBytes = 450 * 1024;
   static const int _maxVoiceCacheEntries = 32;
   static const int _maxRelayedPerEndpoint = 500;
@@ -129,7 +129,8 @@ class _RadarScreenState extends State<RadarScreen>
   final pendingSos = Queue();
   final _broadcastQueue = Queue();
 
-  RealtimeChannel? _channel;
+  StreamSubscription<QuerySnapshot>>? _firestoreSub;
+  String? _activeFirestoreChannel;
   Timer? _healthTimer;
   Timer? _broadcastPumpTimer;
   Timer? _sendSoundTimer;
@@ -196,10 +197,9 @@ class _RadarScreenState extends State<RadarScreen>
   bool get _hasActiveKey =>
       _sharedKey != null && CryptoHelper.isValidKeyLength(_sharedKey!);
 
-  bool get _isSupabaseReady {
+  bool get _isFirebaseReady {
     try {
-      final _ = Supabase.instance.client;
-      return true;
+      return Firebase.apps.isNotEmpty;
     } catch (_) {
       return false;
     }
@@ -271,8 +271,8 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed ||
         !_hasActiveKey ||
         !_onlineEnabled ||
-        _channel == null ||
-        !_isOnline) {
+        !_isOnline ||
+        !_isFirebaseReady) {
       return;
     }
     final encoded = _signPacket(pkt).encode();
@@ -292,25 +292,51 @@ class _RadarScreenState extends State<RadarScreen>
         if (!_canUpdateUi ||
             _broadcastQueue.isEmpty ||
             !_onlineEnabled ||
-            _channel == null ||
-            !_isOnline) {
+            !_isOnline ||
+            !_isFirebaseReady) {
           _broadcastPumpTimer?.cancel();
           _broadcastPumpTimer = null;
           return;
         }
         final payloadStr = _broadcastQueue.removeFirst();
-        _channel!
-            .sendBroadcastMessage(
-          event: 'radar_packet',
-          payload: {'packet': payloadStr},
-        )
-            .catchError((_) {});
+        final pkt = MeshPacket.tryDecode(payloadStr);
+        if (pkt != null) {
+          final safeDocId =
+              pkt.messageId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+          if (safeDocId.isNotEmpty) {
+            unawaited(
+              FirebaseFirestore.instance
+                  .collection('radar_packets')
+                  .doc(safeDocId)
+                  .set(
+                {
+                  'channel': _activeChannelName(),
+                  'packet': payloadStr,
+                  'senderId': pkt.senderId,
+                  'type': pkt.type,
+                  'timestampMs': pkt.timestampMs,
+                  'updatedAt': FieldValue.serverTimestamp(),
+                },
+                SetOptions(merge: true),
+              ).catchError((_) {}),
+            );
+          }
+        }
         if (_broadcastQueue.isEmpty) {
           _broadcastPumpTimer?.cancel();
           _broadcastPumpTimer = null;
         }
       },
     );
+  }
+
+  Future<void> _stopOnlineChannel() async {
+    try {
+      await _firestoreSub?.cancel();
+    } catch (_) {}
+    _firestoreSub = null;
+    _activeFirestoreChannel = null;
+    _isOnline = false;
   }
 
   void _syncSweepAnimationWithSaver() {
@@ -906,9 +932,7 @@ class _RadarScreenState extends State<RadarScreen>
       } catch (_) {}
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('pairedMeshKey');
-      await _channel?.unsubscribe().catchError((_) {});
-      _channel = null;
-      _isOnline = false;
+      await _stopOnlineChannel();
       _showToast('تم إزالة مفتاح التشفير الخاص');
     }
     _hmacCache.clear();
@@ -1237,7 +1261,7 @@ class _RadarScreenState extends State<RadarScreen>
           _sendToSpecificEndpoint(ep.toString(), signedPkt);
         }
         if (_onlineEnabled &&
-            _channel != null &&
+            _isFirebaseReady &&
             _isOnline &&
             !uploadedOnlineIds.contains(signedPkt.messageId)) {
           _sendToOnlineOnce(signedPkt);
@@ -1507,8 +1531,7 @@ class _RadarScreenState extends State<RadarScreen>
 
   int _computeBackoffDelayMs() {
     final exp = min(_onlineFailStreak, 6);
-    final base = min(300000, 8000 * (1 << exp));
-    return base;
+    return min(300000, 8000 * (1 << exp));
   }
 
   void _startHealthTimer() {
@@ -1531,7 +1554,7 @@ class _RadarScreenState extends State<RadarScreen>
       await _flushStoreForward();
       if (!_canUpdateUi) return;
 
-      if (_onlineEnabled && _hasActiveKey && _isSupabaseReady) {
+      if (_onlineEnabled && _hasActiveKey && _isFirebaseReady) {
         final now = DateTime.now().millisecondsSinceEpoch;
         if (!_isOnline && now >= _nextOnlineRetryAtMs) {
           unawaited(_startOnlineChannel());
@@ -1795,7 +1818,7 @@ class _RadarScreenState extends State<RadarScreen>
       unawaited(_sendBytesWithRetry(targetEndpoint, raw, maxAttempts: 1));
       return;
     }
-    if (_onlineEnabled && _channel != null && _isOnline) {
+    if (_onlineEnabled && _isFirebaseReady && _isOnline) {
       _enqueueBroadcastPacket(ping);
     }
   }
@@ -1807,46 +1830,68 @@ class _RadarScreenState extends State<RadarScreen>
         _startingOnlineChannel) {
       return;
     }
-    if (!_isSupabaseReady) return;
+    if (!_isFirebaseReady) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!force && now < _nextOnlineRetryAtMs) return;
     _startingOnlineChannel = true;
     try {
-      final client = Supabase.instance.client;
-      await _channel?.unsubscribe().catchError((_) {});
-      _channel = null;
+      final channelName = _activeChannelName();
+      if (!force &&
+          _firestoreSub != null &&
+          _activeFirestoreChannel == channelName) {
+        _isOnline = true;
+        return;
+      }
+
+      await _stopOnlineChannel();
       if (_isDisposed) return;
-      final ch = client.channel(_activeChannelName());
-      ch.onBroadcast(
-        event: 'radar_packet',
-        callback: (payload) {
-          if (_isDisposed) return;
-          final raw = payload['packet'];
-          if (raw is String) {
-            final pkt = MeshPacket.tryDecode(raw);
-            if (pkt != null) _handlePacket(pkt, fromEpId: null);
-          }
-        },
-      );
-      ch.subscribe((status, _) {
-        if (!_canUpdateUi) return;
-        if (status == RealtimeSubscribeStatus.subscribed) {
+
+      _activeFirestoreChannel = channelName;
+      _firestoreSub = FirebaseFirestore.instance
+          .collection('radar_packets')
+          .where('channel', isEqualTo: channelName)
+          .snapshots()
+          .listen(
+        (snap) {
+          if (!_canUpdateUi || !_onlineEnabled || !_hasActiveKey) return;
           _isOnline = true;
           _onlineFailStreak = 0;
           _nextOnlineRetryAtMs = 0;
-          unawaited(_sendPresencePing(force: true));
-          unawaited(_flushStoreForward());
-        } else if (status == RealtimeSubscribeStatus.channelError ||
-            status == RealtimeSubscribeStatus.timedOut ||
-            status == RealtimeSubscribeStatus.closed) {
+
+          for (final change in snap.docChanges) {
+            if (change.type == DocumentChangeType.removed) continue;
+            final data = change.doc.data();
+            if (data == null) continue;
+            final raw = data['packet'];
+            if (raw is String && raw.isNotEmpty) {
+              final pkt = MeshPacket.tryDecode(raw);
+              if (pkt == null || pkt.senderId == _deviceId) continue;
+              if (pkt.type != 'PING' &&
+                  pkt.type != 'ACK' &&
+                  processedIds.contains(pkt.messageId)) {
+                continue;
+              }
+              _handlePacket(pkt, fromEpId: null);
+            }
+          }
+          _scheduleUiUpdate();
+        },
+        onError: (_) {
+          if (!_canUpdateUi) return;
           _isOnline = false;
           _onlineFailStreak++;
           _nextOnlineRetryAtMs =
               DateTime.now().millisecondsSinceEpoch + _computeBackoffDelayMs();
-        }
-        _scheduleUiUpdate();
-      });
-      _channel = ch;
+          _scheduleUiUpdate();
+        },
+      );
+
+      _isOnline = true;
+      _onlineFailStreak = 0;
+      _nextOnlineRetryAtMs = 0;
+      unawaited(_sendPresencePing(force: true));
+      unawaited(_flushStoreForward());
+      _scheduleUiUpdate();
     } catch (_) {
       _isOnline = false;
       _onlineFailStreak++;
@@ -1956,7 +2001,7 @@ class _RadarScreenState extends State<RadarScreen>
     if (_isDisposed ||
         !_hasActiveKey ||
         !_onlineEnabled ||
-        _channel == null ||
+        !_isFirebaseReady ||
         !_isOnline) {
       return;
     }
@@ -1995,7 +2040,7 @@ class _RadarScreenState extends State<RadarScreen>
       sent = true;
     }
 
-    if (_onlineEnabled && _channel != null && _isOnline) {
+    if (_onlineEnabled && _isFirebaseReady && _isOnline) {
       _enqueueBroadcastPacket(signedAck);
       sent = true;
     }
@@ -3311,9 +3356,7 @@ class _RadarScreenState extends State<RadarScreen>
                     _broadcastQueue.clear();
                     _broadcastPumpTimer?.cancel();
                     _broadcastPumpTimer = null;
-                    await _channel?.unsubscribe().catchError((_) {});
-                    _channel = null;
-                    _isOnline = false;
+                    await _stopOnlineChannel();
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
                   _showToast(
@@ -3502,8 +3545,7 @@ class _RadarScreenState extends State<RadarScreen>
     _voicePlayer.dispose().catchError((_) {});
     _sweepController.dispose();
     _pulseController.dispose();
-    _channel?.unsubscribe().catchError((_) {});
-    _channel = null;
+    unawaited(_stopOnlineChannel());
     Nearby().stopAdvertising().catchError((_) {});
     Nearby().stopDiscovery().catchError((_) {});
     super.dispose();
