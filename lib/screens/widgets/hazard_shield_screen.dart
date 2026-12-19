@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -12,6 +13,7 @@ import 'package:noise_meter/noise_meter.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
 
 // ============================================================================
@@ -161,6 +163,8 @@ class _ShieldGateButtonState extends State<ShieldGateButton> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(message),
+          backgroundColor: const Color(0xFF152136),
+          behavior: SnackBarBehavior.floating,
           action: status.isPermanentlyDenied
               ? SnackBarAction(
                   label: 'الإعدادات',
@@ -236,6 +240,7 @@ class HazardShieldScreen extends StatefulWidget {
 class _HazardShieldScreenState extends State<HazardShieldScreen>
     with WidgetsBindingObserver {
   static const String _queuePrefsKey = 'elnaseh_pending_sos_queue_v1';
+  static const String _sirenAssetPath = 'sounds/siren.mp3';
 
   static const Color _bgDark = Color(0xFF060A11);
   static const Color _cardDark = Color(0xFF0E1624);
@@ -259,13 +264,15 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   final ValueNotifier<String> _blastLabelNotifier =
       ValueNotifier<String>('لا يوجد');
 
-  // الاشتراكات
+  // الاشتراكات والمؤقتات
   StreamSubscription<AccelerometerEvent>? _accelSub;
   StreamSubscription<NoiseReading>? _noiseSub;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _countdownTimer;
   Timer? _micReadyTimeout;
+  Timer? _beaconTimer;
   NoiseMeter? _noiseMeter;
+  AudioPlayer? _beaconPlayer;
   final ShieldDetector _detector = ShieldDetector();
 
   // الحالة
@@ -274,6 +281,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   double _liveDb = 0.0;
   double _accelMagnitudeG = 0.0;
   bool _bootstrapped = false;
+  bool _torchOn = false;
+  bool _soundPlaying = false;
 
   // الموقع
   double? _lastLat;
@@ -320,11 +329,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _micReadyTimeout?.cancel();
+    _beaconTimer?.cancel();
     unawaited(_accelSub?.cancel());
     unawaited(_noiseSub?.cancel());
     unawaited(_connectivitySub?.cancel());
     unawaited(_stopNoiseMeterQuietly());
     unawaited(_stopVibrationQuietly());
+    unawaited(_stopTorchQuietly());
+    unawaited(_stopBeaconAudioQuietly());
     _dbNotifier.dispose();
     _accelNotifier.dispose();
     _dbHistoryNotifier.dispose();
@@ -374,6 +386,51 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     try {
       await Vibration.cancel();
     } catch (_) {}
+  }
+
+  Future<void> _startTorchQuietly() async {
+    try {
+      await TorchLight.enableTorch();
+      _torchOn = true;
+    } catch (_) {
+      _torchOn = false;
+    }
+  }
+
+  Future<void> _stopTorchQuietly() async {
+    _beaconTimer?.cancel();
+    _beaconTimer = null;
+    if (!_torchOn) return;
+    try {
+      await TorchLight.disableTorch();
+    } catch (_) {}
+    _torchOn = false;
+  }
+
+  Future<void> _startBeaconAudioQuietly() async {
+    try {
+      _beaconPlayer ??= AudioPlayer();
+      await _beaconPlayer!.setReleaseMode(ReleaseMode.loop);
+      await _beaconPlayer!.setVolume(1.0);
+      await _beaconPlayer!.play(AssetSource(_sirenAssetPath));
+      _soundPlaying = true;
+    } catch (_) {
+      _soundPlaying = false;
+      try {
+        SystemSound.play(SystemSoundType.alert);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _stopBeaconAudioQuietly() async {
+    try {
+      await _beaconPlayer?.stop();
+    } catch (_) {}
+    _soundPlaying = false;
+    try {
+      await _beaconPlayer?.dispose();
+    } catch (_) {}
+    _beaconPlayer = null;
   }
 
   Future<void> _bootstrap() async {
@@ -457,7 +514,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
           final decoded = jsonDecode(item);
           if (decoded is Map<String, dynamic>) {
             final doc = Map<String, dynamic>.from(decoded);
-            doc['channel'] = 'synced_queue';
+            doc['channel'] = 'synced_friends';
             doc['createdAt'] = FieldValue.serverTimestamp();
             await FirebaseFirestore.instance
                 .collection('sos_alerts')
@@ -767,17 +824,44 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     await _activateBeaconIfNeeded();
   }
 
-  // ---------- المنارة ----------
+  // ---------- المنارة (اهتزاز + فلاش + صوت) ----------
   Future<void> _activateBeaconIfNeeded() async {
-    if (_beaconActive) return;
+    if (_beaconActive && _beaconTimer != null) return;
     setState(() => _beaconActive = true);
+
     try {
       final hasVib = await Vibration.hasVibrator();
       if (hasVib == true) {
         await Vibration.vibrate(
-            pattern: [0, 600, 300, 600, 300], repeat: 0);
+          pattern: [0, 600, 300, 600, 300],
+          repeat: 0,
+        );
       }
     } catch (_) {}
+
+    await _startBeaconAudioQuietly();
+    await _startTorchQuietly();
+
+    _beaconTimer?.cancel();
+    bool flashState = true;
+    _beaconTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+      if (!mounted || !_beaconActive) return;
+      if (!_soundPlaying) {
+        try {
+          SystemSound.play(SystemSoundType.alert);
+        } catch (_) {}
+      }
+      flashState = !flashState;
+      try {
+        if (flashState) {
+          await TorchLight.enableTorch();
+          _torchOn = true;
+        } else {
+          await TorchLight.disableTorch();
+          _torchOn = false;
+        }
+      } catch (_) {}
+    });
   }
 
   Future<void> _toggleBeacon() async {
@@ -787,6 +871,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       await _activateBeaconIfNeeded();
     } else {
       await _stopVibrationQuietly();
+      await _stopTorchQuietly();
+      await _stopBeaconAudioQuietly();
     }
   }
 
@@ -973,8 +1059,27 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
 
   void _toast(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          msg,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        backgroundColor: _surfaceDark,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Colors.white24),
+        ),
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 
@@ -1066,53 +1171,85 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   }
 
   Widget _buildRuleBanner() {
+    final accent = _dryRunTest ? _warnAmber : _safeGreen;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: _cardDark,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white12),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withOpacity(0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(
-                _dryRunTest
-                    ? Icons.science_rounded
-                    : Icons.verified_user_rounded,
-                size: 18,
-                color: _dryRunTest ? _warnAmber : _safeGreen,
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  _dryRunTest
+                      ? Icons.science_rounded
+                      : Icons.verified_user_rounded,
+                  size: 18,
+                  color: accent,
+                ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   _dryRunTest
-                      ? 'وضع الاختبار نشط: لن يُرسل أي بلاغ للأصدقاء'
-                      : 'وضع التشغيل الفعلي: يُرسل للأصدقاء الذين اخترتهم تلقائياً',
+                      ? 'وضع الاختبار نشط — لن يُرسل أي بلاغ للأصدقاء'
+                      : 'مفعّل — يُرسل للأصدقاء الذين اخترتهم تلقائياً',
                   style: TextStyle(
-                    color: _dryRunTest ? _warnAmber : _safeGreen,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12.5,
+                    color: accent,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13.5,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            'متى يبدأ العدّ؟ إذا وصل الصوت إلى ${_autoDbTrigger.round()} dB، '
-            'أو هبوط < ${_detector.fallLowG} g ثم صدمة >= ${_detector.fallImpactG} g، '
-            'أو ذروة محتملة (>= ${_detector.blastDbTrigger.round()} dB مع اهتزاز >= '
-            '${_detector.blastAccelTrigger.toStringAsFixed(1)} g).',
-            style: const TextStyle(
-                color: Colors.white70, fontSize: 11.5, height: 1.4),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: _surfaceDark,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'متى يبدأ العدّ قبل الإرسال لأصدقائك؟',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '• صوت مرتفع يصل إلى ${_autoDbTrigger.round()} dB\n'
+                  '• سقوط مبدئي: هبوط < ${_detector.fallLowG} g ثم صدمة >= ${_detector.fallImpactG} g\n'
+                  '• ذروة محتملة: صوت >= ${_detector.blastDbTrigger.round()} dB مع اهتزاز >= ${_detector.blastAccelTrigger.toStringAsFixed(1)} g',
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11.5,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
           const Text(
-            'تنبيه: أداة مساعدة وليست بديلاً عن الطوارئ؛ الهاتف لا يملك حساس دخان ولا يميّز الانفجار جازماً.',
-            style: TextStyle(color: Colors.white54, fontSize: 11),
+            'أداة مساعدة وليست بديلاً عن الطوارئ الرسمية؛ الهاتف لا يملك حساس دخان ولا يميّز الانفجار جازماً.',
+            style: TextStyle(color: Colors.white60, fontSize: 11, height: 1.35),
           ),
         ],
       ),
@@ -1591,8 +1728,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
                 ? Icons.notifications_active_rounded
                 : Icons.notifications_none_rounded),
             label: Text(_beaconActive
-                ? 'إيقاف المنارة والاهتزاز'
-                : 'تشغيل المنارة والاهتزاز'),
+                ? 'إيقاف المنارة والصوت والفلاش'
+                : 'تشغيل المنارة والصوت والفلاش'),
           ),
         ),
       ],
