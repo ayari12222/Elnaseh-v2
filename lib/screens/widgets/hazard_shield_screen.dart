@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +14,109 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 
-/// زر الدرع: بوابة إلزامية لتفعيل الميكروفون قبل الدخول إلى HazardShieldScreen
+// ============================================================================
+// نموذج منطق الرصد (قابل للاختبار بدون واجهة)
+// ============================================================================
+class ShieldDetector {
+  ShieldDetector({
+    this.fallLowG = 0.45,
+    this.fallImpactG = 3.2,
+    this.fallWindowMs = 900,
+    this.blastDbTrigger = 110.0,
+    this.blastAccelTrigger = 3.0,
+    this.labelHoldMs = 4000,
+  });
+
+  final double fallLowG;
+  final double fallImpactG;
+  final int fallWindowMs;
+  final double blastDbTrigger;
+  final double blastAccelTrigger;
+  final int labelHoldMs;
+
+  bool _sawFreeFall = false;
+  int _freeFallAtMs = 0;
+  int _lastFallAlertAtMs = 0;
+  int _lastBlastAlertAtMs = 0;
+
+  String fallStateLabel = 'طبيعي';
+  String blastStateLabel = 'لا يوجد';
+
+  /// يُستدعى مع كل عيّنة تسارع.
+  /// يعيد نوع الحدث إن وُجد ('FALL' أو 'BLAST') مع السبب.
+  ({String kind, String reason})? onAccel({
+    required double totalG,
+    required double liveDb,
+    required bool micReady,
+    required int nowMs,
+  }) {
+    decayLabelsIfNeeded(nowMs);
+
+    // 1) رصد السقوط: هبوط حر ثم صدمة
+    if (totalG < fallLowG) {
+      _sawFreeFall = true;
+      _freeFallAtMs = nowMs;
+    } else if (_sawFreeFall &&
+        (nowMs - _freeFallAtMs) <= fallWindowMs &&
+        totalG >= fallImpactG) {
+      _sawFreeFall = false;
+      _lastFallAlertAtMs = nowMs;
+      fallStateLabel = 'رصد مبدئي';
+      return (
+        kind: 'FALL',
+        reason:
+            'هبوط (< ${fallLowG}g) ثم صدمة (${totalG.toStringAsFixed(1)}g)',
+      );
+    } else if (_sawFreeFall && (nowMs - _freeFallAtMs) > fallWindowMs) {
+      _sawFreeFall = false;
+      if (nowMs - _lastFallAlertAtMs > labelHoldMs) {
+        fallStateLabel = 'طبيعي';
+      }
+    }
+
+    // 2) مؤشر ذروة: تزامن صوت مرتفع + اهتزاز قوي
+    if (micReady && liveDb >= blastDbTrigger && totalG >= blastAccelTrigger) {
+      _lastBlastAlertAtMs = nowMs;
+      blastStateLabel = 'مؤشر ذروة';
+      return (
+        kind: 'BLAST',
+        reason:
+            'صوت ${liveDb.toStringAsFixed(0)} dB + اهتزاز ${totalG.toStringAsFixed(1)} g',
+      );
+    }
+
+    if (nowMs - _lastBlastAlertAtMs > labelHoldMs) {
+      blastStateLabel = 'لا يوجد';
+    }
+    return null;
+  }
+
+  void decayLabelsIfNeeded(int nowMs) {
+    if (_sawFreeFall && (nowMs - _freeFallAtMs) > fallWindowMs) {
+      _sawFreeFall = false;
+    }
+    if (_lastFallAlertAtMs > 0 && (nowMs - _lastFallAlertAtMs) > labelHoldMs) {
+      fallStateLabel = 'طبيعي';
+    }
+    if (_lastBlastAlertAtMs > 0 &&
+        (nowMs - _lastBlastAlertAtMs) > labelHoldMs) {
+      blastStateLabel = 'لا يوجد';
+    }
+  }
+
+  void reset() {
+    _sawFreeFall = false;
+    _freeFallAtMs = 0;
+    _lastFallAlertAtMs = 0;
+    _lastBlastAlertAtMs = 0;
+    fallStateLabel = 'طبيعي';
+    blastStateLabel = 'لا يوجد';
+  }
+}
+
+// ============================================================================
+// زر الدرع: بوابة إلزامية لإذن الميكروفون
+// ============================================================================
 class ShieldGateButton extends StatefulWidget {
   const ShieldGateButton({
     super.key,
@@ -50,6 +153,7 @@ class _ShieldGateButtonState extends State<ShieldGateButton> {
             builder: (_) => HazardShieldScreen(
               senderId: widget.senderId,
               senderName: widget.senderName,
+              micAlreadyGranted: true,
             ),
           ),
         );
@@ -92,7 +196,8 @@ class _ShieldGateButtonState extends State<ShieldGateButton> {
           ? const SizedBox(
               width: 18,
               height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+              child:
+                  CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
             )
           : const Icon(Icons.shield_rounded),
       label: Text(
@@ -103,22 +208,39 @@ class _ShieldGateButtonState extends State<ShieldGateButton> {
   }
 }
 
-/// شاشة درع الطوارئ الكاملة - الناصح
+// ============================================================================
+// نمط التشغيل
+// ============================================================================
+enum ShieldMode {
+  safe('آمن'),
+  monitoring('مراقبة'),
+  emergency('طوارئ');
+
+  const ShieldMode(this.label);
+  final String label;
+}
+
+// ============================================================================
+// شاشة درع الطوارئ
+// ============================================================================
 class HazardShieldScreen extends StatefulWidget {
   const HazardShieldScreen({
     super.key,
     this.senderId = 'USER',
     this.senderName = 'مستخدم الناصح',
+    this.micAlreadyGranted = false,
   });
 
   final String senderId;
   final String senderName;
+  final bool micAlreadyGranted;
 
   @override
   State<HazardShieldScreen> createState() => _HazardShieldScreenState();
 }
 
-class _HazardShieldScreenState extends State<HazardShieldScreen> {
+class _HazardShieldScreenState extends State<HazardShieldScreen>
+    with WidgetsBindingObserver {
   static const String _queuePrefsKey = 'elnaseh_pending_sos_queue_v1';
 
   static const Color _bgDark = Color(0xFF060A11);
@@ -129,18 +251,25 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   static const Color _warnAmber = Color(0xFFF59E0B);
   static const Color _dangerRed = Color(0xFFEF4444);
 
-  // اشتراكات وحساسات
-  StreamSubscription? _accelSub;
+  // Notifiers للقراءات الحيّة
+  final ValueNotifier<double> _dbNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _accelNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<List<double>> _dbHistoryNotifier =
+      ValueNotifier<List<double>>(<double>[]);
+
+  // الاشتراكات
+  StreamSubscription<AccelerometerEvent>? _accelSub;
   StreamSubscription? _noiseSub;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _countdownTimer;
   NoiseMeter? _noiseMeter;
+  final ShieldDetector _detector = ShieldDetector();
 
-  // حالة القراءات الحقيقية
+  // الحالة
   bool _micReady = false;
   bool _accelAvailable = false;
   double _liveDb = 0.0;
   double _accelMagnitudeG = 0.0;
-  final List<double> _dbHistory = <double>[];
 
   // الموقع
   double? _lastLat;
@@ -148,23 +277,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   double? _lastAccuracy;
   DateTime? _lastLocationAt;
 
-  // قواعد التشغيل والعتبات
+  // الإعدادات
   bool _autoTriggerEnabled = true;
   bool _dryRunTest = false;
-  bool _sawFreeFall = false;
-  int _freeFallAtMs = 0;
+  double _autoDbTrigger = 100.0;
   int _lastAutoFireMs = 0;
   int _lastUiUpdateMs = 0;
 
-  double _autoDbTrigger = 100.0;
-  final double _fallLowG = 0.45;
-  final double _fallImpactG = 3.2;
-  final double _blastDbTrigger = 110.0;
-  final double _blastAccelTrigger = 3.0;
-
-  // حالات العرض والإثبات
-  String _fallStateLabel = 'طبيعي';
-  String _blastStateLabel = 'لا يوجد';
+  // العرض
   String _statusLabel = 'مستقر';
   String _lastAction = 'جاهز للمراقبة الحية';
   String _lastReportText = '';
@@ -173,27 +293,72 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   int _queuedCount = 0;
   final List<String> _logs = <String>[];
 
-  // العد التنازلي والمنارة والإرسال
+  // SOS / منارة
   bool _sosArmed = false;
   int _countdownSec = 5;
   bool _beaconActive = false;
   bool _sendingDispatch = false;
   bool _flushing = false;
-  String _modeTab = 'مراقبة'; // آمن | مراقبة | طوارئ
+  ShieldMode _mode = ShieldMode.monitoring;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _micReady = widget.micAlreadyGranted;
     unawaited(_bootstrap());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     unawaited(_accelSub?.cancel());
     unawaited(_noiseSub?.cancel());
+    unawaited(_connectivitySub?.cancel());
+    unawaited(_stopNoiseMeterQuietly());
     unawaited(_stopVibrationQuietly());
+    _dbNotifier.dispose();
+    _accelNotifier.dispose();
+    _dbHistoryNotifier.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(_pauseSensors());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_resumeSensors());
+    }
+  }
+
+  Future<void> _stopNoiseMeterQuietly() async {
+    try {
+      final dynamic meter = _noiseMeter;
+      if (meter != null) {
+        await meter.stop();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pauseSensors() async {
+    await _accelSub?.cancel();
+    _accelSub = null;
+    await _noiseSub?.cancel();
+    _noiseSub = null;
+    await _stopNoiseMeterQuietly();
+    if (mounted) {
+      setState(() {
+        _accelAvailable = false;
+        _micReady = false;
+      });
+    }
+  }
+
+  Future<void> _resumeSensors() async {
+    await _startAccelStream();
+    await _startNoiseStream();
   }
 
   Future<void> _stopVibrationQuietly() async {
@@ -203,13 +368,38 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   }
 
   Future<void> _bootstrap() async {
-    await _loadPendingQueueCount();
-    await _flushPendingQueue();
-    await _startAccelStream();
-    await _startNoiseStream();
-    await _refreshLocation();
+    try {
+      await _loadPendingQueueCount();
+    } catch (_) {}
+    try {
+      await _flushPendingQueue();
+    } catch (_) {}
+    try {
+      await _startAccelStream();
+    } catch (_) {}
+    try {
+      await _startNoiseStream();
+    } catch (_) {}
+    try {
+      await _startConnectivityListener();
+    } catch (_) {}
+    try {
+      await _refreshLocation();
+    } catch (_) {}
   }
 
+  Future<void> _startConnectivityListener() async {
+    try {
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+        final hasNet = results.any((r) => r != ConnectivityResult.none);
+        if (hasNet && _queuedCount > 0) {
+          unawaited(_flushPendingQueue());
+        }
+      });
+    } catch (_) {}
+  }
+
+  // ---------- الطابور ----------
   Future<void> _loadPendingQueueCount() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -220,8 +410,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   }
 
   Future<void> _enqueuePendingPayload(
-    Map<String, dynamic> serializablePayload,
-  ) async {
+      Map<String, dynamic> serializablePayload) async {
     final prefs = await SharedPreferences.getInstance();
     final rawList = prefs.getStringList(_queuePrefsKey) ?? <String>[];
     rawList.add(jsonEncode(serializablePayload));
@@ -233,6 +422,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   Future<void> _flushPendingQueue() async {
     if (_flushing) return;
     _flushing = true;
+
     try {
       final prefs = await SharedPreferences.getInstance();
       final rawList = prefs.getStringList(_queuePrefsKey) ?? <String>[];
@@ -248,7 +438,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             final doc = Map<String, dynamic>.from(decoded);
             doc['channel'] = 'synced_queue';
             doc['createdAt'] = FieldValue.serverTimestamp();
-            await FirebaseFirestore.instance.collection('sos_alerts').add(doc);
+            await FirebaseFirestore.instance
+                .collection('sos_alerts')
+                .add(doc);
             flushed += 1;
           }
         } catch (_) {
@@ -271,6 +463,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     }
   }
 
+  // ---------- مستشعر التسارع ----------
   Future<void> _startAccelStream() async {
     try {
       _accelSub = accelerometerEventStream().listen(
@@ -294,11 +487,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     }
   }
 
+  // ---------- الميكروفون ----------
   Future<void> _startNoiseStream() async {
-    final status = await Permission.microphone.status;
-    if (!status.isGranted) {
+    final granted = widget.micAlreadyGranted ||
+        (await Permission.microphone.status).isGranted;
+    if (!granted) {
       if (!mounted) return;
       setState(() => _micReady = false);
+      _toast('الميكروفون غير مفعّل — افتح الدرع من زر البوابة لمنح الإذن');
       return;
     }
 
@@ -316,6 +512,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           setState(() => _micReady = false);
         },
       );
+      if (!mounted) return;
+      setState(() => _micReady = true);
     } catch (_) {
       if (!mounted) return;
       setState(() => _micReady = false);
@@ -325,35 +523,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   void _onAccelSample(double totalG) {
     final now = DateTime.now().millisecondsSinceEpoch;
     _accelMagnitudeG = totalG;
+    _accelNotifier.value = totalG;
 
-    if (totalG < _fallLowG) {
-      _sawFreeFall = true;
-      _freeFallAtMs = now;
-    } else if (_sawFreeFall &&
-        (now - _freeFallAtMs) <= 900 &&
-        totalG >= _fallImpactG) {
-      _sawFreeFall = false;
-      _fallStateLabel = 'رصد مبدئي';
+    final detection = _detector.onAccel(
+      totalG: totalG,
+      liveDb: _liveDb,
+      micReady: _micReady,
+      nowMs: now,
+    );
+
+    if (detection != null) {
       _tryAutoTrigger(
-        kind: 'FALL',
-        reason:
-            'هبوط (< ${_fallLowG}g) ثم صدمة (${totalG.toStringAsFixed(1)}g)',
+        kind: detection.kind,
+        reason: detection.reason,
         nowMs: now,
       );
-    } else if (_sawFreeFall && (now - _freeFallAtMs) > 900) {
-      _sawFreeFall = false;
-    }
-
-    if (_micReady && _liveDb >= _blastDbTrigger && totalG >= _blastAccelTrigger) {
-      _blastStateLabel = 'مؤشر ذروة';
-      _tryAutoTrigger(
-        kind: 'BLAST',
-        reason:
-            'صوت ${_liveDb.toStringAsFixed(0)} dB + اهتزاز ${totalG.toStringAsFixed(1)} g',
-        nowMs: now,
-      );
-    } else {
-      _blastStateLabel = 'لا يوجد';
     }
 
     if (mounted && now - _lastUiUpdateMs >= 100) {
@@ -365,13 +549,15 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   void _onDbSample(double db) {
     final now = DateTime.now().millisecondsSinceEpoch;
     _liveDb = db;
+    _dbNotifier.value = db;
 
     if (!_micReady && mounted) {
       setState(() => _micReady = true);
     }
 
-    _dbHistory.add(db);
-    if (_dbHistory.length > 36) _dbHistory.removeAt(0);
+    final history = List<double>.from(_dbHistoryNotifier.value)..add(db);
+    if (history.length > 36) history.removeAt(0);
+    _dbHistoryNotifier.value = history;
 
     if (db >= _autoDbTrigger) {
       _tryAutoTrigger(
@@ -393,14 +579,15 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     required String reason,
     required int nowMs,
   }) {
-    if (!_autoTriggerEnabled || _modeTab == 'آمن') return;
+    if (!_autoTriggerEnabled) return;
+    if (_mode == ShieldMode.safe) return;
     if (_sosArmed || _sendingDispatch) return;
     if (nowMs - _lastAutoFireMs < 15000) return;
     _lastAutoFireMs = nowMs;
 
     if (!mounted) return;
     setState(() {
-      _modeTab = 'طوارئ';
+      _mode = ShieldMode.emergency;
       _statusLabel = 'تشغيل تلقائي';
       _lastAction = reason;
       _pushLog('تلقائي ($kind): $reason');
@@ -411,9 +598,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       return;
     }
 
-    _startSosCountdown(kind: kind);
+    _startSosCountdown(kind: kind, reason: reason);
   }
 
+  // ---------- الموقع ----------
   Future<void> _refreshLocation() async {
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
@@ -428,12 +616,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
         return;
       }
 
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      );
-      if (!mounted) return;
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 10),
+          ),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos == null || !mounted) return;
+
       setState(() {
-        _lastLat = pos.latitude;
+        _lastLat = pos!.latitude;
         _lastLng = pos.longitude;
         _lastAccuracy = pos.accuracy;
         _lastLocationAt = DateTime.now();
@@ -441,11 +638,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     } catch (_) {}
   }
 
-  void _startSosCountdown({String kind = 'SOS'}) {
+  // ---------- العد التنازلي ----------
+  void _startSosCountdown({String kind = 'SOS', String? reason}) {
     _countdownTimer?.cancel();
-    final capturedReason = _lastAction == 'جاهز للمراقبة الحية'
-        ? 'نداء $kind بعد عدّ تنازلي'
-        : _lastAction;
+    final capturedReason = reason ?? _lastAction;
 
     setState(() {
       _sosArmed = true;
@@ -465,7 +661,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           _sosArmed = false;
           _countdownSec = 5;
         });
-        unawaited(_dispatchAlert(kind: kind, reasonOverride: capturedReason));
+        unawaited(_dispatchAlert(kind: kind, reason: capturedReason));
         unawaited(_activateBeaconIfNeeded());
       } else {
         setState(() => _countdownSec -= 1);
@@ -483,26 +679,60 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     });
   }
 
+  // ---------- بلاغ الحريق (مع تأكيد) ----------
   Future<void> _triggerFireAlert() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          title: const Text(
+            'تأكيد بلاغ الحريق',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: const Text(
+            'سيُرسل بلاغ حريق يدوي مع موقعك الحالي.\n'
+            'ملاحظة: الهاتف لا يملك حساس دخان — هذا بلاغ يدوي فقط.',
+            style: TextStyle(color: Colors.white70),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _warnAmber),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('إرسال', style: TextStyle(color: Colors.black)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
     HapticFeedback.heavyImpact();
     setState(() {
-      _modeTab = 'طوارئ';
+      _mode = ShieldMode.emergency;
       _statusLabel = 'بلاغ حريق يدوي';
       _lastAction = 'بلاغ حريق يدوي (بدون حساس دخان في الهاتف)';
       _pushLog('بلاغ حريق يدوي');
     });
     _toast('بلاغ حريق يدوي: لا يوجد حساس دخان في الهاتف');
-    await _dispatchAlert(kind: 'FIRE');
+    await _dispatchAlert(kind: 'FIRE', reason: _lastAction);
     await _activateBeaconIfNeeded();
   }
 
+  // ---------- المنارة ----------
   Future<void> _activateBeaconIfNeeded() async {
     if (_beaconActive) return;
     setState(() => _beaconActive = true);
     try {
       final hasVib = await Vibration.hasVibrator();
       if (hasVib == true) {
-        await Vibration.vibrate(pattern: [0, 600, 300, 600, 300], repeat: 0);
+        await Vibration.vibrate(
+            pattern: [0, 600, 300, 600, 300], repeat: 0);
       }
     } catch (_) {}
   }
@@ -517,6 +747,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     }
   }
 
+  // ---------- النصوص ----------
   String _coordsText() {
     if (_lastLat == null || _lastLng == null) return 'غير محدد';
     return '${_lastLat!.toStringAsFixed(5)}, ${_lastLng!.toStringAsFixed(5)}';
@@ -526,22 +757,28 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     final gps = (_lastLat != null && _lastLng != null)
         ? '${_coordsText()} (±${(_lastAccuracy ?? 0).round()}m)'
         : 'غير محدد';
-    final accel = _accelAvailable
-        ? '${_accelMagnitudeG.toStringAsFixed(2)} g'
-        : 'غير متاح';
+    final accel =
+        _accelAvailable ? '${_accelMagnitudeG.toStringAsFixed(2)} g' : 'غير متاح';
     final sound = _micReady ? '${_liveDb.toStringAsFixed(0)} dB' : 'غير مفعل';
 
     switch (kind) {
       case 'FIRE':
-        return 'بلاغ حريق (يدوي - بدون حساس دخان) من ${widget.senderName} (${widget.senderId}). الموقع: $gps. الحركة: $accel. الصوت: $sound.';
+        return 'بلاغ حريق (يدوي - بدون حساس دخان) من ${widget.senderName} '
+            '(${widget.senderId}). الموقع: $gps. الحركة: $accel. الصوت: $sound.';
       case 'FALL':
-        return 'تنبيه سقوط (رصد مبدئي: هبوط ثم صدمة) من ${widget.senderName} (${widget.senderId}). السبب: $reason. الموقع: $gps. الحركة: $accel. الصوت: $sound.';
+        return 'تنبيه سقوط (رصد مبدئي: هبوط ثم صدمة) من ${widget.senderName} '
+            '(${widget.senderId}). السبب: $reason. الموقع: $gps. '
+            'الحركة: $accel. الصوت: $sound.';
       case 'BLAST':
-        return 'مؤشر ذروة صوتية/اهتزازية (رصد مبدئي) من ${widget.senderName} (${widget.senderId}). السبب: $reason. الموقع: $gps. الحركة: $accel. الصوت: $sound.';
+        return 'مؤشر ذروة صوتية/اهتزازية (رصد مبدئي) من ${widget.senderName} '
+            '(${widget.senderId}). السبب: $reason. الموقع: $gps. '
+            'الحركة: $accel. الصوت: $sound.';
       case 'SOS':
-        return 'نداء استغاثة SOS من ${widget.senderName} (${widget.senderId}). السبب: $reason. الموقع: $gps. الحركة: $accel. الصوت: $sound.';
+        return 'نداء استغاثة SOS من ${widget.senderName} (${widget.senderId}). '
+            'السبب: $reason. الموقع: $gps. الحركة: $accel. الصوت: $sound.';
       default:
-        return 'تحديث موقع من ${widget.senderName} (${widget.senderId}). الموقع: $gps. الحركة: $accel. الصوت: $sound.';
+        return 'تحديث موقع من ${widget.senderName} (${widget.senderId}). '
+            'الموقع: $gps. الحركة: $accel. الصوت: $sound.';
     }
   }
 
@@ -558,72 +795,82 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     }
   }
 
+  // ---------- الإرسال ----------
   Future<void> _dispatchAlert({
     required String kind,
-    String? reasonOverride,
+    required String reason,
   }) async {
     if (_sendingDispatch) return;
     setState(() => _sendingDispatch = true);
 
-    final reason = reasonOverride ?? _lastAction;
-    await _refreshLocation();
-    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    final hasCoords = _lastLat != null && _lastLng != null;
-    final mapsUrl = hasCoords
-        ? 'https://maps.google.com/?q=${_lastLat!.toStringAsFixed(6)},${_lastLng!.toStringAsFixed(6)}'
-        : null;
-    final messageAr = _summaryMessageAr(kind, reason);
-
-    final serializablePayload = <String, dynamic>{
-      'kind': kind,
-      'messageAr': messageAr,
-      'coords': _coordsText(),
-      'location': hasCoords
-          ? {'lat': _lastLat, 'lng': _lastLng, 'accuracy': _lastAccuracy}
-          : null,
-      'mapsUrl': mapsUrl,
-      'gpsAccuracyMeters': _lastAccuracy,
-      'locationCapturedAtIso': _lastLocationAt?.toIso8601String(),
-      'accelMagnitudeG': _accelAvailable
-          ? double.parse(_accelMagnitudeG.toStringAsFixed(2))
-          : null,
-      'soundDb': _micReady ? double.parse(_liveDb.toStringAsFixed(1)) : null,
-      'triggerReason': reason,
-      'transparencyNote': _transparencyNote(kind),
-      'userId': widget.senderId,
-      'userName': widget.senderName,
-      'authUid': uid,
-      'channel': 'firebase',
-      'queuedAtIso': DateTime.now().toIso8601String(),
-    };
-
-    final firestorePayload = <String, dynamic>{
-      ...serializablePayload,
-      'createdAt': FieldValue.serverTimestamp(),
-    };
-
     try {
-      await FirebaseFirestore.instance.collection('sos_alerts').add(firestorePayload);
-      if (!mounted) return;
-      setState(() {
-        _sentCount += 1;
-        _lastReportText = messageAr;
-        _lastMapsUrl = mapsUrl;
-        _statusLabel = 'تم الإرسال';
-        _pushLog('أُرسل $kind إلى Firebase');
-      });
-      _toast('تم إرسال بلاغ $kind بنجاح');
-      await _flushPendingQueue();
-    } catch (_) {
-      await _enqueuePendingPayload(serializablePayload);
-      if (!mounted) return;
-      setState(() {
-        _lastReportText = messageAr;
-        _lastMapsUrl = mapsUrl;
-        _statusLabel = 'محفوظ محلياً';
-        _pushLog('حُفظ $kind محلياً للمزامنة');
-      });
-      _toast('لا يوجد اتصال — حُفظ البلاغ محلياً');
+      await _refreshLocation();
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      final hasCoords = _lastLat != null && _lastLng != null;
+      final mapsUrl = hasCoords
+          ? 'https://maps.google.com/?q=${_lastLat!.toStringAsFixed(6)},'
+              '${_lastLng!.toStringAsFixed(6)}'
+          : null;
+      final messageAr = _summaryMessageAr(kind, reason);
+
+      final serializablePayload = <String, dynamic>{
+        'kind': kind,
+        'messageAr': messageAr,
+        'coords': _coordsText(),
+        'location': hasCoords
+            ? {
+                'lat': _lastLat,
+                'lng': _lastLng,
+                'accuracy': _lastAccuracy,
+              }
+            : null,
+        'mapsUrl': mapsUrl,
+        'gpsAccuracyMeters': _lastAccuracy,
+        'locationCapturedAtIso': _lastLocationAt?.toIso8601String(),
+        'accelMagnitudeG': _accelAvailable
+            ? double.parse(_accelMagnitudeG.toStringAsFixed(2))
+            : null,
+        'soundDb':
+            _micReady ? double.parse(_liveDb.toStringAsFixed(1)) : null,
+        'triggerReason': reason,
+        'transparencyNote': _transparencyNote(kind),
+        'userId': widget.senderId,
+        'userName': widget.senderName,
+        'authUid': uid,
+        'channel': 'firebase',
+        'queuedAtIso': DateTime.now().toIso8601String(),
+      };
+
+      final firestorePayload = <String, dynamic>{
+        ...serializablePayload,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+
+      try {
+        await FirebaseFirestore.instance
+            .collection('sos_alerts')
+            .add(firestorePayload);
+        if (!mounted) return;
+        setState(() {
+          _sentCount += 1;
+          _lastReportText = messageAr;
+          _lastMapsUrl = mapsUrl;
+          _statusLabel = 'تم الإرسال';
+          _pushLog('أُرسل $kind إلى Firebase');
+        });
+        _toast('تم إرسال بلاغ $kind بنجاح');
+        await _flushPendingQueue();
+      } catch (_) {
+        await _enqueuePendingPayload(serializablePayload);
+        if (!mounted) return;
+        setState(() {
+          _lastReportText = messageAr;
+          _lastMapsUrl = mapsUrl;
+          _statusLabel = 'محفوظ محلياً';
+          _pushLog('حُفظ $kind محلياً للمزامنة');
+        });
+        _toast('لا يوجد اتصال — حُفظ البلاغ محلياً');
+      }
     } finally {
       if (mounted) setState(() => _sendingDispatch = false);
     }
@@ -644,10 +891,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
+  // ---------- الواجهة ----------
   @override
   Widget build(BuildContext context) {
-    final remainingDb = math.max(0.0, _autoDbTrigger - _liveDb);
-
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -655,9 +901,31 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
         appBar: AppBar(
           backgroundColor: _bgDark,
           surfaceTintColor: Colors.transparent,
-          title: const Text(
-            'الناصح • درع الطوارئ الحي',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+          title: Row(
+            children: [
+              const Text(
+                'الناصح • درع الطوارئ الحي',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+              if (_dryRunTest)
+                Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: _warnAmber,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'TEST',
+                    style: TextStyle(
+                      color: Colors.black,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+            ],
           ),
           actions: [
             IconButton(
@@ -673,22 +941,34 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           ],
         ),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
+          child: Column(
             children: [
-              _buildRuleBanner(),
-              const SizedBox(height: 12),
-              _buildLivePulseCard(remainingDb),
-              const SizedBox(height: 12),
-              _buildMetricsGrid(),
-              const SizedBox(height: 12),
-              _buildThresholdsAndControls(),
-              const SizedBox(height: 12),
-              _buildActionsSection(),
-              const SizedBox(height: 12),
-              _buildProofReceiptCard(),
-              const SizedBox(height: 12),
-              _buildModeSelector(),
+              if (_sendingDispatch)
+                const LinearProgressIndicator(
+                  color: Color(0xFF22D3EE),
+                  backgroundColor: Colors.white12,
+                  minHeight: 2,
+                ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
+                  children: [
+                    _buildRuleBanner(),
+                    const SizedBox(height: 12),
+                    _buildLivePulseCard(),
+                    const SizedBox(height: 12),
+                    _buildMetricsGrid(),
+                    const SizedBox(height: 12),
+                    _buildThresholdsAndControls(),
+                    const SizedBox(height: 12),
+                    _buildActionsSection(),
+                    const SizedBox(height: 12),
+                    _buildProofReceiptCard(),
+                    const SizedBox(height: 12),
+                    _buildModeSelector(),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -710,7 +990,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           Row(
             children: [
               Icon(
-                _dryRunTest ? Icons.science_rounded : Icons.verified_user_rounded,
+                _dryRunTest
+                    ? Icons.science_rounded
+                    : Icons.verified_user_rounded,
                 size: 18,
                 color: _dryRunTest ? _warnAmber : _safeGreen,
               ),
@@ -729,8 +1011,12 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            'متى يعمل تلقائياً؟ إذا وصل الصوت إلى ${_autoDbTrigger.round()} dB، أو سقوط (هبوط < $_fallLowG g ثم صدمة > $_fallImpactG g)، أو ذروة (>= ${_blastDbTrigger.round()} dB مع اهتزاز >= ${_blastAccelTrigger.toStringAsFixed(1)} g).',
-            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.4),
+            'متى يعمل تلقائياً؟ إذا وصل الصوت إلى ${_autoDbTrigger.round()} dB، '
+            'أو سقوط (هبوط < ${_detector.fallLowG}g ثم صدمة > ${_detector.fallImpactG}g)، '
+            'أو ذروة (>= ${_detector.blastDbTrigger.round()} dB مع اهتزاز >= '
+            '${_detector.blastAccelTrigger.toStringAsFixed(1)}g).',
+            style: const TextStyle(
+                color: Colors.white70, fontSize: 11.5, height: 1.4),
           ),
           const SizedBox(height: 4),
           const Text(
@@ -742,102 +1028,114 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
-  Widget _buildLivePulseCard(double remainingDb) {
-    final ratio = (_liveDb / _autoDbTrigger).clamp(0.0, 1.0);
-    final ringColor = _sosArmed
-        ? _dangerRed
-        : ratio >= 0.85
-            ? _warnAmber
-            : _accentCyan;
+  Widget _buildLivePulseCard() {
+    return ValueListenableBuilder<double>(
+      valueListenable: _dbNotifier,
+      builder: (context, db, _) {
+        final ratio = (db / _autoDbTrigger).clamp(0.0, 1.0);
+        final ringColor = _sosArmed
+            ? _dangerRed
+            : ratio >= 0.85
+                ? _warnAmber
+                : _accentCyan;
+        final remainingDb = math.max(0.0, _autoDbTrigger - db);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF111C2E), Color(0xFF0B121D)],
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: ringColor.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 96,
-            height: 96,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                SizedBox(
-                  width: 92,
-                  height: 92,
-                  child: CircularProgressIndicator(
-                    value: _sosArmed ? 1.0 : ratio,
-                    strokeWidth: 8,
-                    color: ringColor,
-                    backgroundColor: Colors.white12,
-                  ),
-                ),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF111C2E), Color(0xFF0B121D)],
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: ringColor.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 96,
+                height: 96,
+                child: Stack(
+                  alignment: Alignment.center,
                   children: [
-                    Text(
-                      _sosArmed
-                          ? '$_countdownSec'
-                          : (_micReady ? '${_liveDb.round()}' : '--'),
-                      style: TextStyle(
+                    SizedBox(
+                      width: 92,
+                      height: 92,
+                      child: CircularProgressIndicator(
+                        value: _sosArmed ? 1.0 : ratio,
+                        strokeWidth: 8,
                         color: ringColor,
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
+                        backgroundColor: Colors.white12,
                       ),
                     ),
-                    Text(
-                      _sosArmed ? 'ثانية' : 'dB',
-                      style: const TextStyle(color: Colors.white60, fontSize: 11),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _sosArmed
+                              ? '$_countdownSec'
+                              : (_micReady ? '${db.round()}' : '--'),
+                          style: TextStyle(
+                            color: ringColor,
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Text(
+                          _sosArmed ? 'ثانية' : 'dB',
+                          style: const TextStyle(
+                              color: Colors.white60, fontSize: 11),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _sosArmed
+                          ? 'سيُرسل النداء خلال $_countdownSec ثوانٍ'
+                          : (_micReady
+                              ? 'متبقي ${remainingDb.round()} dB للتشغيل التلقائي'
+                              : 'الميكروفون غير مفعّل'),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 36,
+                      width: double.infinity,
+                      child: ValueListenableBuilder<List<double>>(
+                        valueListenable: _dbHistoryNotifier,
+                        builder: (context, samples, __) => CustomPaint(
+                          painter: _WaveformPainter(
+                              samples: samples, color: ringColor),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'الحالة: $_statusLabel • GPS: ${_coordsText()}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white60, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _sosArmed
-                      ? 'سيُرسل النداء خلال $_countdownSec ثوانٍ'
-                      : (_micReady
-                          ? 'متبقي ${remainingDb.round()} dB للتشغيل التلقائي'
-                          : 'الميكروفون غير مفعّل'),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: 36,
-                  width: double.infinity,
-                  child: CustomPaint(
-                    painter: _WaveformPainter(samples: _dbHistory, color: ringColor),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'الحالة: $_statusLabel • GPS: ${_coordsText()}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white60, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -850,27 +1148,37 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       crossAxisSpacing: 8,
       childAspectRatio: 1.85,
       children: [
-        _metricTile(
-          title: 'الصوت (مباشر)',
-          value: _micReady ? '${_liveDb.toStringAsFixed(0)} dB' : 'إذن مطلوب',
-          color: _liveDb >= _autoDbTrigger ? _dangerRed : _accentCyan,
+        ValueListenableBuilder<double>(
+          valueListenable: _dbNotifier,
+          builder: (_, db, __) => _metricTile(
+            title: 'الصوت (مباشر)',
+            value: _micReady ? '${db.toStringAsFixed(0)} dB' : 'إذن مطلوب',
+            color: db >= _autoDbTrigger ? _dangerRed : _accentCyan,
+          ),
         ),
-        _metricTile(
-          title: 'الاهتزاز (مباشر)',
-          value: _accelAvailable
-              ? '${_accelMagnitudeG.toStringAsFixed(2)} g'
-              : 'غير متاح',
-          color: _accelMagnitudeG >= _blastAccelTrigger ? _warnAmber : _safeGreen,
+        ValueListenableBuilder<double>(
+          valueListenable: _accelNotifier,
+          builder: (_, g, __) => _metricTile(
+            title: 'الاهتزاز (مباشر)',
+            value: _accelAvailable ? '${g.toStringAsFixed(2)} g' : 'غير متاح',
+            color: g >= _detector.blastAccelTrigger
+                ? _warnAmber
+                : _safeGreen,
+          ),
         ),
         _metricTile(
           title: 'السقوط (مبدئي)',
-          value: _fallStateLabel,
-          color: _fallStateLabel == 'طبيعي' ? _safeGreen : _dangerRed,
+          value: _detector.fallStateLabel,
+          color: _detector.fallStateLabel == 'طبيعي'
+              ? _safeGreen
+              : _dangerRed,
         ),
         _metricTile(
           title: 'الذروة / الانفجار',
-          value: _blastStateLabel,
-          color: _blastStateLabel == 'لا يوجد' ? Colors.white70 : _dangerRed,
+          value: _detector.blastStateLabel,
+          color: _detector.blastStateLabel == 'لا يوجد'
+              ? Colors.white70
+              : _dangerRed,
         ),
       ],
     );
@@ -892,11 +1200,13 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(title, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+          Text(title,
+              style: const TextStyle(color: Colors.white60, fontSize: 11)),
           const SizedBox(height: 4),
           Text(
             value,
-            style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w900),
+            style: TextStyle(
+                color: color, fontSize: 15, fontWeight: FontWeight.w900),
           ),
         ],
       ),
@@ -972,14 +1282,17 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                   backgroundColor: _sosArmed ? Colors.white24 : _dangerRed,
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
                 ),
                 onPressed: _sendingDispatch
                     ? null
                     : (_sosArmed
                         ? _cancelCountdown
-                        : () => _startSosCountdown(kind: 'SOS')),
-                icon: Icon(_sosArmed ? Icons.close_rounded : Icons.sos_rounded),
+                        : () => _startSosCountdown(
+                            kind: 'SOS', reason: 'نداء يدوي من المستخدم')),
+                icon: Icon(
+                    _sosArmed ? Icons.close_rounded : Icons.sos_rounded),
                 label: Text(
                   _sosArmed ? 'إلغاء ($_countdownSec)' : 'نداء SOS',
                   style: const TextStyle(fontWeight: FontWeight.w800),
@@ -993,11 +1306,13 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
                   backgroundColor: _surfaceDark,
                   foregroundColor: _accentCyan,
                   padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
                 ),
                 onPressed: _sendingDispatch
                     ? null
-                    : () => _dispatchAlert(kind: 'LOCATION'),
+                    : () => _dispatchAlert(
+                        kind: 'LOCATION', reason: 'إرسال موقع يدوي'),
                 icon: const Icon(Icons.location_on_rounded),
                 label: const Text(
                   'إرسال موقع',
@@ -1015,7 +1330,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               backgroundColor: _warnAmber,
               foregroundColor: Colors.black,
               padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
             onPressed: _sendingDispatch ? null : _triggerFireAlert,
             icon: const Icon(Icons.local_fire_department_rounded),
@@ -1031,19 +1347,19 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           child: OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
               foregroundColor: _beaconActive ? _dangerRed : Colors.white,
-              side: BorderSide(color: _beaconActive ? _dangerRed : Colors.white24),
+              side: BorderSide(
+                  color: _beaconActive ? _dangerRed : Colors.white24),
               padding: const EdgeInsets.symmetric(vertical: 11),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
             onPressed: _toggleBeacon,
-            icon: Icon(
-              _beaconActive
-                  ? Icons.notifications_active_rounded
-                  : Icons.notifications_none_rounded,
-            ),
-            label: Text(
-              _beaconActive ? 'إيقاف المنارة والاهتزاز' : 'تشغيل المنارة والاهتزاز',
-            ),
+            icon: Icon(_beaconActive
+                ? Icons.notifications_active_rounded
+                : Icons.notifications_none_rounded),
+            label: Text(_beaconActive
+                ? 'إيقاف المنارة والاهتزاز'
+                : 'تشغيل المنارة والاهتزاز'),
           ),
         ),
       ],
@@ -1089,12 +1405,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             _lastReportText.isEmpty
                 ? 'لم يُرسل بلاغ بعد في هذه الجلسة.'
                 : _lastReportText,
-            style: const TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.4),
+            style: const TextStyle(
+                color: Colors.white70, fontSize: 11.5, height: 1.4),
           ),
           if (_logs.isNotEmpty) ...[
             const SizedBox(height: 8),
             for (final line in _logs.take(3))
-              Text(line, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+              Text(line,
+                  style: const TextStyle(color: Colors.white54, fontSize: 11)),
           ],
         ],
       ),
@@ -1102,23 +1420,30 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   }
 
   Widget _buildModeSelector() {
-    return SegmentedButton<String>(
-      segments: const [
-        ButtonSegment(value: 'آمن', label: Text('آمن')),
-        ButtonSegment(value: 'مراقبة', label: Text('مراقبة')),
-        ButtonSegment(value: 'طوارئ', label: Text('طوارئ')),
-      ],
-      selected: <String>{_modeTab},
-      onSelectionChanged: (Set<String> s) {
+    return SegmentedButton<ShieldMode>(
+      segments: ShieldMode.values
+          .map((m) => ButtonSegment<ShieldMode>(
+                value: m,
+                label: Text(m.label),
+              ))
+          .toList(),
+      selected: <ShieldMode>{_mode},
+      onSelectionChanged: (Set<ShieldMode> s) {
         setState(() {
-          _modeTab = s.first;
-          _autoTriggerEnabled = _modeTab != 'آمن';
+          _mode = s.first;
+          _autoTriggerEnabled = _mode != ShieldMode.safe;
+          if (_mode == ShieldMode.safe) {
+            _detector.reset();
+          }
         });
       },
     );
   }
 }
 
+// ============================================================================
+// الرسّام الموجي
+// ============================================================================
 class _WaveformPainter extends CustomPainter {
   _WaveformPainter({required this.samples, required this.color});
 
@@ -1156,5 +1481,6 @@ class _WaveformPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _WaveformPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _WaveformPainter oldDelegate) =>
+      oldDelegate.samples != samples || oldDelegate.color != color;
 }
