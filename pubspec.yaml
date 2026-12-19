@@ -20,6 +20,8 @@ dependencies:
   supabase_flutter: ^2.5.0
   font_awesome_flutter: ^10.7.0
   permission_handler: ^11.3.1
+  noise_meter: ^5.0.1
+  connectivity_plus: ^6.0.5
   
   # مكتبات الخلفية والمنبهات (تم تحديثها لتتوافق مع الكود)
   flutter_background_service: ^5.1.0
