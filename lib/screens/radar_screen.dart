@@ -129,7 +129,7 @@ class _RadarScreenState extends State<RadarScreen>
   final pendingSos = Queue();
   final _broadcastQueue = Queue();
 
-  StreamSubscription<QuerySnapshot>>? _firestoreSub;
+  StreamSubscription? _firestoreSub;
   String? _activeFirestoreChannel;
   Timer? _healthTimer;
   Timer? _broadcastPumpTimer;
@@ -177,12 +177,10 @@ class _RadarScreenState extends State<RadarScreen>
   bool _playingVoice = false;
   bool _fetchingLoc = false;
 
-  // ─── هوية Ed25519 ───
   Uint8List? _ed25519Seed;
   SimpleKeyPair? _ed25519KeyPair;
   String? _ed25519PublicKeyB64;
 
-  // ─── كاش HMAC ───
   final Map<String, String> _hmacCache = {};
   static const int _maxHmacCacheEntries = 256;
 
@@ -219,10 +217,6 @@ class _RadarScreenState extends State<RadarScreen>
       if (_canUpdateUi) setState(() {});
     });
   }
-
-  // ═══════════════════════════════════════════════════════════════
-  //  التوقيع — النسخة المتزامنة (HMAC فقط، تحافظ على signature موجود)
-  // ═══════════════════════════════════════════════════════════════
 
   MeshPacket _signPacket(MeshPacket pkt) {
     if (!_hasActiveKey) return pkt;
@@ -691,10 +685,6 @@ class _RadarScreenState extends State<RadarScreen>
       unawaited(_flushStoreForward());
     }
   }
-
-  // ═══════════════════════════════════════════════════════════════
-  //  هوية Ed25519
-  // ═══════════════════════════════════════════════════════════════
 
   Future<void> _initEd25519Identity() async {
     if (_isDisposed) return;
@@ -2115,10 +2105,6 @@ class _RadarScreenState extends State<RadarScreen>
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════
-  //  التحقق من الحزم الواردة — Ed25519 أولاً، ثم HMAC
-  // ═══════════════════════════════════════════════════════════════
-
   Future<AuthLevel> _verifyPacketAuth(MeshPacket pkt) async {
     if (_isDisposed || !_hasActiveKey) return AuthLevel.none;
     final body = pkt.canonicalBody();
@@ -2401,8 +2387,8 @@ class _RadarScreenState extends State<RadarScreen>
             final status = entry?.status ??
                 (isOnlinePeer ? 'مقترن عبر البوابة' : 'مكتشف قريبا');
             final authLabel = entry?.authLevel == AuthLevel.strong
-                ? 'موثّق (Ed25519)'
-                : 'HMAC قديم — ثقة محدودة';
+                ? 'موثق Ed25519'
+                : 'HMAC قديم - ثقة محدودة';
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
