@@ -344,18 +344,14 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
 
   Future<void> _stopNoiseMeterQuietly() async {
     try {
-      final NoiseMeter? meter = _noiseMeter;
-      if (meter != null) {
-        await meter.stop();
-      }
+      await _noiseSub?.cancel();
+      _noiseSub = null;
     } catch (_) {}
   }
 
   Future<void> _pauseSensors() async {
     await _accelSub?.cancel();
     _accelSub = null;
-    await _noiseSub?.cancel();
-    _noiseSub = null;
     await _stopNoiseMeterQuietly();
     _noiseMeter = null;
     if (mounted) {
@@ -442,7 +438,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     _flushing = true;
 
     try {
-      // التحقق من وجود اتصال قبل المحاولة
       try {
         final results = await Connectivity().checkConnectivity();
         final hasNet = results.any((r) => r != ConnectivityResult.none);
@@ -542,7 +537,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
         cancelOnError: false,
       );
 
-      // مؤقت: إذا لم تصل قراءة خلال 3 ثوانٍ، سجّل تحذيراً
       _micReadyTimeout?.cancel();
       _micReadyTimeout = Timer(const Duration(seconds: 3), () {
         if (mounted && !_micReady) {
@@ -567,7 +561,6 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       nowMs: now,
     );
 
-    // تحديث التسميات في الـ notifiers
     if (_detector.fallStateLabel != _fallLabelNotifier.value) {
       _fallLabelNotifier.value = _detector.fallStateLabel;
     }
@@ -653,10 +646,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       Position? pos;
       try {
         pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 10),
-          ),
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 10),
         );
       } catch (_) {
         pos = await Geolocator.getLastKnownPosition();
