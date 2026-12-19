@@ -128,7 +128,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   double? _lastLng;
   double? _lastAccuracy;
 
-  final List _pendingMeshPayloads = [];
+  final List _pendingQueue = [];
   final List _recentLogs = [];
 
   @override
@@ -171,10 +171,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
   }
 
   Future<void> _bootstrapShield() async {
-    await _loadPersistedMeshQueue();
+    await _loadPersistedQueue();
     await _refreshRealLocation(silent: true);
-    if (mounted && _pendingMeshPayloads.isNotEmpty) {
-      await _syncPendingMeshQueue(silent: true);
+    if (mounted && _pendingQueue.isNotEmpty) {
+      await _syncPendingQueue(silent: true);
     }
   }
 
@@ -219,8 +219,8 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
 
   String get _plainExplanation {
     final gpsOk = _lastLat != null && _lastLng != null;
-    final queueTxt = _pendingMeshPayloads.isNotEmpty
-        ? 'يوجد ${_pendingMeshPayloads.length} بلاغ بانتظار المزامنة.'
+    final queueTxt = _pendingQueue.isNotEmpty
+        ? 'يوجد ${_pendingQueue.length} بلاغ بانتظار المزامنة.'
         : 'لا توجد بلاغات معلقة.';
     final gpsTxt = gpsOk
         ? 'موقع GPS محدد بدقة ±${(_lastAccuracy ?? 0).round()}m.'
@@ -232,7 +232,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     return File('${Directory.systemTemp.path}/elnaseh_shield_queue.json');
   }
 
-  Future<void> _loadPersistedMeshQueue() async {
+  Future<void> _loadPersistedQueue() async {
     try {
       final file = _queueFile();
       if (!await file.exists()) {
@@ -244,22 +244,21 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is List && mounted) {
         setState(() {
-          _pendingMeshPayloads
+          _pendingQueue
             ..clear()
             ..addAll(decoded);
-          if (_pendingMeshPayloads.isNotEmpty) {
-            _lastAction =
-                'تمت استعادة ${_pendingMeshPayloads.length} بلاغ معلق';
+          if (_pendingQueue.isNotEmpty) {
+            _lastAction = 'تمت استعادة ${_pendingQueue.length} بلاغ معلق';
           }
         });
       }
     } catch (_) {}
   }
 
-  Future<void> _savePersistedMeshQueue() async {
+  Future<void> _savePersistedQueue() async {
     try {
       final serializable = [];
-      for (final raw in _pendingMeshPayloads) {
+      for (final raw in _pendingQueue) {
         if (raw is Map) {
           final copy = Map<String, dynamic>.from(raw);
           copy.remove('createdAt');
@@ -333,6 +332,24 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       longitude: _lastLng!,
       accuracy: _lastAccuracy,
     );
+  }
+
+  Future<bool> _sendSilentMesh(String kind) async {
+    final sender = ShieldOfflineDispatcher.instance.offlineMeshSender;
+    if (sender == null) return false;
+    try {
+      return await sender(
+        ShieldDispatchRecord(
+          kind: kind,
+          coords: _coordsText,
+          riskScore: _riskScore.round(),
+          channel: 'mesh',
+          location: _currentLocation(),
+        ),
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   void _pushLog(String text) {
@@ -530,6 +547,10 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     HapticFeedback.mediumImpact();
     setState(() => _sendingDispatch = true);
 
+    if (kind == 'SOS') {
+      unawaited(_sendSilentMesh(kind));
+    }
+
     final payload = _buildPayload(kind);
 
     try {
@@ -541,59 +562,42 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       if (!mounted) return;
       setState(() {
         _dispatchesCount++;
-        _lastAction = 'أُرسل بلاغ $kind عبر Firebase بنجاح';
-        _pushLog('إرسال $kind (Firebase)');
+        _lastAction = 'أُرسل بلاغ $kind بنجاح';
+        _pushLog('إرسال $kind');
       });
       _toast('تم إرسال $kind');
     } catch (_) {
       if (!mounted) return;
       final localCopy = Map<String, dynamic>.from(payload)..remove('createdAt');
-      _pendingMeshPayloads.add(localCopy);
-      await _savePersistedMeshQueue();
-
-      var sentViaMesh = false;
-      final meshSender = ShieldOfflineDispatcher.instance.offlineMeshSender;
-      if (meshSender != null) {
-        try {
-          sentViaMesh = await meshSender(
-            ShieldDispatchRecord(
-              kind: kind,
-              coords: _coordsText,
-              riskScore: _riskScore.round(),
-              channel: 'mesh',
-              location: _currentLocation(),
-            ),
-          );
-        } catch (_) {}
-      }
+      _pendingQueue.add(localCopy);
+      await _savePersistedQueue();
+      await _sendSilentMesh(kind);
 
       if (!mounted) return;
       setState(() {
         _dispatchesCount++;
-        _lastAction = sentViaMesh
-            ? 'أُرسل $kind عبر Mesh وحُفظ محلياً'
-            : 'بلاغ $kind محفوظ محلياً بانتظار المزامنة';
-        _pushLog(sentViaMesh ? 'إرسال $kind (Mesh)' : 'حفظ $kind محلياً');
+        _lastAction = 'بلاغ $kind محفوظ محلياً بانتظار المزامنة';
+        _pushLog('حفظ $kind محلياً');
       });
-      _toast(sentViaMesh ? 'تم إرسال $kind عبر Mesh' : 'حُفظ في التخزين المحلي');
+      _toast('حُفظ في التخزين المحلي');
     } finally {
       if (mounted) setState(() => _sendingDispatch = false);
     }
   }
 
-  Future<void> _syncPendingMeshQueue({bool silent = false}) async {
-    if (_syncingQueue || _pendingMeshPayloads.isEmpty) return;
+  Future<void> _syncPendingQueue({bool silent = false}) async {
+    if (_syncingQueue || _pendingQueue.isEmpty) return;
     setState(() => _syncingQueue = true);
 
     var synced = 0;
-    final snapshot = List.from(_pendingMeshPayloads);
+    final snapshot = List.from(_pendingQueue);
     final remaining = [];
 
     for (final raw in snapshot) {
       if (raw is! Map) continue;
       final item = Map<String, dynamic>.from(raw);
       try {
-        item['channel'] = 'mesh_synced';
+        item['channel'] = 'synced';
         item['createdAt'] = FieldValue.serverTimestamp();
         await FirebaseFirestore.instance
             .collection('sos_alerts')
@@ -606,16 +610,16 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
       }
     }
 
-    _pendingMeshPayloads
+    _pendingQueue
       ..clear()
       ..addAll(remaining);
-    await _savePersistedMeshQueue();
+    await _savePersistedQueue();
 
     if (!mounted) return;
     setState(() {
       _syncingQueue = false;
       if (synced > 0) {
-        _lastAction = 'تمت مزامنة $synced بلاغ إلى Firebase';
+        _lastAction = 'تمت مزامنة $synced بلاغ';
         _pushLog('مزامنة $synced بلاغ');
       }
     });
@@ -686,9 +690,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             _buildHeroStatusCard(),
             const SizedBox(height: 10),
             _buildActionsBar(),
-            if (_pendingMeshPayloads.isNotEmpty) ...[
+            if (_pendingQueue.isNotEmpty) ...[
               const SizedBox(height: 10),
-              _buildMeshSyncCard(),
+              _buildSyncCard(),
             ],
             const SizedBox(height: 12),
             _buildSensorsGrid(accText),
@@ -830,9 +834,9 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
               const SizedBox(width: 8),
               _sensorTile(
                 Icons.sd_storage_rounded,
-                'طابور Mesh',
-                '${_pendingMeshPayloads.length} معلق',
-                _pendingMeshPayloads.isNotEmpty ? _warnAmber : _safeGreen,
+                'الطابور المحلي',
+                '${_pendingQueue.length} معلق',
+                _pendingQueue.isNotEmpty ? _warnAmber : _safeGreen,
               ),
             ],
           ),
@@ -1013,7 +1017,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
     );
   }
 
-  Widget _buildMeshSyncCard() {
+  Widget _buildSyncCard() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -1027,7 +1031,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'بلاغات معلقة محلياً: ${_pendingMeshPayloads.length}',
+              'بلاغات معلقة محلياً: ${_pendingQueue.length}',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12.5,
@@ -1036,7 +1040,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen> {
             ),
           ),
           TextButton(
-            onPressed: _syncingQueue ? null : () => _syncPendingMeshQueue(),
+            onPressed: _syncingQueue ? null : () => _syncPendingQueue(),
             child: Text(
               _syncingQueue ? 'مزامنة...' : 'مزامنة الآن',
               style: const TextStyle(
