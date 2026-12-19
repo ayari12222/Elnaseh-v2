@@ -12,7 +12,6 @@ import 'dead_mans_switch_service.dart';
 import 'models/user_account.dart' as model_acc;
 import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
-import 'screens/widgets/hazard_shield_screen.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
 import 'services/friends_chat_service.dart';
@@ -20,33 +19,6 @@ import 'services/trusted_chat_service.dart';
 
 late final MeshNetwork meshNetwork;
 bool _meshActiveForShield = false;
-
-void _bindHazardMeshSender() {
-  ShieldOfflineDispatcher.instance.offlineMeshSender =
-      (ShieldDispatchRecord record) async {
-    if (!_meshActiveForShield) return false;
-    try {
-      final payload = jsonEncode({
-        'type': 'ELNASEH_HAZARD_SOS',
-        'id': record.id,
-        'classification': record.classificationName,
-        'titleAr': record.titleAr,
-        'intensity': record.intensity,
-        'confidence': record.confidence,
-        'recipients': record.recipients,
-        'createdAt': record.createdAt.toIso8601String(),
-        if (record.location != null) 'location': record.location!.toJson(),
-      });
-
-      final dynamic mesh = meshNetwork;
-      await mesh.sendMessage(payload);
-      return true;
-    } catch (e) {
-      debugPrint('Hazard Mesh send error: $e');
-      return false;
-    }
-  };
-}
 
 Future<void> _publishPublicProfileToFirebase(dynamic account) async {
   try {
@@ -157,8 +129,6 @@ Future<void> main() async {
   } catch (e) {
     debugPrint('DMS initialization error: $e');
   }
-
-  _bindHazardMeshSender();
 
   meshNetwork = MeshNetwork(
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
