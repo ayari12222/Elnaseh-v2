@@ -9,6 +9,7 @@ import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'dead_mans_switch_service.dart';
+import 'family_pulse_all.dart';
 import 'models/user_account.dart' as model_acc;
 import 'screens/account_gate_screen.dart';
 import 'screens/home_screen_v9.dart';
@@ -215,6 +216,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   Future<void> _activateAccount(dynamic account) async {
     await FriendsChatService.instance.syncFromAccountService();
     unawaited(_publishPublicProfileToFirebase(account));
+    unawaited(FamilyPulseService.instance.flushPendingOps());
 
     if (!_meshStarted) {
       _meshStarted = true;
@@ -235,7 +237,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
 
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const HomeScreenV9()),
+      MaterialPageRoute(builder: (_) => const _HomeWithFamilyPulse()),
     );
   }
 
@@ -253,6 +255,100 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
           ),
         );
       },
+    );
+  }
+}
+
+class _HomeWithFamilyPulse extends StatelessWidget {
+  const _HomeWithFamilyPulse();
+
+  static const _cyan = Color(0xFF22D3EE);
+  static const _card = Color(0xFF1E1E1E);
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Stack(
+        children: [
+          const HomeScreenV9(),
+          Positioned(
+            left: 16,
+            bottom: bottomInset + 86,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: _card.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: _cyan.withValues(alpha: 0.65),
+                  width: 1.4,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: _cyan.withValues(alpha: 0.25),
+                    blurRadius: 14,
+                    spreadRadius: 1,
+                  ),
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(28),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const FamilyPulseScreen(),
+                      ),
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: _cyan.withValues(alpha: 0.16),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.family_restroom,
+                            color: _cyan,
+                            size: 17,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'نبض العائلة',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
