@@ -134,6 +134,7 @@ Future<void> main() async {
   meshNetwork = MeshNetwork(
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
+  FamilyPulseService.instance.bindMeshNetwork(meshNetwork);
 
   await AccountService.instance.loadExistingAccount();
   await FriendsChatService.instance.syncFromAccountService();
@@ -259,11 +260,34 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   }
 }
 
-class _HomeWithFamilyPulse extends StatelessWidget {
+class _HomeWithFamilyPulse extends StatefulWidget {
   const _HomeWithFamilyPulse();
 
+  @override
+  State<_HomeWithFamilyPulse> createState() => _HomeWithFamilyPulseState();
+}
+
+class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
+    with SingleTickerProviderStateMixin {
   static const _cyan = Color(0xFF22D3EE);
   static const _card = Color(0xFF1E1E1E);
+
+  late final AnimationController _waveCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _waveCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _waveCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -277,70 +301,99 @@ class _HomeWithFamilyPulse extends StatelessWidget {
           Positioned(
             left: 16,
             bottom: bottomInset + 86,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: _card.withValues(alpha: 0.96),
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(
-                  color: _cyan.withValues(alpha: 0.65),
-                  width: 1.4,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: _cyan.withValues(alpha: 0.25),
-                    blurRadius: 14,
-                    spreadRadius: 1,
-                  ),
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.55),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(28),
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const FamilyPulseScreen(),
+            child: AnimatedBuilder(
+              animation: _waveCtrl,
+              builder: (context, child) {
+                final t = _waveCtrl.value;
+                return Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    IgnorePointer(
+                      child: Container(
+                        width: 56 + (t * 24),
+                        height: 44 + (t * 14),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(
+                            color: _cyan.withValues(alpha: (1 - t) * 0.45),
+                            width: 1.5,
+                          ),
+                        ),
                       ),
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: _cyan.withValues(alpha: 0.16),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.family_restroom,
-                            color: _cyan,
-                            size: 17,
-                          ),
+                    child!,
+                  ],
+                );
+              },
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF0E1B2E), _card],
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                  ),
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(
+                    color: _cyan.withValues(alpha: 0.8),
+                    width: 1.4,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: _cyan.withValues(alpha: 0.28),
+                      blurRadius: 16,
+                      spreadRadius: 1,
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(28),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const FamilyPulseScreen(),
                         ),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'نبض العائلة',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            decoration: TextDecoration.none,
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: _cyan.withValues(alpha: 0.18),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.hub,
+                              color: _cyan,
+                              size: 17,
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          const Text(
+                            'نبض العائلة',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
