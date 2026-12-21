@@ -390,7 +390,7 @@ class FamilyPulseService {
 
   // ─── Mesh ───────────────────────────────────────────────────
   MeshNetwork? _mesh;
-  StreamSubscription<dynamic>? _meshSub;
+  StreamSubscription<MeshMessage>? _meshSub; // ✅ النوع الصحيح للمكتبة
   bool _meshReady = false;
   bool _internetAvailable = true;
   final Set<String> _seenMeshIds = <String>{};
@@ -416,7 +416,8 @@ class FamilyPulseService {
     _mesh = mesh;
     _meshSub?.cancel();
     try {
-      _meshSub = mesh.messages.listen(
+      // ✅ التصحيح 1: onMessage بدلاً من messages
+      _meshSub = mesh.onMessage.listen(
         _onMeshMessage,
         onError: (e) => debugPrint('[Pulse] mesh stream error: $e'),
       );
@@ -436,21 +437,24 @@ class FamilyPulseService {
     stopFamilyDiscovery();
   }
 
-  void _onMeshMessage(dynamic msg) {
+  void _onMeshMessage(MeshMessage msg) {
     try {
-      final String raw;
-      if (msg is String) {
-        raw = msg;
-      } else if (msg is Map) {
-        raw = (msg['message'] ?? msg['payload'] ?? '').toString();
-      } else {
+      // ✅ التصحيح 2: متغير عادي (غير final) + استخراج آمن
+      String raw = '';
+      try {
+        raw = msg.payload.toString();
+      } catch (_) {
+        raw = msg.toString();
+      }
+      if (raw.isEmpty || raw == 'null') return;
+
+      // إذا كانت الرسالة نصاً عادياً (بعض الإصدارات ترسل string)
+      if (!raw.startsWith('{')) {
         try {
           raw = (msg as dynamic).message.toString();
-        } catch (_) {
-          raw = msg.toString();
-        }
+        } catch (_) {}
       }
-      if (raw.isEmpty) return;
+      if (raw.isEmpty || !raw.startsWith('{')) return;
 
       final data = Map<String, dynamic>.from(jsonDecode(raw) as Map);
 
@@ -476,7 +480,6 @@ class FamilyPulseService {
   ) async {
     final op = (data['op'] ?? '').toString();
 
-    // عمليات لا تحتاج تحقق من العائلة
     if (op == 'family_announce') {
       await _handleFamilyAnnounce(data);
       _meshIncoming.add(data);
@@ -493,7 +496,6 @@ class FamilyPulseService {
       return;
     }
 
-    // باقي العمليات: تحقق من العائلة
     final myFamilyId = await getCurrentFamily();
     if (myFamilyId != null &&
         myFamilyId.isNotEmpty &&
@@ -525,7 +527,8 @@ class FamilyPulseService {
     if (mesh == null || !_meshReady) return false;
     try {
       final msg = jsonEncode(payload);
-      await mesh.sendBroadcast(message: msg);
+      // ✅ التصحيح 3: sendText بدلاً من sendBroadcast
+      await mesh.sendText(msg);
       debugPrint('[Pulse] mesh broadcast sent: ${payload['op']}');
       return true;
     } catch (e) {
@@ -566,7 +569,6 @@ class FamilyPulseService {
       if (fid == null || fid.isEmpty) return;
       await announceFamilyViaMesh();
     });
-    // بث فوري
     unawaited(announceFamilyViaMesh());
   }
 
@@ -599,8 +601,7 @@ class FamilyPulseService {
       _discoveryController
           .add(Map<String, Map<String, dynamic>>.from(_discoveredFamilies));
 
-      debugPrint(
-          '[Pulse] discovered family via Mesh: $inviteCode ($familyName)');
+      debugPrint('[Pulse] discovered family via Mesh: $inviteCode ($familyName)');
     } catch (e) {
       debugPrint('[Pulse] _handleFamilyAnnounce error: $e');
     }
@@ -707,7 +708,6 @@ class FamilyPulseService {
       final updatedGroup = myGroup.copyWith(members: updatedMembers);
       await cacheGroup(updatedGroup);
 
-      // محاولة الرفع إلى Firestore
       try {
         final familyRef = _db.collection('elnaseh_families').doc(myFamilyId);
         final familySnap = await familyRef.get();
@@ -1081,7 +1081,6 @@ class FamilyPulseService {
         return false;
       }
 
-      // تحقق من الكود
       final inviteSnap =
           await _db.collection('elnaseh_family_invites').doc(inviteCode).get();
       if (inviteSnap.exists) {
@@ -1124,7 +1123,6 @@ class FamilyPulseService {
       }
       await cacheGroup(remoteGroup);
 
-      // ترحيل العمليات من localId → docRef.id
       final prefs = await SharedPreferences.getInstance();
       final rawList = prefs.getStringList(_prefsQueue) ?? <String>[];
       final updated = <String>[];
@@ -1299,7 +1297,6 @@ class FamilyPulseService {
       lastPulseAt: now,
     );
 
-    // 1. إنشاء محلي
     final localId = 'local_${now.millisecondsSinceEpoch}_$ownerId';
     final localGroup = FamilyPulseGroup(
       id: localId,
@@ -1316,11 +1313,9 @@ class FamilyPulseService {
     await saveCurrentFamily(localId);
     await cacheGroup(localGroup);
 
-    // 2. إعلان فوري عبر Mesh
     unawaited(announceFamilyViaMesh());
     startFamilyDiscovery();
 
-    // 3. محاولة الرفع إلى Firestore
     try {
       final docRef = _db.collection('elnaseh_families').doc();
       final remoteGroup = FamilyPulseGroup(
@@ -1354,7 +1349,6 @@ class FamilyPulseService {
       _internetAvailable = false;
     }
 
-    // 4. فشل الرفع → طابور
     await _enqueueOp({
       'op': 'create_family',
       'localId': localId,
@@ -1382,7 +1376,6 @@ class FamilyPulseService {
       final code = inviteCode.trim().toUpperCase();
       if (!code.startsWith('FAM-')) return null;
 
-      // 1. حاول Firestore
       try {
         final inviteSnap = await _db
             .collection('elnaseh_family_invites')
@@ -1434,7 +1427,6 @@ class FamilyPulseService {
         _internetAvailable = false;
       }
 
-      // 2. فشل Firestore → ابحث في العائلات المكتشفة عبر Mesh
       final discovered = _discoveredFamilies[code];
       if (discovered != null) {
         final requestId =
@@ -1451,12 +1443,10 @@ class FamilyPulseService {
 
         if (ok) {
           debugPrint('[Pulse] join request sent via Mesh for $code');
-          // انتظر join_accepted عبر Mesh — سيصل قريباً
           return null;
         }
       }
 
-      // 3. فشل كل شيء → طابور
       await _enqueueOp({
         'op': 'join_family',
         'inviteCode': code,
@@ -2443,7 +2433,6 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
       } else if (op == 'location' || op == 'pact') {
         unawaited(_refreshFromCache());
       } else if (op == 'join_accepted') {
-        // ✅ انضممنا عبر Mesh — أعد التحميل
         unawaited(_reloadFamilyAfterJoin());
       }
     });
@@ -2705,7 +2694,6 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        // حالة الاتصال — بلغة بشرية
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
@@ -2737,8 +2725,6 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           ),
         ),
         const SizedBox(height: 12),
-
-        // Heart
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
@@ -2799,8 +2785,6 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           ),
         ),
         const SizedBox(height: 12),
-
-        // Radar
         if (_radar.isNotEmpty) ...[
           Container(
             padding: const EdgeInsets.all(14),
@@ -2869,12 +2853,8 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           ),
           const SizedBox(height: 12),
         ],
-
-        // Members
         _buildMembersCard(g),
         const SizedBox(height: 12),
-
-        // Insights
         if (_insights.isNotEmpty) ...[
           Container(
             padding: const EdgeInsets.all(14),
@@ -2917,12 +2897,8 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           ),
           const SizedBox(height: 12),
         ],
-
-        // Alerts
         _buildAlertsCard(),
         const SizedBox(height: 14),
-
-        // Actions
         _buildActions(),
       ],
     );
@@ -3221,12 +3197,7 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
       _attachFamily(group.id);
       _toast('مرحباً بك في ${group.name}');
     } else {
-      // قد يكون الطلب أُرسل عبر Mesh — ننتظر join_accepted
-      final discovered =
-          FamilyPulseService.instance.discoveredFamilies;
-      // أظهر رسالة مناسبة
       _toast('جاري البحث عن العائلة...');
-      // انتظر قليلاً ثم حاول التحديث
       await Future.delayed(const Duration(seconds: 3));
       if (!mounted) return;
       final fid = await FamilyPulseService.instance.getCurrentFamily();
