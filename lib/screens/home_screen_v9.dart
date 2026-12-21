@@ -3884,7 +3884,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   if (content.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 100),
+                      constraints: const BoxConstraints(maxHeight: 110),
                       child: SingleChildScrollView(
                         child: Text(
                           content,
@@ -3922,7 +3922,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
     if (_likedPostIds.contains(postId)) {
       _showSnack(
-        'إعجابك مسجل مسبقاً ❤️',
+        'إعجابك مسجل مسبقاً',
         backgroundColor: _cardDark,
       );
       return;
@@ -4018,51 +4018,72 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ),
           title: GestureDetector(
             onLongPress: _showAdminLoginDialog,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _buildCircleIcon(
-                  Icons.warning,
-                  _isSosActive ? Colors.greenAccent : Colors.redAccent,
-                  _toggleSos,
-                  label: 'SOS',
-                ),
-                const SizedBox(width: 8),
-                _buildCircleIcon(
-                  Icons.radar,
-                  _accentCyan,
-                  () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const RadarScreen(),
-                      ),
-                    );
-                  },
-                  label: 'الرادار',
-                ),
-                const SizedBox(width: 8),
-                _buildCircleIcon(
-                  Icons.radio,
-                  _isRadioActive ? _accentCyan : _accentBlue,
-                  _openRadioModal,
-                  label: 'الراديو',
-                ),
-                const SizedBox(width: 8),
-                _buildCircleIcon(
-                  Icons.shield_rounded,
-                  const Color(0xFF94A3B8),
-                  () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const HazardShieldScreen(),
-                      ),
-                    );
-                  },
-                  label: 'الدرع',
-                ),
-              ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildCircleIcon(
+                    Icons.warning,
+                    _isSosActive ? Colors.greenAccent : Colors.redAccent,
+                    _toggleSos,
+                    label: 'SOS',
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCircleIcon(
+                    Icons.radar,
+                    _accentCyan,
+                    () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const RadarScreen(),
+                        ),
+                      );
+                    },
+                    label: 'الرادار',
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCircleIcon(
+                    Icons.radio,
+                    _isRadioActive ? _accentCyan : _accentBlue,
+                    _openRadioModal,
+                    label: 'الراديو',
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCircleIcon(
+                    Icons.shield_rounded,
+                    const Color(0xFF94A3B8),
+                    () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const HazardShieldScreen(),
+                        ),
+                      );
+                    },
+                    label: 'الدرع',
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCircleIcon(
+                    Icons.family_restroom,
+                    _accentCyan,
+                    () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => SocialAccountsScreen(
+                            initialAccountId: _userId,
+                            initialAccountName: _userName,
+                          ),
+                        ),
+                      );
+                      await _loadAccountSettings();
+                    },
+                    label: 'نبض العائلة',
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
