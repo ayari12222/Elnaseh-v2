@@ -176,6 +176,7 @@ class ElnasehEntryGate extends StatefulWidget {
 
 class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   bool _meshStarted = false;
+  bool _activationStarted = false;
 
   @override
   void initState() {
@@ -208,8 +209,10 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
       'deviceLockId': account.deviceLockId,
       'pinHash': account.pinHash,
       'pinSalt': account.pinSalt,
-      'createdAt': account.createdAt.toIso8601String(),
-      'updatedAt': account.updatedAt.toIso8601String(),
+      'createdAt':
+          (account.createdAt ?? DateTime.now()).toIso8601String(),
+      'updatedAt':
+          (account.updatedAt ?? DateTime.now()).toIso8601String(),
     };
     return model_acc.UserAccount.fromJson(jsonEncode(map));
   }
@@ -220,12 +223,12 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     unawaited(FamilyPulseService.instance.flushPendingOps());
 
     if (!_meshStarted) {
-      _meshStarted = true;
       try {
         await meshNetwork.start(
           userId: account.userId,
           userName: account.displayName,
         );
+        _meshStarted = true;
         _meshActiveForShield = true;
       } catch (e) {
         debugPrint('Mesh start error: $e');
@@ -246,9 +249,12 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   Widget build(BuildContext context) {
     return AccountGateScreen(
       onAuthenticatedBuilder: (account) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          unawaited(_activateAccount(account));
-        });
+        if (!_activationStarted) {
+          _activationStarted = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            unawaited(_activateAccount(account));
+          });
+        }
         return const Scaffold(
           backgroundColor: Color(0xFF121212),
           body: Center(
