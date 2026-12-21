@@ -8,7 +8,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'services/account_service.dart' hide UserAccount;
@@ -36,6 +38,9 @@ class PulseMember {
   final double? lat;
   final double? lng;
   final double? accuracy;
+  final double? speed;
+  final double? heading;
+  final double? altitude;
   final int? battery;
   final DateTime? lastSeen;
   final DateTime? lastPulseAt;
@@ -48,6 +53,9 @@ class PulseMember {
     this.lat,
     this.lng,
     this.accuracy,
+    this.speed,
+    this.heading,
+    this.altitude,
     this.battery,
     this.lastSeen,
     this.lastPulseAt,
@@ -66,6 +74,9 @@ class PulseMember {
         'lat': lat,
         'lng': lng,
         'accuracy': accuracy,
+        'speed': speed,
+        'heading': heading,
+        'altitude': altitude,
         'battery': battery,
         'lastSeen': forCache
             ? lastSeen?.millisecondsSinceEpoch
@@ -83,6 +94,9 @@ class PulseMember {
         lat: (j['lat'] as num?)?.toDouble(),
         lng: (j['lng'] as num?)?.toDouble(),
         accuracy: (j['accuracy'] as num?)?.toDouble(),
+        speed: (j['speed'] as num?)?.toDouble(),
+        heading: (j['heading'] as num?)?.toDouble(),
+        altitude: (j['altitude'] as num?)?.toDouble(),
         battery: (j['battery'] as num?)?.toInt(),
         lastSeen: _parseDate(j['lastSeen']),
         lastPulseAt: _parseDate(j['lastPulseAt']),
@@ -95,6 +109,9 @@ class PulseMember {
     double? lat,
     double? lng,
     double? accuracy,
+    double? speed,
+    double? heading,
+    double? altitude,
     int? battery,
     DateTime? lastSeen,
     DateTime? lastPulseAt,
@@ -107,6 +124,9 @@ class PulseMember {
         lat: lat ?? this.lat,
         lng: lng ?? this.lng,
         accuracy: accuracy ?? this.accuracy,
+        speed: speed ?? this.speed,
+        heading: heading ?? this.heading,
+        altitude: altitude ?? this.altitude,
         battery: battery ?? this.battery,
         lastSeen: lastSeen ?? this.lastSeen,
         lastPulseAt: lastPulseAt ?? this.lastPulseAt,
@@ -358,6 +378,8 @@ class RadarEntry {
   final String direction;
   final double lat;
   final double lng;
+  final double? accuracy;
+  final double? speed;
 
   const RadarEntry({
     required this.id,
@@ -368,11 +390,21 @@ class RadarEntry {
     required this.direction,
     required this.lat,
     required this.lng,
+    this.accuracy,
+    this.speed,
   });
+
+  String get distanceText {
+    if (distanceKm < 1.0) {
+      final meters = distanceKm * 1000;
+      return '${meters.toStringAsFixed(0)} م';
+    }
+    return '${distanceKm.toStringAsFixed(2)} كم';
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════
-// Service (Hybrid: Firebase + Mesh + Offline Queue)
+// Service
 // ═══════════════════════════════════════════════════════════════
 
 class FamilyPulseService {
@@ -390,7 +422,6 @@ class FamilyPulseService {
   Timer? _discoveryTimer;
   bool _flushing = false;
 
-  // ─── Mesh ───────────────────────────────────────────────────
   MeshNetwork? _mesh;
   StreamSubscription<MeshMessage>? _meshSub;
   bool _meshReady = false;
@@ -399,7 +430,6 @@ class FamilyPulseService {
   final StreamController<Map<String, dynamic>> _meshIncoming =
       StreamController<Map<String, dynamic>>.broadcast();
 
-  // ─── Discovery ──────────────────────────────────────────────
   final Map<String, Map<String, dynamic>> _discoveredFamilies = {};
   final StreamController<Map<String, Map<String, dynamic>>>
       _discoveryController = StreamController.broadcast();
@@ -412,7 +442,6 @@ class FamilyPulseService {
   bool get isInternetAvailable => _internetAvailable;
   MeshNetwork? get mesh => _mesh;
 
-  // ─── Helper: قراءة معرّف المستخدم من AccountService ─────────
   String _currentUserId() {
     final account = AccountService.instance.currentAccount;
     if (account != null && account.userId.trim().isNotEmpty) {
@@ -437,8 +466,6 @@ class FamilyPulseService {
     return 'عضو';
   }
 
-  // ─── Mesh lifecycle ─────────────────────────────────────────
-
   void bindMeshNetwork(MeshNetwork mesh) {
     _mesh = mesh;
     _meshSub?.cancel();
@@ -451,7 +478,6 @@ class FamilyPulseService {
       debugPrint('[Pulse] mesh listen error: $e');
     }
     _meshReady = true;
-    debugPrint('[Pulse] Mesh bound successfully');
     startFamilyDiscovery();
   }
 
@@ -525,7 +551,6 @@ class FamilyPulseService {
         myFamilyId.isNotEmpty &&
         incomingFamilyId.isNotEmpty &&
         incomingFamilyId != myFamilyId) {
-      debugPrint('[Pulse] ignoring mesh msg from other family');
       return;
     }
 
@@ -540,7 +565,7 @@ class FamilyPulseService {
         await _handleIncomingPact(data);
         break;
       default:
-        debugPrint('[Pulse] unknown mesh op: $op');
+        break;
     }
 
     _meshIncoming.add(data);
@@ -552,15 +577,12 @@ class FamilyPulseService {
     try {
       final msg = jsonEncode(payload);
       await mesh.sendText(msg);
-      debugPrint('[Pulse] mesh broadcast sent: ${payload['op']}');
       return true;
     } catch (e) {
       debugPrint('[Pulse] mesh broadcast error: $e');
       return false;
     }
   }
-
-  // ─── Discovery ──────────────────────────────────────────────
 
   Future<void> announceFamilyViaMesh() async {
     final fid = await getCurrentFamily();
@@ -581,8 +603,7 @@ class FamilyPulseService {
       'createdAt': group.createdAt.millisecondsSinceEpoch,
     };
 
-    final ok = await _broadcastViaMesh(payload);
-    debugPrint('[Pulse] family announced via Mesh: ${group.inviteCode} ($ok)');
+    await _broadcastViaMesh(payload);
   }
 
   void startFamilyDiscovery() {
@@ -623,14 +644,10 @@ class FamilyPulseService {
 
       _discoveryController
           .add(Map<String, Map<String, dynamic>>.from(_discoveredFamilies));
-
-      debugPrint('[Pulse] discovered family via Mesh: $inviteCode ($familyName)');
     } catch (e) {
       debugPrint('[Pulse] _handleFamilyAnnounce error: $e');
     }
   }
-
-  // ─── Mesh incoming handlers ─────────────────────────────────
 
   Future<void> _handleIncomingAlert(Map<String, dynamic> data) async {
     final familyId = (data['familyId'] ?? '').toString();
@@ -675,6 +692,7 @@ class FamilyPulseService {
       lat,
       lng,
       accuracy: (data['accuracy'] as num?)?.toDouble(),
+      speed: (data['speed'] as num?)?.toDouble(),
       battery: (data['battery'] as num?)?.toInt(),
     );
   }
@@ -697,9 +715,7 @@ class FamilyPulseService {
       if (myFamilyId == null || myFamilyId.isEmpty) return;
 
       final myGroup = await getCachedGroup(myFamilyId);
-      if (myGroup == null) return;
-
-      if (myGroup.inviteCode != code) return;
+      if (myGroup == null || myGroup.inviteCode != code) return;
 
       if (myGroup.members.any((m) => m.id == memberId)) {
         await _broadcastViaMesh({
@@ -728,8 +744,7 @@ class FamilyPulseService {
         lastPulseAt: DateTime.now(),
       );
       final updatedMembers = [...myGroup.members, newMember];
-      final updatedGroup = myGroup.copyWith(members: updatedMembers);
-      await cacheGroup(updatedGroup);
+      await cacheGroup(myGroup.copyWith(members: updatedMembers));
 
       try {
         final familyRef = _db.collection('elnaseh_families').doc(myFamilyId);
@@ -738,10 +753,8 @@ class FamilyPulseService {
           await familyRef.update({
             'members': updatedMembers.map((m) => m.toJson()).toList(),
           });
-          debugPrint('[Pulse] member added to Firestore: $memberId');
         }
-      } catch (e) {
-        debugPrint('[Pulse] could not update Firestore: $e');
+      } catch (_) {
         await _enqueueOp({
           'op': 'add_member',
           'familyId': myFamilyId,
@@ -762,8 +775,6 @@ class FamilyPulseService {
         'ownerName': myGroup.ownerName,
         'ownerId': myGroup.ownerId,
       });
-
-      debugPrint('[Pulse] member joined via Mesh: $memberId ($memberName)');
     } catch (e) {
       debugPrint('[Pulse] _handleIncomingJoinRequest error: $e');
     }
@@ -780,11 +791,9 @@ class FamilyPulseService {
 
       if (familyId.isEmpty || memberId.isEmpty) return;
 
-      // ✅ استخدم AccountService بدلاً من FirebaseAuth
       final currentUserId = _currentUserId();
       if (currentUserId.isEmpty ||
           currentUserId.toUpperCase() != memberId.toUpperCase()) {
-        debugPrint('[Pulse] join_accepted for another member: $memberId');
         return;
       }
 
@@ -800,50 +809,46 @@ class FamilyPulseService {
 
       final existing = await getCachedGroup(familyId);
       if (existing != null) {
-        final alreadyIn = existing.members.any((m) => m.id == memberId);
-        if (!alreadyIn) {
-          final updatedMembers = [...existing.members, me];
-          await cacheGroup(existing.copyWith(members: updatedMembers));
+        if (!existing.members.any((m) => m.id == memberId)) {
+          await cacheGroup(
+            existing.copyWith(members: [...existing.members, me]),
+          );
         }
       } else {
-        final localGroup = FamilyPulseGroup(
-          id: familyId,
-          name: familyName.isEmpty ? 'عائلة' : familyName,
-          ownerId: ownerId,
-          ownerName: ownerName.isEmpty ? 'المالك' : ownerName,
-          inviteCode: inviteCode,
-          createdAt: now,
-          members: [me],
-          settings: const FamilyPulseSettings(),
-          lastPulseAt: now,
+        await cacheGroup(
+          FamilyPulseGroup(
+            id: familyId,
+            name: familyName.isEmpty ? 'عائلة' : familyName,
+            ownerId: ownerId,
+            ownerName: ownerName.isEmpty ? 'المالك' : ownerName,
+            inviteCode: inviteCode,
+            createdAt: now,
+            members: [me],
+            settings: const FamilyPulseSettings(),
+            lastPulseAt: now,
+          ),
         );
-        await cacheGroup(localGroup);
       }
 
       await saveCurrentFamily(familyId);
-
       await _enqueueOp({
         'op': 'sync_membership',
         'familyId': familyId,
         'memberId': memberId,
         'inviteCode': inviteCode,
       });
-
-      debugPrint('[Pulse] joined family via Mesh: $familyId');
     } catch (e) {
       debugPrint('[Pulse] _handleIncomingJoinAccepted error: $e');
     }
   }
 
-  Future<void> _markMemberSosInCache(
-      String familyId, String memberId) async {
+  Future<void> _markMemberSosInCache(String familyId, String memberId) async {
     try {
       final cached = await getCachedGroup(familyId);
       if (cached == null) return;
-      final members = cached.members.map((m) {
-        if (m.id == memberId) return m.copyWith(status: 'sos');
-        return m;
-      }).toList();
+      final members = cached.members
+          .map((m) => m.id == memberId ? m.copyWith(status: 'sos') : m)
+          .toList();
       await cacheGroup(cached.copyWith(members: members));
     } catch (_) {}
   }
@@ -854,6 +859,7 @@ class FamilyPulseService {
     double lat,
     double lng, {
     double? accuracy,
+    double? speed,
     int? battery,
   }) async {
     try {
@@ -865,6 +871,7 @@ class FamilyPulseService {
             lat: lat,
             lng: lng,
             accuracy: accuracy,
+            speed: speed,
             battery: battery,
             lastSeen: DateTime.now(),
             lastPulseAt: DateTime.now(),
@@ -883,27 +890,25 @@ class FamilyPulseService {
       final pact = cached.pact;
       final signed = List<String>.from(pact?.signedBy ?? const []);
       if (!signed.contains(memberId)) signed.add(memberId);
-      final updatedPact = FamilyPact(
-        text: pact?.text ??
-            'نحن عائلة، نحمي بعضنا، ونستجيب لأي نداء استغاثة.',
-        signedBy: signed,
-        updatedAt: DateTime.now(),
+      await cacheGroup(
+        cached.copyWith(
+          pact: FamilyPact(
+            text: pact?.text ??
+                'نحن عائلة، نحمي بعضنا، ونستجيب لأي نداء استغاثة.',
+            signedBy: signed,
+            updatedAt: DateTime.now(),
+          ),
+        ),
       );
-      await cacheGroup(cached.copyWith(pact: updatedPact));
     } catch (_) {}
   }
-
-  // ─── Health ─────────────────────────────────────────────────
 
   Future<bool> _checkInternet() async {
     try {
       await _db
           .collection('_health_check')
           .doc('ping')
-          .set(
-            {'ts': FieldValue.serverTimestamp()},
-            SetOptions(merge: true),
-          )
+          .set({'ts': FieldValue.serverTimestamp()}, SetOptions(merge: true))
           .timeout(const Duration(seconds: 3));
       _internetAvailable = true;
       return true;
@@ -917,7 +922,6 @@ class FamilyPulseService {
     _healthTimer?.cancel();
     _healthTimer = Timer.periodic(const Duration(seconds: 60), (_) async {
       final online = await _checkInternet();
-      debugPrint('[Pulse] health: internet=$online mesh=$_meshReady');
       if (online) unawaited(flushPendingOps());
     });
   }
@@ -926,8 +930,6 @@ class FamilyPulseService {
     _healthTimer?.cancel();
     _healthTimer = null;
   }
-
-  // ─── SharedPreferences ──────────────────────────────────────
 
   Future<void> saveCurrentFamily(String familyId) async {
     final prefs = await SharedPreferences.getInstance();
@@ -1003,8 +1005,6 @@ class FamilyPulseService {
     }
   }
 
-  // ─── Queue ──────────────────────────────────────────────────
-
   Future<void> _enqueueOp(Map<String, dynamic> op) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -1028,7 +1028,6 @@ class FamilyPulseService {
           final op = Map<String, dynamic>.from(jsonDecode(raw) as Map);
           final opType = (op['op'] ?? '').toString();
           final familyId = (op['familyId'] ?? '').toString();
-
           bool sent = false;
 
           try {
@@ -1061,6 +1060,7 @@ class FamilyPulseService {
                 lat: lat,
                 lng: lng,
                 accuracy: (op['accuracy'] as num?)?.toDouble(),
+                speed: (op['speed'] as num?)?.toDouble(),
                 battery: (op['battery'] as num?)?.toInt(),
                 queueOnFail: false,
                 allowMesh: false,
@@ -1109,8 +1109,7 @@ class FamilyPulseService {
       final inviteSnap =
           await _db.collection('elnaseh_family_invites').doc(inviteCode).get();
       if (inviteSnap.exists) {
-        final newCode = _generateInviteCode();
-        op['inviteCode'] = newCode;
+        op['inviteCode'] = _generateInviteCode();
         await _enqueueOp(op);
         return false;
       }
@@ -1143,9 +1142,7 @@ class FamilyPulseService {
       }).timeout(const Duration(seconds: 5));
 
       final currentFid = await getCurrentFamily();
-      if (currentFid == localId) {
-        await saveCurrentFamily(docRef.id);
-      }
+      if (currentFid == localId) await saveCurrentFamily(docRef.id);
       await cacheGroup(remoteGroup);
 
       final prefs = await SharedPreferences.getInstance();
@@ -1156,21 +1153,16 @@ class FamilyPulseService {
           final o = Map<String, dynamic>.from(jsonDecode(raw) as Map);
           if ((o['familyId'] ?? '').toString() == localId) {
             o['familyId'] = docRef.id;
-            updated.add(jsonEncode(o));
-          } else {
-            updated.add(raw);
           }
+          updated.add(jsonEncode(o));
         } catch (_) {
           updated.add(raw);
         }
       }
       await prefs.setStringList(_prefsQueue, updated);
-
-      final prefs2 = await SharedPreferences.getInstance();
-      await prefs2.remove(_groupCacheKey(localId));
+      await prefs.remove(_groupCacheKey(localId));
 
       _internetAvailable = true;
-      debugPrint('[Pulse] deferred family uploaded: ${docRef.id}');
       return true;
     } catch (e) {
       debugPrint('[Pulse] _flushCreateFamily error: $e');
@@ -1195,17 +1187,19 @@ class FamilyPulseService {
       );
       if (current.members.any((m) => m.id == memberId)) return true;
 
-      final newMember = PulseMember(
-        id: memberId,
-        name: memberName,
-        role: 'member',
-        status: 'safe',
-        lat: (op['lat'] as num?)?.toDouble(),
-        lng: (op['lng'] as num?)?.toDouble(),
-        lastSeen: DateTime.now(),
-        lastPulseAt: DateTime.now(),
-      );
-      final updatedMembers = [...current.members, newMember];
+      final updatedMembers = [
+        ...current.members,
+        PulseMember(
+          id: memberId,
+          name: memberName,
+          role: 'member',
+          status: 'safe',
+          lat: (op['lat'] as num?)?.toDouble(),
+          lng: (op['lng'] as num?)?.toDouble(),
+          lastSeen: DateTime.now(),
+          lastPulseAt: DateTime.now(),
+        ),
+      ];
       await familyRef.update({
         'members': updatedMembers.map((m) => m.toJson()).toList(),
       });
@@ -1268,17 +1262,19 @@ class FamilyPulseService {
         return true;
       }
 
-      final newMember = PulseMember(
-        id: memberId,
-        name: memberName,
-        role: 'member',
-        status: 'safe',
-        lat: (op['lat'] as num?)?.toDouble(),
-        lng: (op['lng'] as num?)?.toDouble(),
-        lastSeen: DateTime.now(),
-        lastPulseAt: DateTime.now(),
-      );
-      final updatedMembers = [...current.members, newMember];
+      final updatedMembers = [
+        ...current.members,
+        PulseMember(
+          id: memberId,
+          name: memberName,
+          role: 'member',
+          status: 'safe',
+          lat: (op['lat'] as num?)?.toDouble(),
+          lng: (op['lng'] as num?)?.toDouble(),
+          lastSeen: DateTime.now(),
+          lastPulseAt: DateTime.now(),
+        ),
+      ];
       await familyRef.update({
         'members': updatedMembers.map((m) => m.toJson()).toList(),
       });
@@ -1291,8 +1287,6 @@ class FamilyPulseService {
       return false;
     }
   }
-
-  // ─── Family management ──────────────────────────────────────
 
   static String _generateInviteCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1412,8 +1406,8 @@ class FamilyPulseService {
           if (familyId.isEmpty) return null;
 
           final familyRef = _db.collection('elnaseh_families').doc(familyId);
-          final familySnap = await familyRef.get()
-              .timeout(const Duration(seconds: 5));
+          final familySnap =
+              await familyRef.get().timeout(const Duration(seconds: 5));
           if (!familySnap.exists) return null;
 
           final current = FamilyPulseGroup.fromJson(
@@ -1427,17 +1421,19 @@ class FamilyPulseService {
             return current;
           }
 
-          final newMember = PulseMember(
-            id: memberId,
-            name: memberName,
-            role: 'member',
-            status: 'safe',
-            lat: lat,
-            lng: lng,
-            lastSeen: DateTime.now(),
-            lastPulseAt: DateTime.now(),
-          );
-          final updatedMembers = [...current.members, newMember];
+          final updatedMembers = [
+            ...current.members,
+            PulseMember(
+              id: memberId,
+              name: memberName,
+              role: 'member',
+              status: 'safe',
+              lat: lat,
+              lng: lng,
+              lastSeen: DateTime.now(),
+              lastPulseAt: DateTime.now(),
+            ),
+          ];
           await familyRef.update({
             'members': updatedMembers.map((m) => m.toJson()).toList(),
           });
@@ -1452,24 +1448,17 @@ class FamilyPulseService {
         _internetAvailable = false;
       }
 
-      final discovered = _discoveredFamilies[code];
-      if (discovered != null) {
-        final requestId =
-            '${DateTime.now().millisecondsSinceEpoch}_join_$memberId';
+      if (_discoveredFamilies[code] != null) {
         final ok = await _broadcastViaMesh({
           'op': 'join_request',
-          'id': requestId,
+          'id': '${DateTime.now().millisecondsSinceEpoch}_join_$memberId',
           'inviteCode': code,
           'memberId': memberId,
           'memberName': memberName,
           'lat': lat,
           'lng': lng,
         });
-
-        if (ok) {
-          debugPrint('[Pulse] join request sent via Mesh for $code');
-          return null;
-        }
+        if (ok) return null;
       }
 
       await _enqueueOp({
@@ -1480,7 +1469,6 @@ class FamilyPulseService {
         'lat': lat,
         'lng': lng,
       });
-
       return null;
     } catch (e) {
       debugPrint('[Pulse] joinFamily error: $e');
@@ -1503,14 +1491,15 @@ class FamilyPulseService {
     });
   }
 
-  // ─── Location ───────────────────────────────────────────────
-
   Future<void> updateMemberLocation({
     required String familyId,
     required String memberId,
     required double lat,
     required double lng,
     double? accuracy,
+    double? speed,
+    double? heading,
+    double? altitude,
     int? battery,
     bool queueOnFail = true,
     bool allowMesh = true,
@@ -1523,6 +1512,9 @@ class FamilyPulseService {
       'lat': lat,
       'lng': lng,
       'accuracy': accuracy,
+      'speed': speed,
+      'heading': heading,
+      'altitude': altitude,
       'battery': battery,
     };
 
@@ -1543,6 +1535,9 @@ class FamilyPulseService {
           lat: lat,
           lng: lng,
           accuracy: accuracy,
+          speed: speed,
+          heading: heading,
+          altitude: altitude,
           battery: battery,
           lastSeen: DateTime.now(),
           lastPulseAt: DateTime.now(),
@@ -1569,38 +1564,36 @@ class FamilyPulseService {
           lat,
           lng,
           accuracy: accuracy,
+          speed: speed,
           battery: battery,
         );
-        debugPrint('[Pulse] location sent via Mesh');
         return;
       }
     }
 
-    if (!firestoreOk && queueOnFail) {
-      await _enqueueOp(payload);
-    }
-
+    if (!firestoreOk && queueOnFail) await _enqueueOp(payload);
     if (firestoreOk) unawaited(flushPendingOps());
   }
 
   void startPulse({
     required String familyId,
     required String memberId,
-    required Future<Map<String, double>?> Function() getLocation,
+    required Future<Position?> Function() getPosition,
   }) {
     _pulseTimer?.cancel();
-    _pulseTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+    _pulseTimer = Timer.periodic(const Duration(seconds: 25), (_) async {
       try {
-        final loc = await getLocation();
-        if (loc == null) return;
-        final lat = loc['lat'];
-        final lng = loc['lng'];
-        if (lat == null || lng == null) return;
+        final pos = await getPosition();
+        if (pos == null) return;
         await updateMemberLocation(
           familyId: familyId,
           memberId: memberId,
-          lat: lat,
-          lng: lng,
+          lat: pos.latitude,
+          lng: pos.longitude,
+          accuracy: pos.accuracy,
+          speed: pos.speed,
+          heading: pos.heading,
+          altitude: pos.altitude,
         );
       } catch (_) {}
     });
@@ -1610,8 +1603,6 @@ class FamilyPulseService {
     _pulseTimer?.cancel();
     _pulseTimer = null;
   }
-
-  // ─── Geo helpers ────────────────────────────────────────────
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
     const r = 6371.0;
@@ -1682,13 +1673,13 @@ class FamilyPulseService {
         direction: _directionFromBearing(bearing),
         lat: m.lat!,
         lng: m.lng!,
+        accuracy: m.accuracy,
+        speed: m.speed,
       ));
     }
     list.sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
     return list;
   }
-
-  // ─── Alerts ─────────────────────────────────────────────────
 
   Future<void> sendFamilyAlert({
     required String familyId,
@@ -1790,20 +1781,15 @@ class FamilyPulseService {
           viaMesh: true,
         );
         final cached = await getCachedAlerts(familyId);
-        final updated = [alert, ...cached].take(30).toList();
-        await cacheAlerts(familyId, updated);
+        await cacheAlerts(familyId, [alert, ...cached].take(30).toList());
         if (kind == 'SOS' || kind == 'FALL' || kind == 'DDM') {
           await _markMemberSosInCache(familyId, fromId);
         }
-        debugPrint('[Pulse] alert sent via Mesh');
         return;
       }
     }
 
-    if (!firestoreOk && queueOnFail) {
-      await _enqueueOp(payload);
-    }
-
+    if (!firestoreOk && queueOnFail) await _enqueueOp(payload);
     if (firestoreOk) unawaited(flushPendingOps());
   }
 
@@ -1871,12 +1857,12 @@ class FamilyPulseService {
     required String responderId,
   }) async {
     try {
-      final ref = _db
+      await _db
           .collection('elnaseh_families')
           .doc(familyId)
           .collection('alerts')
-          .doc(alertId);
-      await ref.update({
+          .doc(alertId)
+          .update({
         'responders': FieldValue.arrayUnion([responderId]),
       });
     } catch (e) {
@@ -1918,8 +1904,7 @@ class FamilyPulseService {
         final snap = await tx.get(ref);
         if (!snap.exists) return;
         final data = Map<String, dynamic>.from(snap.data()!);
-        final ownerId = (data['ownerId'] ?? '').toString();
-        if (ownerId == memberId) {
+        if ((data['ownerId'] ?? '').toString() == memberId) {
           tx.delete(ref);
           return;
         }
@@ -1988,9 +1973,7 @@ class FamilyPulseService {
       }
     }
 
-    if (!firestoreOk && queueOnFail) {
-      await _enqueueOp(payload);
-    }
+    if (!firestoreOk && queueOnFail) await _enqueueOp(payload);
   }
 
   Future<List<String>> analyzeFamilyHealth({
@@ -2193,7 +2176,13 @@ class _PulseHeartState extends State<PulseHeart>
 class FamilyRadar extends StatefulWidget {
   final List<RadarEntry> entries;
   final double size;
-  const FamilyRadar({super.key, required this.entries, this.size = 264});
+  final double heading;
+  const FamilyRadar({
+    super.key,
+    required this.entries,
+    this.size = 264,
+    this.heading = 0,
+  });
 
   @override
   State<FamilyRadar> createState() => _FamilyRadarState();
@@ -2229,6 +2218,7 @@ class _FamilyRadarState extends State<FamilyRadar>
           painter: _RadarPainter(
             entries: widget.entries,
             sweepAngle: _sweepCtrl.value * math.pi * 2,
+            heading: widget.heading,
           ),
           child: const SizedBox.expand(),
         ),
@@ -2240,7 +2230,12 @@ class _FamilyRadarState extends State<FamilyRadar>
 class _RadarPainter extends CustomPainter {
   final List<RadarEntry> entries;
   final double sweepAngle;
-  _RadarPainter({required this.entries, required this.sweepAngle});
+  final double heading;
+  _RadarPainter({
+    required this.entries,
+    required this.sweepAngle,
+    required this.heading,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2293,10 +2288,11 @@ class _RadarPainter extends CustomPainter {
       );
     }
 
-    _drawLabel(canvas, center, radius, 'ش', -math.pi / 2);
-    _drawLabel(canvas, center, radius, 'ج', math.pi / 2);
-    _drawLabel(canvas, center, radius, 'ق', 0);
-    _drawLabel(canvas, center, radius, 'غ', math.pi);
+    final headingRad = heading * math.pi / 180.0;
+    _drawLabel(canvas, center, radius, 'ش', -math.pi / 2 - headingRad);
+    _drawLabel(canvas, center, radius, 'ج', math.pi / 2 - headingRad);
+    _drawLabel(canvas, center, radius, 'ق', -headingRad);
+    _drawLabel(canvas, center, radius, 'غ', math.pi - headingRad);
 
     canvas.drawCircle(center, 7, Paint()..color = const Color(0xFF22D3EE));
     canvas.drawCircle(
@@ -2312,8 +2308,12 @@ class _RadarPainter extends CustomPainter {
     final maxDist =
         entries.map((e) => e.distanceKm).reduce(math.max).clamp(0.001, 9999);
     for (final e in entries) {
+      if (e.distanceKm < 0.005) {
+        canvas.drawCircle(center, 4, Paint()..color = const Color(0xFF22C55E));
+        continue;
+      }
       final norm = (e.distanceKm / maxDist).clamp(0.12, 1.0);
-      final angle = (e.bearing - 90) * math.pi / 180;
+      final angle = (e.bearing - 90 - heading) * math.pi / 180;
       final r = radius * 0.86 * norm;
       final x = center.dx + r * math.cos(angle);
       final y = center.dy + r * math.sin(angle);
@@ -2371,8 +2371,14 @@ class _RadarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _RadarPainter old) =>
-      old.entries != entries || old.sweepAngle != sweepAngle;
+      old.entries != entries ||
+      old.sweepAngle != sweepAngle ||
+      old.heading != heading;
 }
+
+// ═══════════════════════════════════════════════════════════════
+// Screen
+// ═══════════════════════════════════════════════════════════════
 
 class FamilyPulseScreen extends StatefulWidget {
   const FamilyPulseScreen({super.key});
@@ -2397,6 +2403,8 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
   StreamSubscription<FamilyPulseGroup?>? _familySub;
   StreamSubscription<List<FamilyPulseAlert>>? _alertsSub;
   StreamSubscription<Map<String, dynamic>>? _meshIncomingSub;
+  StreamSubscription<MagnetometerEvent>? _magSub;
+
   FamilyPulseGroup? _group;
   List<FamilyPulseAlert> _alerts = [];
   List<RadarEntry> _radar = [];
@@ -2404,25 +2412,33 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
   int _pendingOps = 0;
 
   bool _loading = true;
+  bool _geocodingBusy = false;
+
+  Position? _myPosition;
+  String _myAddress = 'جاري تحديد المكان...';
+  String _myCoordsText = '';
+  double _myAccuracy = 0;
+  double _myHeading = 0;
 
   @override
   void initState() {
     super.initState();
     unawaited(_init());
     _listenMeshIncoming();
+    _startCompass();
   }
 
   Future<void> _init() async {
-    // ✅ استخدم AccountService بدلاً من FirebaseAuth
     final account = AccountService.instance.currentAccount;
     if (account != null) {
-      _memberId = (account.userId ?? '').toString().trim().toUpperCase();
-      _memberName = (account.displayName ?? '').toString().trim();
+      _memberId = account.userId.trim().toUpperCase();
+      _memberName = account.displayName.trim();
       if (_memberName.isEmpty) _memberName = 'عضو';
     } else {
       final user = FirebaseAuth.instance.currentUser;
       _memberId = (user?.uid ?? 'USER').toUpperCase();
-      _memberName = user?.displayName ?? 'مستخدم';
+      _memberName = (user?.displayName ?? 'مستخدم').trim();
+      if (_memberName.isEmpty) _memberName = 'مستخدم';
     }
 
     if (_memberId.isEmpty || _memberId == 'USER') {
@@ -2451,6 +2467,8 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
         });
       }
       _attachFamily(fid);
+      unawaited(_updateMyAddress());
+      unawaited(_pushMyLocationNow());
       unawaited(_syncQueue());
     } else if (mounted) {
       setState(() {
@@ -2458,6 +2476,103 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
         _loading = false;
       });
     }
+  }
+
+  void _startCompass() {
+    _magSub?.cancel();
+    _magSub = magnetometerEventStream().listen((event) {
+      if (!mounted) return;
+      final angle = math.atan2(event.y, event.x) * 180 / math.pi;
+      final heading = (angle + 360) % 360;
+      if ((heading - _myHeading).abs() >= 3.0) {
+        setState(() => _myHeading = heading);
+      }
+    });
+  }
+
+  Future<Position?> _getCurrentPosition() async {
+    try {
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        return null;
+      }
+
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return null;
+
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null && last.accuracy < 50) return last;
+
+      return await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.bestForNavigation,
+        timeLimit: const Duration(seconds: 15),
+      );
+    } catch (_) {
+      try {
+        return await Geolocator.getLastKnownPosition();
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+
+  Future<void> _updateMyAddress() async {
+    if (_geocodingBusy) return;
+    _geocodingBusy = true;
+    try {
+      final pos = await _getCurrentPosition();
+      if (pos == null || !mounted) return;
+      _myPosition = pos;
+      _myAccuracy = pos.accuracy;
+
+      setState(() {
+        _myCoordsText =
+            '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)}';
+      });
+
+      try {
+        final placemarks =
+            await placemarkFromCoordinates(pos.latitude, pos.longitude);
+        if (placemarks.isNotEmpty && mounted) {
+          final p = placemarks.first;
+          final parts = <String>[
+            if ((p.locality ?? '').isNotEmpty) p.locality!,
+            if ((p.subLocality ?? '').isNotEmpty) p.subLocality!,
+            if ((p.administrativeArea ?? '').isNotEmpty) p.administrativeArea!,
+          ];
+          setState(() {
+            _myAddress = parts.isEmpty ? 'موقع غير معروف' : parts.join('، ');
+          });
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _myAddress = 'الإحداثيات متاحة (اسم المدينة يحتاج إنترنت)';
+          });
+        }
+      }
+    } finally {
+      _geocodingBusy = false;
+    }
+  }
+
+  Future<void> _pushMyLocationNow() async {
+    if (_familyId == null) return;
+    final pos = await _getCurrentPosition();
+    if (pos == null) return;
+    _myPosition = pos;
+    await FamilyPulseService.instance.updateMemberLocation(
+      familyId: _familyId!,
+      memberId: _memberId,
+      lat: pos.latitude,
+      lng: pos.longitude,
+      accuracy: pos.accuracy,
+      speed: pos.speed,
+      heading: pos.heading,
+      altitude: pos.altitude,
+    );
+    await _refreshRadar();
   }
 
   void _listenMeshIncoming() {
@@ -2530,9 +2645,8 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
     }, onError: (e) {
       debugPrint('[Pulse] family stream error: $e');
     });
-    _alertsSub = FamilyPulseService.instance
-        .streamAlerts(familyId)
-        .listen((list) {
+    _alertsSub =
+        FamilyPulseService.instance.streamAlerts(familyId).listen((list) {
       if (!mounted) return;
       setState(() => _alerts = list);
     }, onError: (e) {
@@ -2541,44 +2655,23 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
     FamilyPulseService.instance.startPulse(
       familyId: familyId,
       memberId: _memberId,
-      getLocation: _getCurrentLocation,
+      getPosition: _getCurrentPosition,
     );
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<Map<String, double>?> _getCurrentLocation() async {
-    try {
-      final perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied ||
-          perm == LocationPermission.deniedForever) {
-        return null;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 5),
-      );
-      return {'lat': pos.latitude, 'lng': pos.longitude};
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _refreshRadar() async {
     if (_familyId == null) return;
-    final loc = await _getCurrentLocation();
+    final pos = _myPosition ?? await _getCurrentPosition();
     final insights = await FamilyPulseService.instance
         .analyzeFamilyHealth(familyId: _familyId!);
     List<RadarEntry> list = _radar;
-    if (loc != null) {
-      final lat = loc['lat'];
-      final lng = loc['lng'];
-      if (lat != null && lng != null) {
-        list = await FamilyPulseService.instance.getRadar(
-          familyId: _familyId!,
-          myLat: lat,
-          myLng: lng,
-        );
-      }
+    if (pos != null) {
+      list = await FamilyPulseService.instance.getRadar(
+        familyId: _familyId!,
+        myLat: pos.latitude,
+        myLng: pos.longitude,
+      );
     }
     final pending = await FamilyPulseService.instance.getPendingOpsCount();
     if (!mounted) return;
@@ -2594,6 +2687,7 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
     _meshIncomingSub?.cancel();
     _familySub?.cancel();
     _alertsSub?.cancel();
+    _magSub?.cancel();
     FamilyPulseService.instance.stopPulse();
     super.dispose();
   }
@@ -2619,6 +2713,16 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
                 onPressed: () async {
                   await _syncQueue();
                   _toast('تم إرسال التحديثات المعلقة');
+                },
+              ),
+            if (_group != null)
+              IconButton(
+                icon: const Icon(Icons.my_location, color: _cyan),
+                tooltip: 'تحديث الموقع الآن',
+                onPressed: () async {
+                  await _updateMyAddress();
+                  await _pushMyLocationNow();
+                  _toast('تم تحديث الموقع');
                 },
               ),
             if (_group != null)
@@ -2765,6 +2869,12 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+              const Spacer(),
+              if (_myAccuracy > 0)
+                Text(
+                  'دقة ±${_myAccuracy.toStringAsFixed(0)} م',
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
             ],
           ),
         ),
@@ -2773,16 +2883,13 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             gradient: LinearGradient(
-              colors: [
-                pulseColor.withValues(alpha: 0.14),
-                _card,
-              ],
+              colors: [pulseColor.withValues(alpha: 0.14), _card],
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
             ),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-                color: pulseColor.withValues(alpha: 0.5), width: 1.6),
+            border:
+                Border.all(color: pulseColor.withValues(alpha: 0.5), width: 1.6),
           ),
           child: Column(
             children: [
@@ -2829,37 +2936,92 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        if (_radar.isNotEmpty) ...[
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: _card,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: _cyan.withValues(alpha: 0.25)),
-            ),
-            child: Column(
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.radar, color: _cyan, size: 19),
-                    SizedBox(width: 8),
-                    Text(
-                      'الرادار الأسري',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                      ),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: _card,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: _cyan.withValues(alpha: 0.25)),
+          ),
+          child: Column(
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.radar, color: _cyan, size: 19),
+                  SizedBox(width: 8),
+                  Text(
+                    'الرادار الأسري',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
                     ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              FamilyRadar(entries: _radar, size: 264, heading: _myHeading),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: _bg.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: _cyan.withValues(alpha: 0.3)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.my_location, color: _cyan, size: 16),
+                        const SizedBox(width: 6),
+                        Text(
+                          'موقعك الحالي: $_memberName',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '📍 $_myAddress',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    if (_myCoordsText.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '🌐 $_myCoordsText',
+                        style:
+                            const TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                    ],
+                    if (_myAccuracy > 0) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '🎯 الدقة: ±${_myAccuracy.toStringAsFixed(0)} متر',
+                        style:
+                            const TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 10),
-                FamilyRadar(entries: _radar, size: 264),
-                const SizedBox(height: 10),
+              ),
+              const SizedBox(height: 10),
+              if (_radar.isEmpty)
+                const Text(
+                  'لا توجد مواقع للأعضاء بعد',
+                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                )
+              else
                 for (final e in _radar)
                   Container(
                     margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 7),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                     decoration: BoxDecoration(
                       color: _bg.withValues(alpha: 0.65),
                       borderRadius: BorderRadius.circular(12),
@@ -2874,7 +3036,7 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            e.name,
+                            e.id == _memberId ? '${e.name} (أنت)' : e.name,
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 12.5,
@@ -2883,7 +3045,7 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
                           ),
                         ),
                         Text(
-                          '${e.distanceKm.toStringAsFixed(1)} كم • ${e.direction}',
+                          '${e.distanceText} • ${e.direction}',
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 11.5,
@@ -2892,11 +3054,10 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
                       ],
                     ),
                   ),
-              ],
-            ),
+            ],
           ),
-          const SizedBox(height: 12),
-        ],
+        ),
+        const SizedBox(height: 12),
         _buildMembersCard(g),
         const SizedBox(height: 12),
         if (_insights.isNotEmpty) ...[
@@ -3214,14 +3375,20 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
   Future<void> _createFamily() async {
     final name = await _askText('اسم العائلة', 'عائلة الأحمد');
     if (name == null || name.trim().isEmpty) return;
+    final pos = await _getCurrentPosition();
+    _myPosition = pos;
     final group = await FamilyPulseService.instance.createFamily(
       familyName: name.trim(),
       ownerId: _memberId,
       ownerName: _memberName,
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
     if (group != null && mounted) {
       setState(() => _group = group);
       _attachFamily(group.id);
+      unawaited(_updateMyAddress());
+      unawaited(_pushMyLocationNow());
       _toast('تم إنشاء العائلة');
     } else {
       _toast('تعذر إنشاء العائلة حالياً — حاول مرة أخرى');
@@ -3231,14 +3398,20 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
   Future<void> _joinFamily() async {
     final code = await _askText('كود الدعوة', 'FAM-XXXXXX');
     if (code == null || code.trim().isEmpty) return;
+    final pos = await _getCurrentPosition();
+    _myPosition = pos;
     final group = await FamilyPulseService.instance.joinFamily(
       inviteCode: code.trim(),
       memberId: _memberId,
       memberName: _memberName,
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
     if (group != null && mounted) {
       setState(() => _group = group);
       _attachFamily(group.id);
+      unawaited(_updateMyAddress());
+      unawaited(_pushMyLocationNow());
       _toast('مرحباً بك في ${group.name}');
     } else {
       _toast('جاري البحث عن العائلة...');
@@ -3264,30 +3437,34 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
 
   Future<void> _checkIn() async {
     if (_familyId == null) return;
-    final loc = await _getCurrentLocation();
+    final pos = await _getCurrentPosition();
+    _myPosition = pos;
     await FamilyPulseService.instance.checkIn(
       familyId: _familyId!,
       memberId: _memberId,
       memberName: _memberName,
-      lat: loc?['lat'],
-      lng: loc?['lng'],
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
+    await _pushMyLocationNow();
     await _syncQueue();
     _toast('تم إرسال: أنا بخير ✅');
   }
 
   Future<void> _sendSos() async {
     if (_familyId == null) return;
-    final loc = await _getCurrentLocation();
+    final pos = await _getCurrentPosition();
+    _myPosition = pos;
     await FamilyPulseService.instance.sendFamilyAlert(
       familyId: _familyId!,
       fromId: _memberId,
       fromName: _memberName,
       kind: 'SOS',
       message: 'نداء استغاثة عائلي!',
-      lat: loc?['lat'],
-      lng: loc?['lng'],
+      lat: pos?.latitude,
+      lng: pos?.longitude,
     );
+    await _pushMyLocationNow();
     await _syncQueue();
     _toast('تم إرسال نداء الاستغاثة للعائلة');
   }
