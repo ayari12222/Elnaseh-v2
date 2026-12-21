@@ -1,3 +1,4 @@
+// lib/main.dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -135,6 +136,7 @@ Future<void> main() async {
     config: const MeshConfig(serviceName: 'elnaseh-sos'),
   );
   FamilyPulseService.instance.bindMeshNetwork(meshNetwork);
+  FamilyPulseService.instance.startHealthMonitor();
 
   await AccountService.instance.loadExistingAccount();
   await FriendsChatService.instance.syncFromAccountService();
@@ -230,6 +232,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
         );
         _meshStarted = true;
         _meshActiveForShield = true;
+        debugPrint('[Mesh] started successfully');
       } catch (e) {
         debugPrint('Mesh start error: $e');
       }
