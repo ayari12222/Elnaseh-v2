@@ -11,6 +11,8 @@ import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'services/account_service.dart' hide UserAccount;
+
 enum PulseState { safe, partial, danger }
 
 DateTime? _parseDate(dynamic v) {
@@ -390,7 +392,7 @@ class FamilyPulseService {
 
   // ─── Mesh ───────────────────────────────────────────────────
   MeshNetwork? _mesh;
-  StreamSubscription<MeshMessage>? _meshSub; // ✅ النوع الصحيح للمكتبة
+  StreamSubscription<MeshMessage>? _meshSub;
   bool _meshReady = false;
   bool _internetAvailable = true;
   final Set<String> _seenMeshIds = <String>{};
@@ -410,13 +412,37 @@ class FamilyPulseService {
   bool get isInternetAvailable => _internetAvailable;
   MeshNetwork? get mesh => _mesh;
 
+  // ─── Helper: قراءة معرّف المستخدم من AccountService ─────────
+  String _currentUserId() {
+    final account = AccountService.instance.currentAccount;
+    if (account != null && account.userId.trim().isNotEmpty) {
+      return account.userId.trim().toUpperCase();
+    }
+    final fbUser = FirebaseAuth.instance.currentUser;
+    if (fbUser != null && fbUser.uid.trim().isNotEmpty) {
+      return fbUser.uid.trim().toUpperCase();
+    }
+    return '';
+  }
+
+  String _currentUserName() {
+    final account = AccountService.instance.currentAccount;
+    if (account != null && account.displayName.trim().isNotEmpty) {
+      return account.displayName.trim();
+    }
+    final fbUser = FirebaseAuth.instance.currentUser;
+    if (fbUser != null && (fbUser.displayName ?? '').trim().isNotEmpty) {
+      return fbUser.displayName!.trim();
+    }
+    return 'عضو';
+  }
+
   // ─── Mesh lifecycle ─────────────────────────────────────────
 
   void bindMeshNetwork(MeshNetwork mesh) {
     _mesh = mesh;
     _meshSub?.cancel();
     try {
-      // ✅ التصحيح 1: onMessage بدلاً من messages
       _meshSub = mesh.onMessage.listen(
         _onMeshMessage,
         onError: (e) => debugPrint('[Pulse] mesh stream error: $e'),
@@ -439,7 +465,6 @@ class FamilyPulseService {
 
   void _onMeshMessage(MeshMessage msg) {
     try {
-      // ✅ التصحيح 2: متغير عادي (غير final) + استخراج آمن
       String raw = '';
       try {
         raw = msg.payload.toString();
@@ -448,7 +473,6 @@ class FamilyPulseService {
       }
       if (raw.isEmpty || raw == 'null') return;
 
-      // إذا كانت الرسالة نصاً عادياً (بعض الإصدارات ترسل string)
       if (!raw.startsWith('{')) {
         try {
           raw = (msg as dynamic).message.toString();
@@ -527,7 +551,6 @@ class FamilyPulseService {
     if (mesh == null || !_meshReady) return false;
     try {
       final msg = jsonEncode(payload);
-      // ✅ التصحيح 3: sendText بدلاً من sendBroadcast
       await mesh.sendText(msg);
       debugPrint('[Pulse] mesh broadcast sent: ${payload['op']}');
       return true;
@@ -757,8 +780,10 @@ class FamilyPulseService {
 
       if (familyId.isEmpty || memberId.isEmpty) return;
 
-      final currentUserId = FirebaseAuth.instance.currentUser?.uid;
-      if (currentUserId != memberId) {
+      // ✅ استخدم AccountService بدلاً من FirebaseAuth
+      final currentUserId = _currentUserId();
+      if (currentUserId.isEmpty ||
+          currentUserId.toUpperCase() != memberId.toUpperCase()) {
         debugPrint('[Pulse] join_accepted for another member: $memberId');
         return;
       }
@@ -766,7 +791,7 @@ class FamilyPulseService {
       final now = DateTime.now();
       final me = PulseMember(
         id: memberId,
-        name: FirebaseAuth.instance.currentUser?.displayName ?? 'عضو',
+        name: _currentUserName(),
         role: 'member',
         status: 'safe',
         lastSeen: now,
@@ -2388,9 +2413,28 @@ class _FamilyPulseScreenState extends State<FamilyPulseScreen> {
   }
 
   Future<void> _init() async {
-    final user = FirebaseAuth.instance.currentUser;
-    _memberId = user?.uid ?? 'USER';
-    _memberName = user?.displayName ?? 'مستخدم';
+    // ✅ استخدم AccountService بدلاً من FirebaseAuth
+    final account = AccountService.instance.currentAccount;
+    if (account != null) {
+      _memberId = (account.userId ?? '').toString().trim().toUpperCase();
+      _memberName = (account.displayName ?? '').toString().trim();
+      if (_memberName.isEmpty) _memberName = 'عضو';
+    } else {
+      final user = FirebaseAuth.instance.currentUser;
+      _memberId = (user?.uid ?? 'USER').toUpperCase();
+      _memberName = user?.displayName ?? 'مستخدم';
+    }
+
+    if (_memberId.isEmpty || _memberId == 'USER') {
+      final prefs = await SharedPreferences.getInstance();
+      var tempId = prefs.getString('pulse_temp_member_id');
+      if (tempId == null || tempId.isEmpty) {
+        tempId = 'GUEST_${DateTime.now().millisecondsSinceEpoch}';
+        await prefs.setString('pulse_temp_member_id', tempId);
+      }
+      _memberId = tempId;
+    }
+
     final pending = await FamilyPulseService.instance.getPendingOpsCount();
     final fid = await FamilyPulseService.instance.getCurrentFamily();
     if (fid != null && fid.isNotEmpty) {
