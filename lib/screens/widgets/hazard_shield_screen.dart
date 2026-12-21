@@ -240,7 +240,7 @@ class HazardShieldScreen extends StatefulWidget {
 class _HazardShieldScreenState extends State<HazardShieldScreen>
     with WidgetsBindingObserver {
   static const String _queuePrefsKey = 'elnaseh_pending_sos_queue_v1';
-  static const String _sirenAssetPath = 'sounds/siren.mp3';
+  static const String _sirenAssetPath = 'war-alarm-sound-long.mp3';
 
   static const Color _bgDark = Color(0xFF060A11);
   static const Color _cardDark = Color(0xFF0E1624);
@@ -388,6 +388,32 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     } catch (_) {}
   }
 
+  Future<void> _startVibrationPulse() async {
+    try {
+      final hasVib = await Vibration.hasVibrator();
+      if (hasVib == true) {
+        final hasAmp = await Vibration.hasAmplitudeControl() ?? false;
+        if (hasAmp) {
+          await Vibration.vibrate(
+            pattern: [0, 700, 250, 700, 250],
+            intensities: [0, 255, 0, 255, 0],
+            repeat: 1,
+          );
+        } else {
+          await Vibration.vibrate(
+            pattern: [0, 700, 250, 700, 250],
+            repeat: 1,
+          );
+        }
+        return;
+      }
+    } catch (_) {}
+
+    try {
+      await HapticFeedback.vibrate();
+    } catch (_) {}
+  }
+
   Future<void> _startTorchQuietly() async {
     try {
       await TorchLight.enableTorch();
@@ -410,14 +436,29 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
   Future<void> _startBeaconAudioQuietly() async {
     try {
       _beaconPlayer ??= AudioPlayer();
+      await _beaconPlayer!.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: true,
+            stayAwake: true,
+            contentType: AndroidContentType.sonification,
+            usageType: AndroidUsageType.alarm,
+            audioFocus: AndroidAudioFocus.gainTransientExclusive,
+          ),
+        ),
+      );
       await _beaconPlayer!.setReleaseMode(ReleaseMode.loop);
       await _beaconPlayer!.setVolume(1.0);
+      await _beaconPlayer!.stop();
       await _beaconPlayer!.play(AssetSource(_sirenAssetPath));
       _soundPlaying = true;
-    } catch (_) {
+    } catch (e) {
       _soundPlaying = false;
+      if (mounted) {
+        setState(() => _pushLog('تعذر تشغيل ملف الصوت: $e'));
+      }
       try {
-        SystemSound.play(SystemSoundType.alert);
+        await SystemSound.play(SystemSoundType.alert);
       } catch (_) {}
     }
   }
@@ -829,16 +870,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
     if (_beaconActive && _beaconTimer != null) return;
     setState(() => _beaconActive = true);
 
-    try {
-      final hasVib = await Vibration.hasVibrator();
-      if (hasVib == true) {
-        await Vibration.vibrate(
-          pattern: [0, 600, 300, 600, 300],
-          repeat: 0,
-        );
-      }
-    } catch (_) {}
-
+    await _startVibrationPulse();
     await _startBeaconAudioQuietly();
     await _startTorchQuietly();
 
@@ -848,7 +880,7 @@ class _HazardShieldScreenState extends State<HazardShieldScreen>
       if (!mounted || !_beaconActive) return;
       if (!_soundPlaying) {
         try {
-          SystemSound.play(SystemSoundType.alert);
+          await SystemSound.play(SystemSoundType.alert);
         } catch (_) {}
       }
       flashState = !flashState;
