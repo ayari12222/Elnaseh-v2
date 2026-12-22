@@ -18,6 +18,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../family_pulse_all.dart' as family_pulse;
 import '../models/trusted_contact.dart';
 import '../services/contacts_service.dart';
 import '../services/friends_chat_service.dart';
@@ -3980,6 +3981,69 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
   }
 
+  void _openFamilyPulseEntry() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: _bgDark,
+            appBar: AppBar(
+              backgroundColor: _surfaceDark,
+              title: const Text(
+                'نبض العائلة',
+                style: TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            ),
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.family_restroom,
+                      color: _accentCyan,
+                      size: 48,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'وحدة العائلة متصلة بـ family_pulse_all.dart (${family_pulse.PulseState.values.length} حالات)',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _accentBlue,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => SocialAccountsScreen(
+                              initialAccountId: _userId,
+                              initialAccountName: _userName,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Text('فتح Social Accounts'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _loadAccountSettings();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_checkingAccountGate || _checkingOnboarding) {
@@ -4075,6 +4139,13 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     icon: Icons.family_restroom,
                     color: _accentCyan,
                     label: 'العائلة',
+                    onPressed: _openFamilyPulseEntry,
+                  ),
+                  const SizedBox(width: 6),
+                  _buildHeaderPillButton(
+                    icon: Icons.hub_outlined,
+                    color: _accentBlue,
+                    label: 'Social Accounts',
                     onPressed: () async {
                       await Navigator.push(
                         context,
