@@ -30,17 +30,32 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Inspect broken lines
+      - name: Fix broken lists in home_screen_v9.dart
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
-          lines = Path("lib/screens/home_screen_v9.dart").read_text(encoding="utf-8", errors="replace").splitlines()
-          for idx in (796, 3455, 8260):
-              start = max(0, idx - 3)
-              end = min(len(lines), idx + 2)
-              print(f"=== around {idx} ===")
-              for n in range(start, end):
-                  print(f"{n+1}: {lines[n]!r}")
+          p = Path("lib/screens/home_screen_v9.dart")
+          src = p.read_text(encoding="utf-8", errors="replace")
+          lines = src.splitlines(keepends=True)
+          changed = 0
+          out = []
+          pat = re.compile(r'^(\s*final\s+(?:items|posts)\s*=\s*)[^;\n]*>\s*\[\s*\]\s*;(.*)$')
+          for i, line in enumerate(lines, 1):
+              m = pat.match(line.rstrip('\r\n'))
+              if m:
+                  eol = '\r\n' if line.endswith('\r\n') else ('\n' if line.endswith('\n') else '')
+                  fixed = f"{m.group(1)}>[];{m.group(2)}{eol}"
+                  print(f"FIXED line {i}: {line.strip()!r} -> {fixed.strip()!r}")
+                  out.append(fixed)
+                  changed += 1
+              else:
+                  if '>[]' in line or '=[]' in line:
+                      print(f"CANDIDATE line {i}: {line!r}")
+                  out.append(line)
+          print(f"TOTAL FIXED: {changed}")
+          if changed:
+              p.write_text(''.join(out), encoding="utf-8")
           PY
 
       - name: Build APK
