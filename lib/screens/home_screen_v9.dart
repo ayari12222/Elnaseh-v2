@@ -27,6 +27,9 @@ import '../post_studio_screen.dart';
 import 'friend_sync_service.dart';
 import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
+import 'radar_helpers.dart';
+import 'radar_painter.dart';
+import 'account_gate_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
 class RadioPreset {
@@ -142,6 +145,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _checkingAccountGate = true;
   var _requiresAccountCreation = false;
   var _checkingOnboarding = true;
+  var _showHelpGuide = false;
   var _showHeartBurst = false;
   Timer? _heartBurstTimer;
   Uint8List? _avatarBytes;
@@ -274,7 +278,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       _incomingMessagesSub = _firestore
           .collection('friend_messages')
           .where('receiverId', isEqualTo: ownerKey)
-          .limit(50)
           .snapshots()
           .listen(
         (snap) {
@@ -392,6 +395,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
     if (!_isDisposed && mounted) {
       setState(() {
+        _showHelpGuide = !_requiresAccountCreation && shouldShowHelp;
         _checkingOnboarding = false;
       });
     }
@@ -421,6 +425,19 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     await _loadRadioSettings();
     if (_isDisposed || !mounted) return;
     await _checkDraftStatus();
+  }
+
+  Future<void> _handleHelpGuideClosed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_showInstructionsKey, false);
+    } catch (e, st) {
+      _logError('handleHelpGuideClosed', e, st);
+    }
+    if (!_isDisposed && mounted) {
+      setState(() => _showHelpGuide = false);
+    }
+    await _requestStartupPermissions();
   }
 
   @override
@@ -1078,6 +1095,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         _sessionSecretPinDisplay = cleanPin;
         _hasAccountPinConfigured = true;
         _requiresAccountCreation = false;
+        _showHelpGuide = shouldShowHelp;
         _checkingOnboarding = false;
       });
     }
@@ -1785,9 +1803,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                       value: isRadarOpen,
                                       activeTrackColor:
                                           _accentBlue.withValues(alpha: 0.5),
-                                      thumbColor: WidgetStatePropertyAll(
-                                        isRadarOpen ? _accentBlue : Colors.grey,
-                                      ),
                                       onChanged: (opened) {
                                         setScreenState(() {
                                           tempVis = 'selected';
@@ -2331,7 +2346,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     final postId = '${post['id'] ?? ''}';
     if (postId.isEmpty) return;
 
-    final authorUid = '${post['authorUid'] ?? post['author_uid'] ?? ''}'.trim();
+    final authorUid =
+        '${post['authorUid'] ?? post['author_uid'] ?? ''}'.trim();
     final matchesUid = authorUid.isNotEmpty &&
         _authUid.trim().isNotEmpty &&
         authorUid == _authUid.trim();
@@ -3436,18 +3452,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                               .limit(100)
                               .snapshots(),
                           builder: (context, subSnap) {
-                            if (subSnap.hasError) {
-                              return Center(
-                                child: Text(
-                                  'تعذر تحميل التعليقات: ${subSnap.error}',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: Colors.redAccent,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              );
-                            }
                             final items = >[];
                             if (subSnap.hasData) {
                               for (final d in subSnap.data!.docs) {
@@ -3570,38 +3574,27 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                               }
                               _lastCommentSentAt = now;
 
-                              try {
-                                await _ensureFirebaseSession();
-                                final messageId = '${now.microsecondsSinceEpoch}';
-                                final postRef = _firestore
-                                    .collection('announcements')
-                                    .doc(postId);
-                                await postRef
-                                    .collection('comments')
-                                    .doc(messageId)
-                                    .set({
-                                  'messageId': messageId,
-                                  'text': text,
-                                  'userId': _userId,
-                                  'authUid': _authUid,
-                                  'userName': _userName.isNotEmpty
-                                      ? _userName
-                                      : 'مستخدم',
-                                  'createdAtIso': now.toUtc().toIso8601String(),
-                                  'createdAt': FieldValue.serverTimestamp(),
-                                });
-                                await postRef.set(
-                                  {'comments': FieldValue.increment(1)},
-                                  SetOptions(merge: true),
-                                );
-                                commentController.clear();
-                              } catch (e, st) {
-                                _logError('sendComment', e, st);
-                                _showSnack(
-                                  'تعذر إرسال التعليق (تحقق من صلاحيات Firestore): $e',
-                                  backgroundColor: _sosRed,
-                                );
-                              }
+                              final messageId = '${now.microsecondsSinceEpoch}';
+                              final postRef = _firestore
+                                  .collection('announcements')
+                                  .doc(postId);
+                              await postRef
+                                  .collection('comments')
+                                  .doc(messageId)
+                                  .set({
+                                'messageId': messageId,
+                                'text': text,
+                                'userId': _userId,
+                                'authUid': _authUid,
+                                'userName': _userName,
+                                'createdAtIso': now.toUtc().toIso8601String(),
+                                'createdAt': FieldValue.serverTimestamp(),
+                              });
+                              await postRef.set(
+                                {'comments': FieldValue.increment(1)},
+                                SetOptions(merge: true),
+                              );
+                              commentController.clear();
                             },
                           ),
                         ],
@@ -3759,7 +3752,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ? post['comments'] as int
         : int.tryParse('${post['comments'] ?? 0}') ?? 0;
 
-    final authorUid = '${post['authorUid'] ?? post['author_uid'] ?? ''}'.trim();
+    final authorUid =
+        '${post['authorUid'] ?? post['author_uid'] ?? ''}'.trim();
     final canDelete = _isAdmin ||
         (authorUid.isNotEmpty &&
             _authUid.trim().isNotEmpty &&
@@ -3947,28 +3941,26 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     });
 
     if (_likedPostIds.contains(postId)) {
-      _showSnack('إعجابك مسجل مسبقاً', backgroundColor: _cardDark);
+      _showSnack(
+        'إعجابك مسجل مسبقاً',
+        backgroundColor: _cardDark,
+      );
       return;
     }
 
     try {
-      await _ensureFirebaseSession();
-      await _firestore.collection('announcements').doc(postId).set(
-        {'likes': FieldValue.increment(1)},
-        SetOptions(merge: true),
-      );
       final updated = List<String>.from(_likedPostIds)..add(postId);
       if (!_isDisposed && mounted) {
         setState(() => _likedPostIds = updated);
       }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_likedPostsKey, updated);
+      await _firestore.collection('announcements').doc(postId).set(
+        {'likes': FieldValue.increment(1)},
+        SetOptions(merge: true),
+      );
     } catch (e, st) {
       _logError('toggleLike', e, st);
-      _showSnack(
-        'تعذر تسجيل الإعجاب (تحقق من صلاحيات Firestore): $e',
-        backgroundColor: _sosRed,
-      );
     }
   }
 
@@ -3981,7 +3973,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
   }
 
-  void _openFamilyPulseEntry() async {
+  Future<void> _openFamilyPulseEntry() async {
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -4012,26 +4004,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       'وحدة العائلة متصلة بـ family_pulse_all.dart (${family_pulse.PulseState.values.length} حالات)',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white70),
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _accentBlue,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: () {
-                        Navigator.pop(context);
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => SocialAccountsScreen(
-                              initialAccountId: _userId,
-                              initialAccountName: _userName,
-                            ),
-                          ),
-                        );
-                      },
-                      child: const Text('فتح Social Accounts'),
                     ),
                   ],
                 ),
@@ -4065,6 +4037,21 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         initialPin: _sessionSecretPinDisplay,
         pickAvatar: _pickAvatarBytes,
         onSubmit: _completeMandatoryAccountCreation,
+      );
+    }
+
+    if (_showHelpGuide) {
+      return Navigator(
+        onPopPage: (route, result) {
+          if (!route.didPop(result)) return false;
+          _handleHelpGuideClosed();
+          return true;
+        },
+        pages: const [
+          MaterialPage(
+            child: HelpScreen(),
+          ),
+        ],
       );
     }
 
@@ -4199,17 +4186,12 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ),
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _currentIndex,
-          onTap: (index) async {
-            if (index == 0) {
-              setState(() => _currentIndex = 0);
-            } else if (index == 1) {
-              setState(() => _currentIndex = 1);
-              await _openFriendsInboxModal();
-              if (mounted) setState(() => _currentIndex = 0);
+          onTap: (index) {
+            setState(() => _currentIndex = index);
+            if (index == 1) {
+              _openFriendsInboxModal();
             } else if (index == 2) {
-              setState(() => _currentIndex = 2);
               _openDevicesStatusSheet();
-              if (mounted) setState(() => _currentIndex = 0);
             }
           },
           backgroundColor: _surfaceDark,
