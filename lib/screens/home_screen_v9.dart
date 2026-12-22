@@ -4672,7 +4672,6 @@ class _HelpGuideScreen extends StatelessWidget {
 
   static const _bgDark = Color(0xFF121212);
   static const _surfaceDark = Color(0xFF181818);
-  static const _cardDark = Color(0xFF1E1E1E);
   static const _accentBlue = Color(0xFF1E88E5);
   static const _accentCyan = Color(0xFF00E5FF);
 
