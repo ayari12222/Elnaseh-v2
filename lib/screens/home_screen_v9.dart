@@ -3432,7 +3432,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       ),
                       const Divider(color: Colors.white12),
                       Expanded(
-                        child: StreamBuilder<QuerySnapshot>>(
+                        child: StreamBuilder<QuerySnapshot>(
                           stream: _firestore
                               .collection('announcements')
                               .doc(postId)
@@ -4011,15 +4011,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
 
     if (_showHelpGuide) {
-      return Navigator(
-        onPopPage: (route, result) {
-          if (!route.didPop(result)) return false;
-          _handleHelpGuideClosed();
-          return true;
-        },
-        pages: const [
-          MaterialPage(child: HelpScreen()),
-        ],
+      return AccountGateScreen(
+        onCompleted: _handleHelpGuideClosed,
       );
     }
 
@@ -4216,7 +4209,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ),
         body: Stack(
           children: [
-            StreamBuilder<QuerySnapshot>>(
+            StreamBuilder<QuerySnapshot>(
               stream: _firestore
                   .collection('announcements')
                   .orderBy('created_at', descending: true)
@@ -4231,8 +4224,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 final docs = snapshot.data?.docs ?? const [];
                 final posts = >[];
                 for (final doc in docs) {
+                  final raw = doc.data();
                   final map = <String, dynamic>{};
-                  doc.data().forEach((k, v) => map[k] = v);
+                  if (raw is Map<String, dynamic>) {
+                    map.addAll(raw);
+                  }
                   map['id'] = doc.id;
                   posts.add(map);
                 }
