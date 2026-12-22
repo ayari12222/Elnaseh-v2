@@ -210,7 +210,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     if (_isDisposed || !mounted) return;
     var hasMissing = false;
     try {
-      final perms = [
+      final perms = <Permission>[
         Permission.locationWhenInUse,
         Permission.bluetoothScan,
         Permission.bluetoothConnect,
@@ -258,7 +258,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     if (_isDisposed) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList(_likedPostsKey) ?? const [];
+      final saved = prefs.getStringList(_likedPostsKey) ?? const <String>[];
       if (!_isDisposed && mounted) {
         setState(() => _likedPostIds = _toStringList(saved));
       }
@@ -279,11 +279,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           .listen(
         (snap) {
           if (_isDisposed || !mounted) return;
-          final Map<String, int> perFriend = {};
+          final perFriend = <String, int>{};
           var totalUnread = 0;
           String? latestSender;
           String? latestText;
-          int latestMs = -1;
+          var latestMs = -1;
 
           for (final doc in snap.docs) {
             final data = doc.data();
@@ -544,7 +544,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   List<String> _cleanList(dynamic rawList, {bool sortAlpha = false}) {
-    if (rawList is! List) return [];
+    if (rawList is! List) return <String>[];
     final cleaned = <String>[];
     for (final item in rawList) {
       final text = '$item'
@@ -712,7 +712,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
   Future<void> _purgePlainPinFromPrefs(SharedPreferences prefs) async {
     try {
-      for (final k in [
+      for (final k in <String>[
         _secretPinKey,
         'elnaseh_secret_pin',
         'secret_pin',
@@ -4011,8 +4011,15 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
 
     if (_showHelpGuide) {
-      return AccountGateScreen(
-        onCompleted: _handleHelpGuideClosed,
+      return Navigator(
+        onPopPage: (route, result) {
+          if (!route.didPop(result)) return false;
+          _handleHelpGuideClosed();
+          return true;
+        },
+        pages: const [
+          MaterialPage(child: HelpScreen()),
+        ],
       );
     }
 
@@ -4224,11 +4231,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 final docs = snapshot.data?.docs ?? const [];
                 final posts = >[];
                 for (final doc in docs) {
-                  final raw = doc.data();
                   final map = <String, dynamic>{};
-                  if (raw is Map<String, dynamic>) {
-                    map.addAll(raw);
-                  }
+                  doc.data().forEach((k, v) => map[k] = v);
                   map['id'] = doc.id;
                   posts.add(map);
                 }
