@@ -30,35 +30,25 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Fix broken lists in home_screen_v9.dart
+      - name: Force inspect & patch home_screen_v9.dart
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
           p = Path("lib/screens/home_screen_v9.dart")
-          text = p.read_text(encoding="utf-8", errors="replace")
-
-          targets = [
-              ("final items = >[];", "final items = >[];"),
-              ("final posts = >[];", "final posts = >[];"),
-              ("= >[];", "= >[];"),
-          ]
-
-          total = 0
-          for old, new in targets:
-              count = text.count(old)
-              if count:
-                  text = text.replace(old, new)
-                  total += count
-                  print(f"Replaced {count}x: {old!r}")
-
-          if total == 0:
-              for i, line in enumerate(text.splitlines(), 1):
-                  if ">[]" in line or "items =" in line or "posts =" in line:
-                      if "[]" in line:
-                          print(f"LINE {i}: {line!r}")
-          else:
-              p.write_text(text, encoding="utf-8")
-          print(f"TOTAL_REPLACED={total}")
+          raw = p.read_text(encoding="utf-8", errors="replace")
+          lines = raw.splitlines(keepends=True)
+          hits = 0
+          for i, line in enumerate(lines, 1):
+              if re.search(r'(items|posts)\s*=\s*.*>\s*\[\s*\]', line):
+                  print(f"BEFORE {i}: {line!r}")
+                  fixed = re.sub(r'=\s*[^;\n]*>\s*\[\s*\]\s*;', '= >[];', line)
+                  lines[i - 1] = fixed
+                  print(f"AFTER  {i}: {fixed!r}")
+                  hits += 1
+          print(f"HITS={hits}")
+          if hits:
+              p.write_text("".join(lines), encoding="utf-8")
           PY
 
       - name: Build APK
