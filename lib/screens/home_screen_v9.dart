@@ -27,6 +27,7 @@ import 'friend_sync_service.dart';
 import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
 import 'account_gate_screen.dart';
+import 'help_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
 class RadioPreset {
@@ -4232,7 +4233,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 final posts = >[];
                 for (final doc in docs) {
                   final map = <String, dynamic>{};
-                  doc.data().forEach((k, v) => map[k] = v);
+                  final rawData = doc.data();
+                  if (rawData is Map<String, dynamic>) {
+                    map.addAll(rawData);
+                  }
                   map['id'] = doc.id;
                   posts.add(map);
                 }
