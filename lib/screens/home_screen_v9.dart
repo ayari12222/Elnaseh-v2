@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -55,6 +54,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
   static const _postsLimit = 20;
   static const _maxAvatarBytes = 1500000;
   static const _maxCommentLength = 500;
+  static const _maxCacheBytes = 52428800;
   static const _commentCooldown = Duration(seconds: 4);
   static const _fbTimeout = Duration(seconds: 8);
 
@@ -96,7 +96,6 @@ class _HomeScreenV10State extends State<HomeScreenV10>
   final _audioRadio = AudioPlayer();
   final _picker = ImagePicker();
   final _secureStorage = const FlutterSecureStorage();
-  final _random = Random.secure();
   final _friendSync = FriendSyncService();
 
   late final AnimationController _hudController;
@@ -106,9 +105,12 @@ class _HomeScreenV10State extends State<HomeScreenV10>
   Timer? _flashTimer;
   Timer? _vibTimer;
   Timer? _heartTimer;
+  Timer? _sosElapsedTimer;
   DateTime? _lastCommentAt;
+  DateTime? _sosStartedAt;
 
   int _navIndex = 0;
+  int _sosSeconds = 0;
   String _selectedCategory = 'الكل';
   List<String> _categories = ['الكل'];
 
@@ -144,6 +146,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
   @override
   void initState() {
     super.initState();
+    PaintingBinding.instance.imageCache.maximumSizeBytes = _maxCacheBytes;
     _hudController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 7),
@@ -192,8 +195,10 @@ class _HomeScreenV10State extends State<HomeScreenV10>
       final savedIdx = prefs.getInt(_kRadioIdx) ?? 0;
 
       if (!mounted) return;
+      final resolvedId =
+          '${map['userId'] ?? account.userId}'.trim().toUpperCase();
       setState(() {
-        _userId = '${map['userId'] ?? account.userId}'.trim().toUpperCase();
+        _userId = resolvedId;
         _userName = name;
         _avatarBytes = decodedAvatar;
         _friends = prefs.getStringList(_kFriends) ?? [];
@@ -208,6 +213,11 @@ class _HomeScreenV10State extends State<HomeScreenV10>
           _radioIndex = savedIdx.clamp(0, _radioNames.length - 1);
         }
       });
+
+      _friendSync.updateAccountIdentity(
+        accountId: resolvedId,
+        accountName: name.isEmpty ? 'مستخدم' : name,
+      );
     } catch (_) {}
   }
 
@@ -336,6 +346,12 @@ class _HomeScreenV10State extends State<HomeScreenV10>
     return _pageControllers.putIfAbsent(cat, () => PageController());
   }
 
+  String _formatDuration(int sec) {
+    final m = (sec ~/ 60).toString().padLeft(2, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
   Future<void> _toggleSos() async {
     if (_sosBusy) return;
     if (!_sosActive) {
@@ -378,11 +394,16 @@ class _HomeScreenV10State extends State<HomeScreenV10>
         await _audioSos.setReleaseMode(ReleaseMode.loop);
         await _audioSos.setVolume(1.0);
         await _audioSos.play(AssetSource(_sosSoundAsset));
+        _sosStartedAt = DateTime.now();
+        _sosSeconds = 0;
         if (mounted) setState(() => _sosActive = true);
         _startSosLoops();
       } else {
         _flashTimer?.cancel();
         _vibTimer?.cancel();
+        _sosElapsedTimer?.cancel();
+        _sosStartedAt = null;
+        _sosSeconds = 0;
         await _audioSos.stop();
         await Vibration.cancel();
         try {
@@ -402,7 +423,15 @@ class _HomeScreenV10State extends State<HomeScreenV10>
   void _startSosLoops() {
     _flashTimer?.cancel();
     _vibTimer?.cancel();
+    _sosElapsedTimer?.cancel();
     _flashFailures = 0;
+
+    _sosElapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_sosActive || _sosStartedAt == null || !mounted) return;
+      setState(() {
+        _sosSeconds = DateTime.now().difference(_sosStartedAt!).inSeconds;
+      });
+    });
 
     Vibration.vibrate(duration: 800);
     _vibTimer = Timer.periodic(const Duration(milliseconds: 1050), (_) {
@@ -644,7 +673,278 @@ class _HomeScreenV10State extends State<HomeScreenV10>
           ),
         ),
       ),
+    ).whenComplete(() {
+      for (final c in nameCtrls) {
+        c.dispose();
+      }
+      for (final c in urlCtrls) {
+        c.dispose();
+      }
+    });
+  }
+
+  void _openShieldQuickSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.shield_rounded, color: _accentCyan),
+                    SizedBox(width: 8),
+                    Text(
+                      'تحكم سريع بالدرع والحماية',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    _sosActive
+                        ? Icons.warning_amber_rounded
+                        : Icons.verified_user,
+                    color: _sosActive ? _sosRed : Colors.lightGreenAccent,
+                  ),
+                  title: const Text(
+                    'وضع الاستغاثة SOS',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  subtitle: Text(
+                    _sosActive
+                        ? 'نشط (${_formatDuration(_sosSeconds)})'
+                        : 'في وضع الاستعداد',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    _missingPerm ? Icons.lock_outline : Icons.lock_open,
+                    color: _missingPerm ? Colors.amberAccent : _accentCyan,
+                  ),
+                  title: const Text(
+                    'أذونات الموقع والبلوتوث والاتصال القريب',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  subtitle: Text(
+                    _missingPerm
+                        ? 'توجد أذونات مقيّدة'
+                        : 'جميع الأذونات مفعلة',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _checkPermissions();
+                          _snack('تم تحديث فحص الأذونات');
+                        },
+                        child: const Text('فحص الأذونات'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _accentBlue,
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const HazardShieldScreen(),
+                            ),
+                          );
+                        },
+                        child: const Text(
+                          'فتح الدرع',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
+  }
+
+  Future<void> _openFamilyPulseScreen() async {
+    final states = family_pulse.PulseState.values;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: _bgDark,
+            appBar: AppBar(
+              backgroundColor: _surfaceDark,
+              title: const Text(
+                'نبض العائلة',
+                style: TextStyle(color: Colors.white, fontSize: 16),
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.radar, color: _accentCyan),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const RadarScreen()),
+                    );
+                  },
+                ),
+              ],
+            ),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: _cardDark,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: _accentCyan.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.family_restroom,
+                        color: _accentCyan,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _userName.isNotEmpty ? _userName : _userId,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
+                            ),
+                            Text(
+                              'الأصدقاء المحفوظون: ${_friends.length} • حالات النبض: ${states.length}',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ...states.map(
+                  (state) => Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.white12),
+                    ),
+                    child: ListTile(
+                      leading: const Icon(
+                        Icons.sensors,
+                        color: _accentCyan,
+                      ),
+                      title: Text(
+                        state.name,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'متصل بوحدة family_pulse_all.dart',
+                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openChat();
+                        },
+                        child: const Text(
+                          'مراسلة',
+                          style: TextStyle(color: _accentCyan),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _accentBlue,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: const Icon(Icons.people_alt, color: Colors.white),
+                  label: const Text(
+                    'إدارة الحسابات والأصدقاء',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => SocialAccountsScreen(
+                          initialAccountId: _userId,
+                          initialAccountName: _userName,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await _loadPrefsAndIdentity();
   }
 
   void _openAdminDialog() {
@@ -696,7 +996,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
           ],
         ),
       ),
-    );
+    ).whenComplete(pinCtrl.dispose);
   }
 
   Future<void> _openAccountEditor() async {
@@ -849,7 +1149,10 @@ class _HomeScreenV10State extends State<HomeScreenV10>
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      pinCtrl.dispose();
+    });
   }
 
   Future<void> _openChat() async {
@@ -1060,12 +1363,25 @@ class _HomeScreenV10State extends State<HomeScreenV10>
                                         color: Colors.redAccent,
                                       ),
                                       onPressed: () async {
-                                        await _firestore
+                                        final postRef = _firestore
                                             .collection('announcements')
-                                            .doc(postId)
+                                            .doc(postId);
+                                        await postRef
                                             .collection('comments')
                                             .doc('${c['id']}')
                                             .delete();
+                                        await _firestore
+                                            .runTransaction((tx) async {
+                                          final snapDoc = await tx.get(postRef);
+                                          if (!snapDoc.exists) return;
+                                          final cur = snapDoc.data()?['comments'];
+                                          final n = cur is int
+                                              ? cur
+                                              : int.tryParse('$cur') ?? 0;
+                                          tx.update(postRef, {
+                                            'comments': n > 0 ? n - 1 : 0,
+                                          });
+                                        });
                                       },
                                     )
                                   : null,
@@ -1126,7 +1442,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
           ),
         ),
       ),
-    );
+    ).whenComplete(ctrl.dispose);
   }
 
   Future<void> _toggleLike(Map<String, dynamic> post) async {
@@ -1158,6 +1474,18 @@ class _HomeScreenV10State extends State<HomeScreenV10>
     }
     await _firestore.collection('announcements').doc(id).delete();
     _snack('تم حذف المنشور');
+  }
+
+  void _sharePost(Map<String, dynamic> post) {
+    final title = '${post['title'] ?? ''}'.trim();
+    final tag = '${post['tag'] ?? ''}'.trim();
+    final content = '${post['content'] ?? ''}'.trim();
+    final parts = <String>[
+      if (title.isNotEmpty) title,
+      if (tag.isNotEmpty) '#$tag',
+      if (content.isNotEmpty) content,
+    ];
+    if (parts.isNotEmpty) Share.share(parts.join('\n'));
   }
 
   Widget _pillButton({
@@ -1200,6 +1528,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
     _flashTimer?.cancel();
     _vibTimer?.cancel();
     _heartTimer?.cancel();
+    _sosElapsedTimer?.cancel();
     _hudController.dispose();
     for (final c in _pageControllers.values) {
       c.dispose();
@@ -1214,6 +1543,9 @@ class _HomeScreenV10State extends State<HomeScreenV10>
     final controller = _controllerFor(_selectedCategory);
     final station =
         _radioNames.isEmpty ? 'الراديو' : _radioNames[_radioIndex];
+    final cacheW = (MediaQuery.of(context).size.width *
+            MediaQuery.of(context).devicePixelRatio)
+        .round();
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -1238,7 +1570,9 @@ class _HomeScreenV10State extends State<HomeScreenV10>
                   _pillButton(
                     icon: Icons.warning_amber_rounded,
                     color: _sosActive ? Colors.greenAccent : _sosRed,
-                    label: 'SOS',
+                    label: _sosActive
+                        ? 'SOS ${_formatDuration(_sosSeconds)}'
+                        : 'SOS',
                     onTap: _toggleSos,
                   ),
                   const SizedBox(width: 6),
@@ -1259,23 +1593,32 @@ class _HomeScreenV10State extends State<HomeScreenV10>
                     onTap: _openRadioSheet,
                   ),
                   const SizedBox(width: 6),
-                  _pillButton(
-                    icon: Icons.shield_rounded,
-                    color: const Color(0xFF94A3B8),
-                    label: 'الدرع',
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const HazardShieldScreen(),
+                  GestureDetector(
+                    onLongPress: _openShieldQuickSheet,
+                    child: _pillButton(
+                      icon: Icons.shield_rounded,
+                      color: _missingPerm
+                          ? Colors.amberAccent
+                          : const Color(0xFF94A3B8),
+                      label: 'الدرع',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const HazardShieldScreen(),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 6),
-                  _pillButton(
-                    icon: Icons.family_restroom,
-                    color: _accentCyan,
-                    label: 'العائلة (${family_pulse.PulseState.values.length})',
-                    onTap: () => _snack('وحدة العائلة متصلة'),
+                  GestureDetector(
+                    onLongPress: _openChat,
+                    child: _pillButton(
+                      icon: Icons.family_restroom,
+                      color: _accentCyan,
+                      label:
+                          'العائلة (${family_pulse.PulseState.values.length})',
+                      onTap: _openFamilyPulseScreen,
+                    ),
                   ),
                   const SizedBox(width: 6),
                   _pillButton(
@@ -1406,16 +1749,14 @@ class _HomeScreenV10State extends State<HomeScreenV10>
                   itemCount: posts.length,
                   itemBuilder: (_, i) => _PostCard(
                     post: posts[i],
+                    cacheWidth: cacheW,
                     liked: _likedPosts.contains('${posts[i]['id']}'),
                     canDelete: _isAdmin ||
                         ('${posts[i]['authorUid'] ?? ''}' == _authUid &&
                             _authUid.isNotEmpty),
                     onLike: () => _toggleLike(posts[i]),
                     onComment: () => _openCommentsSheet(posts[i]),
-                    onShare: () => Share.share(
-                      '${posts[i]['title'] ?? ''}\n${posts[i]['content'] ?? ''}'
-                          .trim(),
-                    ),
+                    onShare: () => _sharePost(posts[i]),
                     onDelete: () => _deletePost(posts[i]),
                     decodeImage: _decodeImage,
                     validUrl: _validUrl,
@@ -1559,10 +1900,10 @@ class _HomeScreenV10State extends State<HomeScreenV10>
                     children: [
                       const Icon(Icons.warning, color: Colors.white),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'وضع الطوارئ SOS نشط',
-                          style: TextStyle(
+                          'وضع الطوارئ SOS نشط (${_formatDuration(_sosSeconds)})',
+                          style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
                           ),
@@ -1592,6 +1933,7 @@ class _HomeScreenV10State extends State<HomeScreenV10>
 
 class _PostCard extends StatelessWidget {
   final Map<String, dynamic> post;
+  final int cacheWidth;
   final bool liked;
   final bool canDelete;
   final VoidCallback onLike;
@@ -1603,6 +1945,7 @@ class _PostCard extends StatelessWidget {
 
   const _PostCard({
     required this.post,
+    required this.cacheWidth,
     required this.liked,
     required this.canDelete,
     required this.onLike,
@@ -1632,11 +1975,16 @@ class _PostCard extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         if (bytes != null)
-          Image.memory(bytes, fit: BoxFit.cover)
+          Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            cacheWidth: cacheWidth > 0 ? cacheWidth : null,
+          )
         else if (validUrl(url))
           Image.network(
             url,
             fit: BoxFit.cover,
+            cacheWidth: cacheWidth > 0 ? cacheWidth : null,
             errorBuilder: (_, __, ___) =>
                 Container(color: const Color(0xFF1E1E1E)),
           )
