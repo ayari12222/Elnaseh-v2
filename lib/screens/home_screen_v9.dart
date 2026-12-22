@@ -142,7 +142,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   var _checkingAccountGate = true;
   var _requiresAccountCreation = false;
   var _checkingOnboarding = true;
-  var _showHelpGuide = false;
   var _showHeartBurst = false;
   Timer? _heartBurstTimer;
   Uint8List? _avatarBytes;
@@ -392,7 +391,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
     if (!_isDisposed && mounted) {
       setState(() {
-        _showHelpGuide = false;
         _checkingOnboarding = false;
       });
     }
@@ -1069,7 +1067,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         _sessionSecretPinDisplay = cleanPin;
         _hasAccountPinConfigured = true;
         _requiresAccountCreation = false;
-        _showHelpGuide = false;
         _checkingOnboarding = false;
       });
     }
