@@ -4041,18 +4041,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
 
     if (_showHelpGuide) {
-      return Navigator(
-        onPopPage: (route, result) {
-          if (!route.didPop(result)) return false;
-          _handleHelpGuideClosed();
-          return true;
-        },
-        pages: const [
-          MaterialPage(
-            child: HelpScreen(),
-          ),
-        ],
-      );
+      return _HelpGuideScreen(onClose: _handleHelpGuideClosed);
     }
 
     final activeStation = _currentStationName();
@@ -4672,6 +4661,145 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _HelpGuideScreen extends StatelessWidget {
+  final Future<void> Function() onClose;
+  const _HelpGuideScreen({required this.onClose});
+
+  static const _bgDark = Color(0xFF121212);
+  static const _surfaceDark = Color(0xFF181818);
+  static const _cardDark = Color(0xFF1E1E1E);
+  static const _accentBlue = Color(0xFF1E88E5);
+  static const _accentCyan = Color(0xFF00E5FF);
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        appBar: AppBar(
+          backgroundColor: _surfaceDark,
+          elevation: 0,
+          centerTitle: true,
+          title: const Text(
+            'دليل استخدام الناصح',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  children: const [
+                    _GuideItem(
+                      icon: Icons.warning_amber_rounded,
+                      title: 'نداء الاستغاثة SOS',
+                      desc: 'يشغل إنذاراً صوتياً واهتزازاً وفلاشاً لتنبيه القريبين عند الطوارئ.',
+                    ),
+                    _GuideItem(
+                      icon: Icons.radar,
+                      title: 'الرادار والشبكة المحلية',
+                      desc: 'اكتشاف الأصدقاء القريبين ومشاركة الحالة حسب إعدادات الخصوصية.',
+                    ),
+                    _GuideItem(
+                      icon: Icons.radio,
+                      title: 'الراديو المباشر',
+                      desc: 'الاستماع إلى الإذاعات المعتمدة حتى مع ضعف البيانات.',
+                    ),
+                    _GuideItem(
+                      icon: Icons.chat,
+                      title: 'الدردشة والأصدقاء',
+                      desc: 'إدارة قائمة الأصدقاء، الرسائل، والحظر من صفحة حسابي.',
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _accentBlue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () => onClose(),
+                  child: const Text(
+                    'بدء الاستخدام',
+                    style: TextStyle(
+                      color: _accentCyan,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GuideItem extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String desc;
+  const _GuideItem({
+    required this.icon,
+    required this.title,
+    required this.desc,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: const Color(0xFF00E5FF), size: 28),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  desc,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
