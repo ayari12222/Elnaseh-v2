@@ -33,29 +33,32 @@ jobs:
       - name: Fix broken lists in home_screen_v9.dart
         run: |
           python3 - <<'PY'
-          import re
           from pathlib import Path
           p = Path("lib/screens/home_screen_v9.dart")
-          src = p.read_text(encoding="utf-8", errors="replace")
-          lines = src.splitlines(keepends=True)
-          changed = 0
-          out = []
-          pat = re.compile(r'^(\s*final\s+(?:items|posts)\s*=\s*)[^;\n]*>\s*\[\s*\]\s*;(.*)$')
-          for i, line in enumerate(lines, 1):
-              m = pat.match(line.rstrip('\r\n'))
-              if m:
-                  eol = '\r\n' if line.endswith('\r\n') else ('\n' if line.endswith('\n') else '')
-                  fixed = f"{m.group(1)}>[];{m.group(2)}{eol}"
-                  print(f"FIXED line {i}: {line.strip()!r} -> {fixed.strip()!r}")
-                  out.append(fixed)
-                  changed += 1
-              else:
-                  if '>[]' in line or '=[]' in line:
-                      print(f"CANDIDATE line {i}: {line!r}")
-                  out.append(line)
-          print(f"TOTAL FIXED: {changed}")
-          if changed:
-              p.write_text(''.join(out), encoding="utf-8")
+          text = p.read_text(encoding="utf-8", errors="replace")
+
+          targets = [
+              ("final items = >[];", "final items = >[];"),
+              ("final posts = >[];", "final posts = >[];"),
+              ("= >[];", "= >[];"),
+          ]
+
+          total = 0
+          for old, new in targets:
+              count = text.count(old)
+              if count:
+                  text = text.replace(old, new)
+                  total += count
+                  print(f"Replaced {count}x: {old!r}")
+
+          if total == 0:
+              for i, line in enumerate(text.splitlines(), 1):
+                  if ">[]" in line or "items =" in line or "posts =" in line:
+                      if "[]" in line:
+                          print(f"LINE {i}: {line!r}")
+          else:
+              p.write_text(text, encoding="utf-8")
+          print(f"TOTAL_REPLACED={total}")
           PY
 
       - name: Build APK
