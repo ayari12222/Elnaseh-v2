@@ -27,7 +27,6 @@ import 'friend_sync_service.dart';
 import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
 import 'account_gate_screen.dart';
-import 'help_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
 class RadioPreset {
@@ -393,7 +392,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
     if (!_isDisposed && mounted) {
       setState(() {
-        _showHelpGuide = !_requiresAccountCreation && shouldShowHelp;
+        _showHelpGuide = false;
         _checkingOnboarding = false;
       });
     }
@@ -423,19 +422,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     await _loadRadioSettings();
     if (_isDisposed || !mounted) return;
     await _checkDraftStatus();
-  }
-
-  Future<void> _handleHelpGuideClosed() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_showInstructionsKey, false);
-    } catch (e, st) {
-      _logError('handleHelpGuideClosed', e, st);
-    }
-    if (!_isDisposed && mounted) {
-      setState(() => _showHelpGuide = false);
-    }
-    await _requestStartupPermissions();
   }
 
   @override
@@ -1083,7 +1069,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         _sessionSecretPinDisplay = cleanPin;
         _hasAccountPinConfigured = true;
         _requiresAccountCreation = false;
-        _showHelpGuide = shouldShowHelp;
+        _showHelpGuide = false;
         _checkingOnboarding = false;
       });
     }
@@ -4008,19 +3994,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         initialPin: _sessionSecretPinDisplay,
         pickAvatar: _pickAvatarBytes,
         onSubmit: _completeMandatoryAccountCreation,
-      );
-    }
-
-    if (_showHelpGuide) {
-      return Navigator(
-        onPopPage: (route, result) {
-          if (!route.didPop(result)) return false;
-          _handleHelpGuideClosed();
-          return true;
-        },
-        pages: const [
-          MaterialPage(child: HelpScreen()),
-        ],
       );
     }
 
