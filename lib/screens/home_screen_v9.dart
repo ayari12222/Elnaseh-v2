@@ -1016,7 +1016,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     final sessionReady = await _ensureFirebaseSession();
     if (!sessionReady || _authUid.trim().isEmpty) {
       _showSnack(
-        'تعذر تهيئة جلسة المصادقة، تحقق من الاتصال وحاول مرة أخرى',
+        'تعذر تهيئة جلسة المصادقة، تحقق من الاتصال وحاول مرة اخرى',
         backgroundColor: _sosRed,
       );
       return false;
@@ -1036,7 +1036,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     );
     if (!claimed) {
       _showSnack(
-        'هذا الاسم محجوز مسبقاً أو تعذر حجزه، اختر اسماً آخر',
+        'هذا الاسم محجوز مسبقا او تعذر حجزه، اختر اسما اخر',
         backgroundColor: _sosRed,
       );
       return false;
@@ -1082,7 +1082,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       await _requestStartupPermissions();
     }
     _listenToIncomingChatNotifications();
-    _showSnack('تم إنشاء حسابك بنجاح، أهلاً بك يا $cleanName');
+    _showSnack('تم انشاء حسابك بنجاح، اهلا بك يا $cleanName');
     return true;
   }
 
@@ -1572,7 +1572,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                 size: 19,
                               ),
                               label: Text(
-                                'إدارة الأصدقاء ونبض العائلة (${tempFriends.length})',
+                                'ادارة الاصدقاء ونبض العائلة (${tempFriends.length})',
                                 style: const TextStyle(
                                   color: _accentCyan,
                                   fontWeight: FontWeight.bold,
@@ -1832,7 +1832,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                 onPressed: () => Navigator.pop(ctx),
               ),
               title: const Text(
-                'الرسائل والأصدقاء',
+                'الرسائل والاصدقاء',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 16,
@@ -1862,7 +1862,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     ),
                     const SizedBox(height: 14),
                     const Text(
-                      'لا يوجد أصدقاء مضافون بعد لبدء محادثة',
+                      'لا يوجد اصدقاء مضافون بعد لبدء محادثة',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.white70, fontSize: 14),
                     ),
@@ -1878,7 +1878,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       ),
                       icon: const Icon(Icons.person_add),
                       label: const Text(
-                        'إدارة الأصدقاء والرادار',
+                        'ادارة الاصدقاء والرادار',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       onPressed: () {
@@ -3606,7 +3606,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     });
 
     if (_likedPostIds.contains(postId)) {
-      _showSnack('إعجابك مسجل مسبقاً', backgroundColor: _cardDark);
+      _showSnack('اعجابك مسجل مسبقا', backgroundColor: _cardDark);
       return;
     }
 
@@ -4482,11 +4482,11 @@ class _AccountCreationGateScreenState
       return;
     }
     if (name.length < 2) {
-      setState(() => _errorText = 'اكتب اسماً لا يقل عن حرفين');
+      setState(() => _errorText = 'اكتب اسما لا يقل عن حرفين');
       return;
     }
     if (pin.length < 4) {
-      setState(() => _errorText = 'الرمز السري يجب أن يكون 4 رموز على الأقل');
+      setState(() => _errorText = 'الرمز السري يجب ان يكون 4 رموز على الاقل');
       return;
     }
 
@@ -4505,7 +4505,7 @@ class _AccountCreationGateScreenState
     setState(() => _submitting = false);
     if (!ok) {
       setState(
-        () => _errorText = 'تعذر إتمام إنشاء الحساب، تحقق من الاسم والاتصال',
+        () => _errorText = 'تعذر اتمام انشاء الحساب، تحقق من الاسم والاتصال',
       );
     }
   }
@@ -4521,7 +4521,7 @@ class _AccountCreationGateScreenState
           elevation: 0,
           centerTitle: true,
           title: const Text(
-            'إنشاء حساب جديد',
+            'انشاء حساب جديد',
             style: TextStyle(
               color: Colors.white,
               fontSize: 17,
@@ -4543,7 +4543,7 @@ class _AccountCreationGateScreenState
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'أكمل بيانات حسابك للدخول إلى التطبيق',
+                    'اكمل بيانات حسابك للدخول الى التطبيق',
                     style: TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                   const SizedBox(height: 18),
@@ -4612,7 +4612,7 @@ class _AccountCreationGateScreenState
                     obscureText: _obscurePin,
                     style: const TextStyle(color: Colors.white),
                     decoration: InputDecoration(
-                      labelText: 'الرمز السري (4 رموز على الأقل)',
+                      labelText: 'الرمز السري (4 رموز على الاقل)',
                       labelStyle: const TextStyle(color: _accentCyan),
                       enabledBorder: const UnderlineInputBorder(
                         borderSide: BorderSide(color: Colors.white24),
@@ -4665,7 +4665,7 @@ class _AccountCreationGateScreenState
                               ),
                             )
                           : const Text(
-                              'إنشاء الحساب والدخول',
+                              'انشاء الحساب والدخول',
                               style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.bold,
