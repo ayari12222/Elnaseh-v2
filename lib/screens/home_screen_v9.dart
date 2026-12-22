@@ -26,7 +26,6 @@ import '../post_studio_screen.dart';
 import 'friend_sync_service.dart';
 import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
-import 'account_gate_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
 class RadioPreset {
@@ -274,6 +273,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       _incomingMessagesSub = _firestore
           .collection('friend_messages')
           .where('receiverId', isEqualTo: ownerKey)
+          .limit(50)
           .snapshots()
           .listen(
         (snap) {
@@ -439,9 +439,19 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       c.dispose();
     }
     _categoryControllers.clear();
-    _audioPlayer.dispose();
-    _radioPlayer.dispose();
     Future.microtask(() async {
+      try {
+        await _audioPlayer.stop();
+      } catch (_) {}
+      try {
+        await _radioPlayer.stop();
+      } catch (_) {}
+      try {
+        await _audioPlayer.dispose();
+      } catch (_) {}
+      try {
+        await _radioPlayer.dispose();
+      } catch (_) {}
       try {
         await TorchLight.disableTorch();
       } catch (_) {}
@@ -4118,12 +4128,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ),
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _currentIndex,
-          onTap: (index) {
-            setState(() => _currentIndex = index);
-            if (index == 1) {
-              _openFriendsInboxModal();
+          onTap: (index) async {
+            if (index == 0) {
+              setState(() => _currentIndex = 0);
+            } else if (index == 1) {
+              setState(() => _currentIndex = 1);
+              await _openFriendsInboxModal();
+              if (mounted) setState(() => _currentIndex = 0);
             } else if (index == 2) {
+              setState(() => _currentIndex = 2);
               _openDevicesStatusSheet();
+              if (mounted) setState(() => _currentIndex = 0);
             }
           },
           backgroundColor: _surfaceDark,
