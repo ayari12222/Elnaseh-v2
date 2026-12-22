@@ -1,4 +1,4 @@
-name: Build Android APK
+Name: Build Android APK
 
 on:
   push:
@@ -29,6 +29,19 @@ jobs:
 
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Inspect broken lines
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("lib/screens/home_screen_v9.dart").read_text(encoding="utf-8", errors="replace").splitlines()
+          for idx in (796, 3455, 8260):
+              start = max(0, idx - 3)
+              end = min(len(lines), idx + 2)
+              print(f"=== around {idx} ===")
+              for n in range(start, end):
+                  print(f"{n+1}: {lines[n]!r}")
+          PY
 
       - name: Build APK
         run: flutter build apk --release
