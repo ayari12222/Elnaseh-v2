@@ -22,7 +22,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.27.0'
+          flutter-version: '3.32.0'   # ✅ تم الترقية من 3.27.0
 
       - name: Generate Android Files
         run: flutter create --platforms=android .
@@ -42,7 +42,8 @@ jobs:
           for i, line in enumerate(lines, 1):
               if re.search(r'(items|posts)\s*=\s*.*>\s*\[\s*\]', line):
                   print(f"BEFORE {i}: {line!r}")
-                  fixed = re.sub(r'=\s*[^;\n]*>\s*\[\s*\]\s*;', '= >[];', line)
+                  # ✅ الإصلاح: نستبدل بـ = []; بدل = >[];
+                  fixed = re.sub(r'=\s*[^;\n]*>\s*\[\s*\]\s*;', '= [];', line)
                   lines[i - 1] = fixed
                   print(f"AFTER  {i}: {fixed!r}")
                   hits += 1
