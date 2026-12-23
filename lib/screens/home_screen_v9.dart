@@ -374,8 +374,21 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
       final resolvedId =
           '${map['userId'] ?? account.userId}'.trim().toUpperCase();
-      final name =
-          '${map['displayName'] ?? prefs.getString(_kUserName) ?? ''}'.trim();
+
+      final accountName = '${account.displayName}'.trim();
+      final mapName = '${map['displayName'] ?? map['name'] ?? ''}'.trim();
+      final prefName = (prefs.getString(_kUserName) ?? '').trim();
+      final authName = (_auth.currentUser?.displayName ?? '').trim();
+
+      final rawName = accountName.isNotEmpty ? accountName : mapName;
+      final resolvedName = rawName.isNotEmpty
+          ? rawName
+          : (prefName.isNotEmpty && prefName != 'مستخدم الناصح'
+              ? prefName
+              : (authName.isNotEmpty
+                  ? authName
+                  : (prefName.isNotEmpty ? prefName : 'مستخدم الناصح')));
+
       final b64 =
           '${map['avatarBase64'] ?? prefs.getString(_kAvatar) ?? ''}'.trim();
       Uint8List? av;
@@ -395,7 +408,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       if (!mounted || _disposed) return;
       setState(() {
         _userId = resolvedId.isEmpty ? 'NS-6844' : resolvedId;
-        if (name.isNotEmpty) _userName = name;
+        _userName = resolvedName;
         _secretPin = pin;
         _avatar = av;
         _radioIndex = idx.clamp(0, _radioNames.length - 1);
@@ -576,6 +589,120 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     await _pushFullScreenChat(
       peerId: sid,
       peerName: _latestSender ?? sid,
+    );
+  }
+
+  Future<void> _openRadarSheet() async {
+    final visible = _contacts
+        .where((c) => !_blocked.contains(c.friendId.trim().toUpperCase()))
+        .toList();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'رادار القرب والشبكة',
+                      style: TextStyle(
+                        color: _cyan,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        fontFamily: 'Cairo',
+                      ),
+                    ),
+                    Text(
+                      _meshReady ? 'نشط' : 'فحص مطلوب',
+                      style: TextStyle(
+                        color: _meshReady
+                            ? Colors.lightGreenAccent
+                            : Colors.amberAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (visible.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'لا يوجد أقارب ظاهرون في الرادار حالياً',
+                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  )
+                else
+                  ...visible.map((f) {
+                    final dist = f.lastKnownDistanceMeters;
+                    final distLabel = dist != null
+                        ? '${dist.round()} م'
+                        : 'قريب';
+                    return ListTile(
+                      leading: const Icon(Icons.radar, color: _cyan),
+                      title: Text(
+                        f.displayName,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${f.friendId} • $distLabel',
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openPeerChat(f);
+                        },
+                        child: const Text(
+                          'مراسلة',
+                          style: TextStyle(color: _cyan),
+                        ),
+                      ),
+                    );
+                  }),
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: _blue),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await [
+                      Permission.locationWhenInUse,
+                      Permission.bluetoothScan,
+                      Permission.bluetoothConnect,
+                      Permission.nearbyWifiDevices,
+                    ].request();
+                    await _checkPermissions();
+                    _toast('تم تحديث رادار القرب');
+                  },
+                  child: const Text(
+                    'تحديث المسح',
+                    style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1058,6 +1185,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                         await prefs.setString(_kSecretPin, pin);
                         await prefs.setStringList(_kBlocked, blocked);
                         await _storage.write(key: _kSecretPin, value: pin);
+                        try {
+                          await _auth.currentUser?.updateDisplayName(name);
+                        } catch (_) {}
 
                         _friendSync.updateAccountIdentity(
                           accountId: _userId,
@@ -1425,6 +1555,13 @@ class _HomeScreenV9State extends State<HomeScreenV9>
             ),
           ),
           const Spacer(),
+          _circleBtn(
+            icon: Icons.radar,
+            color: _meshReady ? Colors.lightGreenAccent : _cyan,
+            active: _meshReady,
+            onTap: _openRadarSheet,
+          ),
+          const SizedBox(width: 8),
           _circleBtn(
             icon: Icons.family_restroom,
             color: _cyan,
@@ -1845,7 +1982,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        // 1) إشعار الرسائل الواردة أولاً
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -1901,8 +2037,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ),
         ),
         const SizedBox(height: 12),
-
-        // 2) البحث عن الأصدقاء + إضافة أقارب
         Row(
           children: [
             Expanded(
@@ -1957,8 +2091,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ],
         ),
         const SizedBox(height: 12),
-
-        // 3) قائمة الأصدقاء للمراسلة (تفتح PeerChatScreen على كامل الهاتف)
         if (filteredContacts.isEmpty)
           Container(
             padding: const EdgeInsets.all(24),
