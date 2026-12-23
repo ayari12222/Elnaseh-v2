@@ -32,11 +32,26 @@ jobs:
 
       - name: Fix pubspec.yaml SDK constraint
         run: |
-          # حذف أي قسم environment قديم
-          sed -i '/^environment:/,/^[^[:space:]]/d' pubspec.yaml
-          # إضافة القسم الصحيح قبل قسم dependencies
-          sed -i '/^dependencies:/i environment:\n  sdk: ">=3.6.0 <4.0.0"\n' pubspec.yaml
-          # حذف ملف القفل القديم إن وجد
+          python3 - <<'PY'
+          import re, pathlib
+
+          p = pathlib.Path("pubspec.yaml")
+          content = p.read_text(encoding="utf-8")
+
+          # احذف أي قسم environment قديم بالكامل (سواء كان فارغاً أو تالفاً)
+          content = re.sub(r'(?ms)^environment:\s*\n(?:[ \t]+.*\n)*', '', content)
+
+          # أدخل قسم environment الصحيح بعد سطر الوصف (description) مباشرة إن وجد، وإلا في الأعلى
+          env_block = "environment:\n  sdk: '>=3.6.0 <4.0.0'\n"
+          if re.search(r'(?m)^description:.*$', content):
+              content = re.sub(r'(?m)^(description:.*\n)', r'\1\n' + env_block, content, count=1)
+          else:
+              content = env_block + "\n" + content
+
+          p.write_text(content, encoding="utf-8")
+          print("Updated pubspec.yaml:")
+          print(content)
+          PY
           rm -f pubspec.lock
 
       - name: Get dependencies
