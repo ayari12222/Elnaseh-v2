@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -35,7 +35,8 @@ class HomeScreenV9 extends StatefulWidget {
   State<HomeScreenV9> createState() => _HomeScreenV9State();
 }
 
-class _HomeScreenV9State extends State<HomeScreenV9> {
+class _HomeScreenV9State extends State<HomeScreenV9>
+    with WidgetsBindingObserver {
   static const _bg = Color(0xFF121212);
   static const _surface = Color(0xFF181818);
   static const _card = Color(0xFF1E1E1E);
@@ -67,6 +68,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   DateTime? _sosStart;
   DateTime? _lastCommentAt;
 
+  bool _disposed = false;
   int _tab = 0;
   int _sosSec = 0;
   bool _sosActive = false;
@@ -77,6 +79,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   bool _isAdmin = false;
   bool _missingPerm = false;
+  bool _meshReady = false;
   bool _showHeart = false;
   String _authUid = '';
   String _userId = 'NS-6844';
@@ -105,7 +108,25 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _bootstrap();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (_torchOn) {
+        _safeDisableTorch();
+      }
+    }
+  }
+
+  Future<void> _safeDisableTorch() async {
+    try {
+      await TorchLight.disableTorch();
+      _torchOn = false;
+    } catch (_) {}
   }
 
   Future<void> _bootstrap() async {
@@ -117,7 +138,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             .timeout(const Duration(seconds: 8));
         u = cred.user;
       }
-      if (u != null && mounted) {
+      if (u != null && mounted && !_disposed) {
         setState(() => _authUid = u!.uid);
       }
     } catch (_) {}
@@ -149,7 +170,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       final contacts = await ContactsService.instance.loadContacts(resolvedId);
       final idx = prefs.getInt(_kRadioIdx) ?? 0;
 
-      if (!mounted) return;
+      if (!mounted || _disposed) return;
       setState(() {
         _userId = resolvedId.isEmpty ? 'NS-6844' : resolvedId;
         if (name.isNotEmpty) _userName = name;
@@ -176,11 +197,18 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         Permission.nearbyWifiDevices,
       ];
       var missing = false;
+      var grantedAll = true;
       for (final p in perms) {
         final st = await p.status;
         if (st.isPermanentlyDenied || st.isRestricted) missing = true;
+        if (!st.isGranted) grantedAll = false;
       }
-      if (mounted) setState(() => _missingPerm = missing);
+      if (mounted && !_disposed) {
+        setState(() {
+          _missingPerm = missing;
+          _meshReady = grantedAll && !missing;
+        });
+      }
     } catch (_) {}
   }
 
@@ -191,34 +219,36 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           .collection('friend_messages')
           .where('receiverId', isEqualTo: _userId)
           .snapshots()
-          .listen((snap) {
-        var unread = 0;
-        String? sender;
-        String? preview;
-        var latestMs = -1;
-        for (final doc in snap.docs) {
-          final data = doc.data();
-          final isRead = data['isRead'] == true || data['read'] == true;
-          if (isRead) continue;
-          unread++;
-          final ts = data['createdAt'];
-          final ms = ts is Timestamp
-              ? ts.millisecondsSinceEpoch
-              : int.tryParse('${data['createdAtMs'] ?? 0}') ?? 0;
-          if (ms >= latestMs) {
-            latestMs = ms;
-            sender = '${data['senderName'] ?? 'صديق'}'.trim();
-            preview = '${data['text'] ?? ''}'.trim();
-          }
-        }
-        if (mounted) {
-          setState(() {
-            _unreadCount = unread;
-            _latestSender = unread > 0 ? sender : null;
-            _latestPreview = unread > 0 ? preview : null;
-          });
-        }
-      });
+          .listen(
+            (snap) {
+              if (!mounted || _disposed) return;
+              var unread = 0;
+              String? sender;
+              String? preview;
+              var latestMs = -1;
+              for (final doc in snap.docs) {
+                final data = doc.data();
+                final isRead = data['isRead'] == true || data['read'] == true;
+                if (isRead) continue;
+                unread++;
+                final ts = data['createdAt'];
+                final ms = ts is Timestamp
+                    ? ts.millisecondsSinceEpoch
+                    : int.tryParse('${data['createdAtMs'] ?? 0}') ?? 0;
+                if (ms >= latestMs) {
+                  latestMs = ms;
+                  sender = '${data['senderName'] ?? 'صديق'}'.trim();
+                  preview = '${data['text'] ?? ''}'.trim();
+                }
+              }
+              setState(() {
+                _unreadCount = unread;
+                _latestSender = unread > 0 ? sender : null;
+                _latestPreview = unread > 0 ? preview : null;
+              });
+            },
+            onError: (_) {},
+          );
     } catch (_) {}
   }
 
@@ -240,7 +270,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   void _toast(String msg, {Color? bg}) {
-    if (!mounted) return;
+    if (!mounted || _disposed) return;
     ScaffoldMessenger.of(context)
       ..removeCurrentSnackBar()
       ..showSnackBar(
@@ -255,7 +285,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     try {
       await _radioPlayer.stop();
     } catch (_) {}
-    if (mounted) setState(() => _radioActive = false);
+    if (mounted && !_disposed) setState(() => _radioActive = false);
   }
 
   Future<void> _toggleRadio() async {
@@ -264,7 +294,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       return;
     }
     if (_sosActive) await _toggleSos();
-    setState(() => _radioActive = true);
+    if (mounted && !_disposed) setState(() => _radioActive = true);
     try {
       await _radioPlayer.stop();
       await _radioPlayer.setVolume(1.0);
@@ -286,25 +316,30 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
       _sosStart = DateTime.now();
       _sosSec = 0;
-      setState(() => _sosActive = true);
+      if (mounted && !_disposed) setState(() => _sosActive = true);
 
       _sosClock?.cancel();
       _sosClock = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!_sosActive || _sosStart == null || !mounted) return;
+        if (!_sosActive || _sosStart == null || !mounted || _disposed) return;
         setState(
           () => _sosSec = DateTime.now().difference(_sosStart!).inSeconds,
         );
       });
 
-      Vibration.vibrate(duration: 800);
+      try {
+        Vibration.vibrate(duration: 800);
+      } catch (_) {}
       _vibTimer?.cancel();
       _vibTimer = Timer.periodic(const Duration(milliseconds: 1050), (_) {
-        if (_sosActive) Vibration.vibrate(duration: 800);
+        if (!_sosActive || _disposed) return;
+        try {
+          Vibration.vibrate(duration: 800);
+        } catch (_) {}
       });
 
       _flashTimer?.cancel();
       _flashTimer = Timer.periodic(const Duration(milliseconds: 380), (_) async {
-        if (!_sosActive || _torchBusy) return;
+        if (!_sosActive || _torchBusy || _disposed) return;
         _torchBusy = true;
         try {
           if (_torchOn) {
@@ -324,13 +359,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       _sosClock?.cancel();
       _sosStart = null;
       _sosSec = 0;
-      _torchOn = false;
       try {
         await _sosPlayer.stop();
-        await Vibration.cancel();
-        await TorchLight.disableTorch();
       } catch (_) {}
-      if (mounted) setState(() => _sosActive = false);
+      try {
+        await Vibration.cancel();
+      } catch (_) {}
+      await _safeDisableTorch();
+      if (mounted && !_disposed) setState(() => _sosActive = false);
     }
   }
 
@@ -355,7 +391,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     Icon(Icons.shield_rounded, color: _cyan),
                     SizedBox(width: 8),
                     Text(
-                      'تحكم سريع بالدرع والحماية',
+                      'تحكم سريع بالدرع وMesh',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 16,
@@ -375,11 +411,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     color: _sosActive ? _red : Colors.lightGreenAccent,
                   ),
                   title: const Text(
-                    'وضع الاستغاثة SOS',
+                    'حالة الطوارئ والشبكة المحلية',
                     style: TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                   subtitle: Text(
-                    _sosActive ? 'نشط (${_fmtSec(_sosSec)})' : 'في وضع الاستعداد',
+                    _sosActive
+                        ? 'SOS نشط (${_fmtSec(_sosSec)})'
+                        : (_meshReady ? 'Mesh جاهز' : 'Mesh يحتاج أذونات'),
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
@@ -399,9 +437,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                             Permission.nearbyWifiDevices,
                           ].request();
                           await _checkPermissions();
-                          _toast('تم فحص الأذونات');
+                          _toast('تم فحص أذونات Mesh');
                         },
-                        child: const Text('فحص الأذونات'),
+                        child: const Text('فحص Mesh'),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -555,7 +593,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                 } else {
                   ok = saved == hash;
                 }
-                if (mounted && ok) setState(() => _isAdmin = true);
+                if (mounted && !_disposed && ok) {
+                  setState(() => _isAdmin = true);
+                }
                 if (ctx.mounted) Navigator.pop(ctx);
                 _toast(ok ? 'تم تفعيل وضع الإدارة' : 'رمز خاطئ');
               },
@@ -637,7 +677,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                         accountId: _userId,
                         accountName: name,
                       );
-                      if (mounted) {
+                      if (mounted && !_disposed) {
                         setState(() {
                           _userName = name;
                           _avatar = tempAvatar;
@@ -695,13 +735,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Future<void> _toggleLike(String id) async {
     if (id.isEmpty) return;
     _heartTimer?.cancel();
-    setState(() => _showHeart = true);
+    if (mounted && !_disposed) setState(() => _showHeart = true);
     _heartTimer = Timer(const Duration(milliseconds: 650), () {
-      if (mounted) setState(() => _showHeart = false);
+      if (mounted && !_disposed) setState(() => _showHeart = false);
     });
     if (_liked.contains(id)) return;
     final next = [..._liked, id];
-    setState(() => _liked = next);
+    if (mounted && !_disposed) setState(() => _liked = next);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_kLiked, next);
     await _firestore
@@ -908,6 +948,42 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  Widget _categoryDropdown() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: _card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _cyan.withValues(alpha: 0.65)),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _selectedTag,
+          dropdownColor: _card,
+          icon: const Icon(Icons.arrow_drop_down, color: _cyan),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            fontFamily: 'Cairo',
+          ),
+          items: _tags
+              .map(
+                (t) => DropdownMenuItem<String>(
+                  value: t,
+                  child: Text('تصنيف: $t'),
+                ),
+              )
+              .toList(),
+          onChanged: (val) {
+            if (val == null) return;
+            setState(() => _selectedTag = val);
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _feedBody() {
     return Stack(
       children: [
@@ -1078,46 +1154,54 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           top: 10,
           left: 12,
           right: 12,
-          child: SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _tags.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final t = _tags[i];
-                final active = t == _selectedTag;
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedTag = t),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: active ? _blue : _card,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: active ? _cyan : Colors.white12,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        t,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: 'Cairo',
+          child: Row(
+            children: [
+              _categoryDropdown(),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _tags.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                    itemBuilder: (_, i) {
+                      final t = _tags[i];
+                      final active = t == _selectedTag;
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedTag = t),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: active ? _blue : _card,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: active ? _cyan : Colors.white12,
+                            ),
+                          ),
+                          child: Center(
+                            child: Text(
+                              t,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'Cairo',
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
+                ),
+              ),
+            ],
           ),
         ),
         if (_radioActive)
           Positioned(
-            top: 54,
+            top: 56,
             left: 12,
             right: 12,
             child: Container(
@@ -1150,7 +1234,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           ),
         if (_unreadCount > 0 && _latestSender != null)
           Positioned(
-            top: _radioActive ? 98 : 54,
+            top: _radioActive ? 100 : 56,
             left: 12,
             right: 12,
             child: GestureDetector(
@@ -1252,6 +1336,35 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         Card(
           color: _card,
           child: ListTile(
+            leading: Icon(
+              Icons.hub,
+              color: _meshReady ? Colors.lightGreenAccent : _cyan,
+            ),
+            title: const Text(
+              'وضع Mesh المحلي',
+              style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
+            ),
+            subtitle: Text(
+              _meshReady
+                  ? 'جاهز للاتصال القريب (${_contacts.length} جهة)'
+                  : 'يحتاج تفعيل أذونات الموقع/البلوتوث',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            trailing: TextButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RadarScreen()),
+              ),
+              child: const Text('الرادار', style: TextStyle(color: _cyan)),
+            ),
+          ),
+        ),
+        Card(
+          color: _card,
+          child: ListTile(
             leading: const Icon(Icons.badge, color: _cyan),
             title: const Text(
               'معرف الحساب',
@@ -1334,6 +1447,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   @override
   void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _messagesSub?.cancel();
     _flashTimer?.cancel();
     _vibTimer?.cancel();
@@ -1482,9 +1597,11 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             BottomNavigationBarItem(
               icon: Icon(
                 Icons.devices,
-                color: _missingPerm ? Colors.amberAccent : null,
+                color: _missingPerm
+                    ? Colors.amberAccent
+                    : (_meshReady ? Colors.lightGreenAccent : null),
               ),
-              label: 'الأجهزة',
+              label: 'Mesh',
             ),
           ],
         ),
