@@ -23,6 +23,8 @@ import '../post_studio_screen.dart';
 import '../services/contacts_service.dart';
 import '../services/guest_identity_service.dart';
 import 'friend_sync_service.dart';
+// عدّل هذا السطر إلى مسار شاشة الرادار المستقلة عندك، مثلاً:
+// import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
@@ -52,6 +54,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   static const _kAdminHash = 'elnaseh_v9_admin_pin_hash';
   static const _kCategories = 'elnaseh_v9_categories';
   static const _kManageValue = '__manage_categories__';
+  static const _defaultName = 'مستخدم الناصح';
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _friendSearchCtrl = TextEditingController();
@@ -87,7 +90,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   bool _showHeart = false;
   String _authUid = '';
   String _userId = 'NS-6844';
-  String _userName = 'مستخدم الناصح';
+  String _userName = '';
   String _secretPin = '';
   Uint8List? _avatar;
   List<String> _liked = [];
@@ -115,6 +118,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     'https://radio.mosaiquefm.net/mosalive',
     'https://rtstream.radionationale.tn/live',
   ];
+
+  String get _displayAccountName =>
+      _userName.trim().isNotEmpty ? _userName.trim() : _userId;
 
   @override
   void initState() {
@@ -165,6 +171,16 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       return raw.whereType<TrustedContact>().toList();
     }
     return const <TrustedContact>[];
+  }
+
+  Uint8List? _decodeAvatar(String rawB64) {
+    final clean = rawB64.trim();
+    if (clean.isEmpty) return null;
+    try {
+      return base64Decode(clean.contains(',') ? clean.split(',').last : clean);
+    } catch (_) {
+      return null;
+    }
   }
 
   List<String> _normalizeCategories(Iterable<dynamic> raw) {
@@ -375,27 +391,50 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       final resolvedId =
           '${map['userId'] ?? account.userId}'.trim().toUpperCase();
 
-      final accountName = '${account.displayName}'.trim();
-      final mapName = '${map['displayName'] ?? map['name'] ?? ''}'.trim();
-      final prefName = (prefs.getString(_kUserName) ?? '').trim();
-      final authName = (_auth.currentUser?.displayName ?? '').trim();
+      final candidates = [
+        '${account.displayName}'.trim(),
+        '${map['displayName'] ?? map['name'] ?? ''}'.trim(),
+        (prefs.getString(_kUserName) ?? '').trim(),
+        (_auth.currentUser?.displayName ?? '').trim(),
+      ];
 
-      final rawName = accountName.isNotEmpty ? accountName : mapName;
-      final resolvedName = rawName.isNotEmpty
-          ? rawName
-          : (prefName.isNotEmpty && prefName != 'مستخدم الناصح'
-              ? prefName
-              : (authName.isNotEmpty
-                  ? authName
-                  : (prefName.isNotEmpty ? prefName : 'مستخدم الناصح')));
-
-      final b64 =
-          '${map['avatarBase64'] ?? prefs.getString(_kAvatar) ?? ''}'.trim();
-      Uint8List? av;
-      if (b64.isNotEmpty) {
-        av = base64Decode(b64.contains(',') ? b64.split(',').last : b64);
+      String resolvedName = '';
+      for (final c in candidates) {
+        if (c.isNotEmpty && c != _defaultName) {
+          resolvedName = c;
+          break;
+        }
       }
 
+      String resolvedAvatarB64 =
+          '${map['avatarBase64'] ?? prefs.getString(_kAvatar) ?? ''}'.trim();
+
+      if (resolvedId.isNotEmpty &&
+          (resolvedName.isEmpty || resolvedAvatarB64.isEmpty)) {
+        try {
+          final doc = await _firestore
+              .collection('audience_accounts')
+              .doc(resolvedId)
+              .get();
+          final d = doc.data();
+          if (d != null) {
+            final remoteName =
+                '${d['displayName'] ?? d['name'] ?? ''}'.trim();
+            final remoteAvatar =
+                '${d['avatarBase64'] ?? d['avatar'] ?? ''}'.trim();
+            if (resolvedName.isEmpty &&
+                remoteName.isNotEmpty &&
+                remoteName != _defaultName) {
+              resolvedName = remoteName;
+            }
+            if (resolvedAvatarB64.isEmpty && remoteAvatar.isNotEmpty) {
+              resolvedAvatarB64 = remoteAvatar;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final av = _decodeAvatar(resolvedAvatarB64);
       final pinFromSecure = await _storage.read(key: _kSecretPin);
       final pin = (pinFromSecure ??
               '${map['secretPin'] ?? prefs.getString(_kSecretPin) ?? ''}')
@@ -419,7 +458,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
       _friendSync.updateAccountIdentity(
         accountId: _userId,
-        accountName: _userName,
+        accountName: _displayAccountName,
       );
     } catch (_) {}
   }
@@ -548,7 +587,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         fullscreenDialog: true,
         builder: (_) => PeerChatScreen(
           accountId: _userId,
-          accountName: _userName,
+          accountName: _displayAccountName,
           peerName: peerName.trim().isEmpty ? cleanPeerId : peerName.trim(),
           peerId: cleanPeerId,
           threadKey: pair.join('_'),
@@ -592,118 +631,14 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     );
   }
 
-  Future<void> _openRadarSheet() async {
-    final visible = _contacts
-        .where((c) => !_blocked.contains(c.friendId.trim().toUpperCase()))
-        .toList();
-
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: _card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'رادار القرب والشبكة',
-                      style: TextStyle(
-                        color: _cyan,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        fontFamily: 'Cairo',
-                      ),
-                    ),
-                    Text(
-                      _meshReady ? 'نشط' : 'فحص مطلوب',
-                      style: TextStyle(
-                        color: _meshReady
-                            ? Colors.lightGreenAccent
-                            : Colors.amberAccent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                if (visible.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                      'لا يوجد أقارب ظاهرون في الرادار حالياً',
-                      style: TextStyle(color: Colors.white54, fontSize: 12),
-                    ),
-                  )
-                else
-                  ...visible.map((f) {
-                    final dist = f.lastKnownDistanceMeters;
-                    final distLabel = dist != null
-                        ? '${dist.round()} م'
-                        : 'قريب';
-                    return ListTile(
-                      leading: const Icon(Icons.radar, color: _cyan),
-                      title: Text(
-                        f.displayName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontFamily: 'Cairo',
-                        ),
-                      ),
-                      subtitle: Text(
-                        '${f.friendId} • $distLabel',
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 11,
-                        ),
-                      ),
-                      trailing: TextButton(
-                        onPressed: () {
-                          Navigator.pop(ctx);
-                          _openPeerChat(f);
-                        },
-                        child: const Text(
-                          'مراسلة',
-                          style: TextStyle(color: _cyan),
-                        ),
-                      ),
-                    );
-                  }),
-                const SizedBox(height: 8),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: _blue),
-                  onPressed: () async {
-                    Navigator.pop(ctx);
-                    await [
-                      Permission.locationWhenInUse,
-                      Permission.bluetoothScan,
-                      Permission.bluetoothConnect,
-                      Permission.nearbyWifiDevices,
-                    ].request();
-                    await _checkPermissions();
-                    _toast('تم تحديث رادار القرب');
-                  },
-                  child: const Text(
-                    'تحديث المسح',
-                    style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  Future<void> _openRadarScreen() async {
+    // بعد استيراد شاشة الرادار المستقلة، استبدل هذا الكود بـ:
+    // await Navigator.of(context, rootNavigator: true).push(
+    //   MaterialPageRoute(fullscreenDialog: true, builder: (_) => const RadarScreen()),
+    // );
+    // await _loadIdentityAndContacts();
+    setState(() => _tab = 2);
+    _toast('افتح شاشة الرادار المستقلة بربط كلاس الرادار هنا');
   }
 
   String _pulseLabel(family_pulse.PulseState state) {
@@ -1044,14 +979,15 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       ),
                       TextButton.icon(
                         onPressed: () async {
+                          final draftName = nameCtrl.text.trim();
                           await Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (_) => SocialAccountsScreen(
                                 initialAccountId: _userId,
-                                initialAccountName: nameCtrl.text.trim().isEmpty
-                                    ? _userName
-                                    : nameCtrl.text.trim(),
+                                initialAccountName: draftName.isNotEmpty
+                                    ? draftName
+                                    : _displayAccountName,
                               ),
                             ),
                           );
@@ -1160,7 +1096,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       ),
                       onPressed: () async {
                         final name = nameCtrl.text.trim();
-                        if (name.isEmpty) return;
+                        if (name.isEmpty || name == _defaultName) {
+                          _toast('اكتب اسم حسابك الحقيقي أولاً', bg: _red);
+                          return;
+                        }
                         final pin = pinCtrl.text.trim();
                         final b64 = removeAvatar
                             ? ''
@@ -1187,6 +1126,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                         await _storage.write(key: _kSecretPin, value: pin);
                         try {
                           await _auth.currentUser?.updateDisplayName(name);
+                        } catch (_) {}
+                        try {
+                          await _firestore
+                              .collection('audience_accounts')
+                              .doc(_userId)
+                              .set({
+                            'userId': _userId,
+                            'displayName': name,
+                            'avatarBase64': b64,
+                            'updatedAt': FieldValue.serverTimestamp(),
+                          }, SetOptions(merge: true));
                         } catch (_) {}
 
                         _friendSync.updateAccountIdentity(
@@ -1451,7 +1401,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                               .set({
                             'text': txt,
                             'authUid': _authUid,
-                            'userName': _userName,
+                            'userName': _displayAccountName,
                             'createdAt': FieldValue.serverTimestamp(),
                           });
                           await ref.set(
@@ -1559,7 +1509,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
             icon: Icons.radar,
             color: _meshReady ? Colors.lightGreenAccent : _cyan,
             active: _meshReady,
-            onTap: _openRadarSheet,
+            onTap: _openRadarScreen,
           ),
           const SizedBox(width: 8),
           _circleBtn(
@@ -2076,7 +2026,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   MaterialPageRoute(
                     builder: (_) => SocialAccountsScreen(
                       initialAccountId: _userId,
-                      initialAccountName: _userName,
+                      initialAccountName: _displayAccountName,
                     ),
                   ),
                 );
@@ -2267,9 +2217,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
             child: ListView(
               children: [
                 ListTile(
-                  leading: const Icon(Icons.person, color: _cyan),
+                  leading: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: _card,
+                    backgroundImage:
+                        _avatar != null ? MemoryImage(_avatar!) : null,
+                    child: _avatar == null
+                        ? const Icon(Icons.person, color: _cyan, size: 18)
+                        : null,
+                  ),
                   title: Text(
-                    _userName,
+                    _displayAccountName,
                     style: const TextStyle(
                       color: Colors.white,
                       fontFamily: 'Cairo',
@@ -2298,7 +2256,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       MaterialPageRoute(
                         builder: (_) => SocialAccountsScreen(
                           initialAccountId: _userId,
-                          initialAccountName: _userName,
+                          initialAccountName: _displayAccountName,
                         ),
                       ),
                     );
