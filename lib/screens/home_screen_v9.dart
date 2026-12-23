@@ -23,8 +23,7 @@ import '../post_studio_screen.dart';
 import '../services/contacts_service.dart';
 import '../services/guest_identity_service.dart';
 import 'friend_sync_service.dart';
-// عدّل هذا السطر إلى مسار شاشة الرادار المستقلة عندك، مثلاً:
-// import 'radar_screen.dart';
+import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
@@ -392,7 +391,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           '${map['userId'] ?? account.userId}'.trim().toUpperCase();
 
       final candidates = [
-        '${account.displayName}'.trim(),
+        account.displayName.trim(),
         '${map['displayName'] ?? map['name'] ?? ''}'.trim(),
         (prefs.getString(_kUserName) ?? '').trim(),
         (_auth.currentUser?.displayName ?? '').trim(),
@@ -632,13 +631,17 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   Future<void> _openRadarScreen() async {
-    // بعد استيراد شاشة الرادار المستقلة، استبدل هذا الكود بـ:
-    // await Navigator.of(context, rootNavigator: true).push(
-    //   MaterialPageRoute(fullscreenDialog: true, builder: (_) => const RadarScreen()),
-    // );
-    // await _loadIdentityAndContacts();
-    setState(() => _tab = 2);
-    _toast('افتح شاشة الرادار المستقلة بربط كلاس الرادار هنا');
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => RadarScreen(
+          accountId: _userId,
+          accountName: _displayAccountName,
+          avatarBytes: _avatar,
+        ),
+      ),
+    );
+    await _loadIdentityAndContacts();
   }
 
   String _pulseLabel(family_pulse.PulseState state) {
@@ -829,7 +832,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     final nameCtrl = TextEditingController(text: _userName);
     final pinCtrl = TextEditingController(text: _secretPin);
     var tempAvatar = _avatar;
-    var removeAvatar = false;
     var pinVisible = false;
     var contacts = List<TrustedContact>.from(_contacts);
     var blocked = List<String>.from(_blocked);
@@ -880,49 +882,26 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   ),
                   const SizedBox(height: 14),
                   Center(
-                    child: Column(
-                      children: [
-                        GestureDetector(
-                          onTap: () async {
-                            final f = await _picker.pickImage(
-                              source: ImageSource.gallery,
-                              imageQuality: 70,
-                              maxWidth: 512,
-                            );
-                            if (f == null) return;
-                            final bytes = await File(f.path).readAsBytes();
-                            setModal(() {
-                              tempAvatar = bytes;
-                              removeAvatar = false;
-                            });
-                          },
-                          child: CircleAvatar(
-                            radius: 40,
-                            backgroundColor: _bg,
-                            backgroundImage: tempAvatar != null
-                                ? MemoryImage(tempAvatar!)
-                                : null,
-                            child: tempAvatar == null
-                                ? const Icon(Icons.camera_alt, color: _cyan)
-                                : null,
-                          ),
-                        ),
-                        if (tempAvatar != null)
-                          TextButton(
-                            onPressed: () => setModal(() {
-                              tempAvatar = null;
-                              removeAvatar = true;
-                            }),
-                            child: const Text(
-                              'إزالة الصورة',
-                              style: TextStyle(
-                                color: Colors.redAccent,
-                                fontSize: 12,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                          ),
-                      ],
+                    child: GestureDetector(
+                      onTap: () async {
+                        final f = await _picker.pickImage(
+                          source: ImageSource.gallery,
+                          imageQuality: 70,
+                          maxWidth: 512,
+                        );
+                        if (f == null) return;
+                        final bytes = await File(f.path).readAsBytes();
+                        setModal(() => tempAvatar = bytes);
+                      },
+                      child: CircleAvatar(
+                        radius: 40,
+                        backgroundColor: _bg,
+                        backgroundImage:
+                            tempAvatar != null ? MemoryImage(tempAvatar!) : null,
+                        child: tempAvatar == null
+                            ? const Icon(Icons.camera_alt, color: _cyan)
+                            : null,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1101,11 +1080,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                           return;
                         }
                         final pin = pinCtrl.text.trim();
-                        final b64 = removeAvatar
-                            ? ''
-                            : (tempAvatar != null
-                                ? base64Encode(tempAvatar!)
-                                : '');
+                        final b64 =
+                            tempAvatar != null ? base64Encode(tempAvatar!) : '';
 
                         await GuestIdentityService.instance
                             .saveIdentityDetails(
@@ -1116,9 +1092,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
                         final prefs = await SharedPreferences.getInstance();
                         await prefs.setString(_kUserName, name);
-                        if (removeAvatar) {
-                          await prefs.remove(_kAvatar);
-                        } else if (b64.isNotEmpty) {
+                        if (b64.isNotEmpty) {
                           await prefs.setString(_kAvatar, b64);
                         }
                         await prefs.setString(_kSecretPin, pin);
@@ -1134,7 +1108,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                               .set({
                             'userId': _userId,
                             'displayName': name,
-                            'avatarBase64': b64,
+                            if (b64.isNotEmpty) 'avatarBase64': b64,
                             'updatedAt': FieldValue.serverTimestamp(),
                           }, SetOptions(merge: true));
                         } catch (_) {}
@@ -1148,7 +1122,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                           setState(() {
                             _userName = name;
                             _secretPin = pin;
-                            _avatar = removeAvatar ? null : tempAvatar;
+                            _avatar = tempAvatar ?? _avatar;
                             _blocked = blocked;
                             _contacts = contacts;
                           });
