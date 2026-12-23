@@ -30,6 +30,12 @@ jobs:
             flutter create --platforms=android .
           fi
 
+      - name: Ensure Dart SDK constraint
+        run: |
+          if ! grep -q "^environment:" pubspec.yaml; then
+            printf "\nenvironment:\n  sdk: '>=3.6.0 <4.0.0'\n" >> pubspec.yaml
+          fi
+
       - name: Get dependencies
         run: flutter pub get
 
