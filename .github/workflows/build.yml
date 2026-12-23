@@ -22,10 +22,13 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.32.0'   # ✅ تم الترقية من 3.27.0
+          flutter-version: '3.32.0'
 
       - name: Generate Android Files
-        run: flutter create --platforms=android .
+        run: |
+          if [ ! -f "android/app/build.gradle" ] && [ ! -f "android/app/build.gradle.kts" ]; then
+            flutter create --platforms=android .
+          fi
 
       - name: Get dependencies
         run: flutter pub get
@@ -37,19 +40,33 @@ jobs:
           from pathlib import Path
           p = Path("lib/screens/home_screen_v9.dart")
           raw = p.read_text(encoding="utf-8", errors="replace")
-          lines = raw.splitlines(keepends=True)
-          hits = 0
-          for i, line in enumerate(lines, 1):
-              if re.search(r'(items|posts)\s*=\s*.*>\s*\[\s*\]', line):
-                  print(f"BEFORE {i}: {line!r}")
-                  # ✅ الإصلاح: نستبدل بـ = []; بدل = >[];
-                  fixed = re.sub(r'=\s*[^;\n]*>\s*\[\s*\]\s*;', '= [];', line)
-                  lines[i - 1] = fixed
-                  print(f"AFTER  {i}: {fixed!r}")
-                  hits += 1
-          print(f"HITS={hits}")
-          if hits:
-              p.write_text("".join(lines), encoding="utf-8")
+          updated = raw
+
+          # 1. إصلاح items/posts = >[];  إلى  items/posts = [];
+          updated = re.sub(
+              r'(items|posts)\s*=\s*[^;\n]*>\s*\[\s*\]\s*;',
+              r'\1 = [];',
+              updated
+          )
+
+          # 2. إصلاح StreamBuilder<QuerySnapshot>>  (مع أو بدون قوس بعدها)
+          updated = re.sub(
+              r'StreamBuilder<QuerySnapshot>>\s*(\()?',
+              r'StreamBuilder<QuerySnapshot>\1',
+              updated
+          )
+
+          # 3. إصلاح activeThumbColor (غير مدعوم في Flutter 3.32.0) إلى activeColor
+          updated = updated.replace('activeThumbColor:', 'activeColor:')
+
+          # 4. تنظيف أي مسافات أو رموز زائدة
+          updated = updated.replace('= >[]', '= []')
+
+          if updated != raw:
+              p.write_text(updated, encoding="utf-8")
+              print("PATCHED=1")
+          else:
+              print("PATCHED=0")
           PY
 
       - name: Build APK
