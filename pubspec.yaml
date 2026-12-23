@@ -1,93 +1,51 @@
-name: elnaseh_app
-description: تطبيق الناصح للتواصل بدون إنترنت
-publish_to: 'none'
-version: 1.0.0+1
+name: Build Android APK
 
-environment:
-  sdk: '>=3.0.0 <4.0.0'
+on:
+  push:
+    branches: [ "main", "stable", "v2-clean", "ayari-clean", "ayari2-clean-2", "test-no-deps" ]
+  workflow_dispatch:
 
-dependencies:
-  flutter:
-    sdk: flutter
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-  # المكتبات الأساسية
-  audioplayers: ^6.0.0
-  record: ^6.0.0
-  torch_light: ^1.1.0
-  vibration: ^2.0.0
-  share_plus: ^7.2.0
-  image_gallery_saver_plus: ^4.0.1
-  supabase_flutter: ^2.5.0
-  font_awesome_flutter: ^10.7.0
-  permission_handler: ^11.3.1
-  noise_meter: ^5.0.1
-  connectivity_plus: ^6.0.5
-  
-  # مكتبات الخلفية والمنبهات (تم تحديثها لتتوافق مع الكود)
-  flutter_background_service: ^5.1.0
-  android_alarm_manager_plus: ^4.0.4
-  flutter_local_notifications: ^17.2.4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
 
-  shared_preferences: ^2.3.3
-  sensors_plus: ^6.0.0
-  nearby_connections: ^4.3.0
-  geolocator: ^12.0.0
-  geocoding: ^3.0.0 # ✅ جديد: لجلب اسم المدينة والحي من الإحداثيات
-  url_launcher: ^6.3.0
-  flutter_blue_plus: ^2.2.1 # ✅ تم التعديل هنا لحل التعارض
-  flutter_mesh_network: ^0.1.3
-  encrypt: ^5.0.3
-  flutter_secure_storage: ^9.2.2
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.27.0'
 
-  # قاعدة البيانات والـ Mesh
-  sqflite: ^2.3.3
-  path: ^1.9.0
-  crypto: ^3.0.3
+      - name: Generate Android Files
+        run: |
+          if [ ! -f "android/app/build.gradle" ] && [ ! -f "android/app/build.gradle.kts" ]; then
+            flutter create --platforms=android .
+          fi
 
-  # المنصة الإعلامية (Firebase)
-  firebase_core: ^3.6.0
-  cloud_firestore: ^5.4.4
-  firebase_auth: ^5.3.1
-  image_picker: ^1.0.7
-  firebase_storage: ^12.3.2
+      - name: Get dependencies
+        run: flutter pub get
 
-  # استوديو النشر (Post Studio)
-  screenshot: ^3.0.0
-  google_fonts: ^6.1.0
-  flutter_colorpicker: ^1.0.3
+      - name: Temp minimal main for build test
+        run: |
+          cat <<'EOF' > lib/main.dart
+          import 'package:flutter/material.dart';
 
-  # رفع الصور (Cloudinary)
-  cloudinary_public: ^0.23.1
-  http: ^1.2.2
+          void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('Test')))));
+          EOF
 
-  # الخريطة (Radar Mini-Map)
-  flutter_map: ^6.1.0
-  latlong2: ^0.9.0
+      - name: Build APK
+        run: flutter build apk --release
 
-  # البطارية والملفات المؤقتة
-  battery_plus: ^6.0.0
-  path_provider: ^2.1.2
-
-  # الأمان: Ed25519 + X25519 + UUID v4
-  cryptography: ^2.7.0
-  uuid: ^4.5.0
-
-  # إضافات نظام DMS المتقدم
-  workmanager: ^0.5.2
-  device_info_plus: ^10.1.2
-
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^3.0.0
-
-# ⚠️ مهم جداً: هذا السطر يمنع تعارض النسخ
-dependency_overrides:
-  path: ^1.9.1
-  # نضيف هذا لتجنب تعارض إصدار الـ plugin مع Firebase
-  plugin_platform_interface: ^2.1.8
-
-flutter:
-  uses-material-design: true
-  assets:
-    - assets/war-alarm-sound-long.mp3
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Elnaseh-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
