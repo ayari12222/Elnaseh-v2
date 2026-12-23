@@ -22,7 +22,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.32.0'
+          flutter-version: '3.27.0'   # ✅ العودة إلى 3.27.0
 
       - name: Generate Android Files
         run: |
@@ -49,17 +49,17 @@ jobs:
               updated
           )
 
-          # 2. إصلاح StreamBuilder<QuerySnapshot>>  (مع أو بدون قوس بعدها)
+          # 2. إصلاح StreamBuilder<QuerySnapshot>>  إلى  StreamBuilder<QuerySnapshot>(
           updated = re.sub(
               r'StreamBuilder<QuerySnapshot>>\s*(\()?',
               r'StreamBuilder<QuerySnapshot>\1',
               updated
           )
 
-          # 3. إصلاح activeThumbColor (غير مدعوم في Flutter 3.32.0) إلى activeColor
+          # 3. إصلاح activeThumbColor  إلى  activeColor (غير مدعوم في 3.27.0)
           updated = updated.replace('activeThumbColor:', 'activeColor:')
 
-          # 4. تنظيف أي مسافات أو رموز زائدة
+          # 4. تنظيف أي رموز زائدة
           updated = updated.replace('= >[]', '= []')
 
           if updated != raw:
