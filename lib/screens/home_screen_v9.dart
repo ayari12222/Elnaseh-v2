@@ -18,9 +18,9 @@ import 'package:vibration/vibration.dart';
 
 import '../family_pulse_all.dart' as family_pulse;
 import '../models/trusted_contact.dart';
+import '../peer_chat_screen.dart';
 import '../post_studio_screen.dart';
 import '../services/contacts_service.dart';
-import '../services/friends_chat_service.dart';
 import '../services/guest_identity_service.dart';
 import 'friend_sync_service.dart';
 import 'social_accounts_screen.dart';
@@ -54,6 +54,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   static const _kManageValue = '__manage_categories__';
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  final _friendSearchCtrl = TextEditingController();
   final _firestore = FirebaseFirestore.instance;
   final _auth = FirebaseAuth.instance;
   final _sosPlayer = AudioPlayer();
@@ -92,9 +93,13 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   List<String> _liked = [];
   List<String> _blocked = [];
   List<TrustedContact> _contacts = [];
+  String _friendQuery = '';
+
   int _unreadCount = 0;
   String? _latestSender;
+  String? _latestSenderId;
   String? _latestPreview;
+  String _lastNotifiedMsgKey = '';
 
   static const _defaultCategories = ['الكل', 'عاجل', 'ميداني', 'إرشاد'];
   List<String> _categories = List<String>.from(_defaultCategories);
@@ -443,8 +448,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               if (!mounted || _disposed) return;
               var unread = 0;
               String? sender;
+              String? senderIdOut;
               String? preview;
+              String latestDocId = '';
               var latestMs = -1;
+
               for (final doc in snap.docs) {
                 final data = doc.data();
                 final senderId =
@@ -461,19 +469,114 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     : int.tryParse('${data['createdAtMs'] ?? 0}') ?? 0;
                 if (ms >= latestMs) {
                   latestMs = ms;
+                  latestDocId = doc.id;
+                  senderIdOut = senderId;
                   sender = '${data['senderName'] ?? 'قريب'}'.trim();
                   preview = '${data['text'] ?? ''}'.trim();
                 }
               }
+
+              final notifyKey = '$latestDocId:$latestMs';
+              final shouldAlert = unread > 0 &&
+                  latestDocId.isNotEmpty &&
+                  notifyKey != _lastNotifiedMsgKey;
+              if (shouldAlert) {
+                _lastNotifiedMsgKey = notifyKey;
+                _toast(
+                  'رسالة جديدة من ${sender ?? 'قريب'}: ${preview ?? ''}',
+                  bg: _blue,
+                );
+              }
+
               setState(() {
                 _unreadCount = unread;
                 _latestSender = unread > 0 ? sender : null;
+                _latestSenderId = unread > 0 ? senderIdOut : null;
                 _latestPreview = unread > 0 ? preview : null;
               });
             },
             onError: (_) {},
           );
     } catch (_) {}
+  }
+
+  Future<void> _markIncomingReadForSender(String? senderId) async {
+    final sid = (senderId ?? '').trim().toUpperCase();
+    if (sid.isEmpty || _userId.trim().isEmpty) return;
+    try {
+      final snap = await _firestore
+          .collection('friend_messages')
+          .where('receiverId', isEqualTo: _userId)
+          .where('senderId', isEqualTo: sid)
+          .get();
+      for (final d in snap.docs) {
+        final data = d.data();
+        if (data['isRead'] != true || data['read'] != true) {
+          await d.reference.set(
+            {'isRead': true, 'read': true},
+            SetOptions(merge: true),
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pushFullScreenChat({
+    required String peerId,
+    required String peerName,
+  }) async {
+    final cleanPeerId = peerId.trim().toUpperCase();
+    if (cleanPeerId.isEmpty) return;
+    final pair = [_userId.trim().toUpperCase(), cleanPeerId]..sort();
+    unawaited(_markIncomingReadForSender(cleanPeerId));
+
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PeerChatScreen(
+          accountId: _userId,
+          accountName: _userName,
+          peerName: peerName.trim().isEmpty ? cleanPeerId : peerName.trim(),
+          peerId: cleanPeerId,
+          threadKey: pair.join('_'),
+          initialLocalMessages: const [],
+          isBlockedCheck: () => _blocked.contains(cleanPeerId),
+          onMessagesUpdated: (_, __) {},
+          onNotice: (msg, {bool isError = false}) =>
+              _toast(msg, bg: isError ? _red : _card),
+        ),
+      ),
+    );
+    await _loadIdentityAndContacts();
+  }
+
+  Future<void> _openPeerChat(TrustedContact friend) async {
+    await _pushFullScreenChat(
+      peerId: friend.friendId,
+      peerName: friend.displayName,
+    );
+  }
+
+  Future<void> _openLatestNotificationChat() async {
+    final sid = (_latestSenderId ?? '').trim().toUpperCase();
+    if (sid.isEmpty) return;
+
+    TrustedContact? match;
+    for (final c in _contacts) {
+      if (c.friendId.trim().toUpperCase() == sid) {
+        match = c;
+        break;
+      }
+    }
+    if (match != null) {
+      await _openPeerChat(match);
+      return;
+    }
+
+    await _pushFullScreenChat(
+      peerId: sid,
+      peerName: _latestSender ?? sid,
+    );
   }
 
   String _pulseLabel(family_pulse.PulseState state) {
@@ -908,7 +1011,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                     ownerUserId: _userId,
                                     friendId: fid,
                                   );
-                                  final updated = await _loadContactsSafe(_userId);
+                                  final updated =
+                                      await _loadContactsSafe(_userId);
                                   setModal(() => contacts = updated);
                                 },
                               ),
@@ -1038,7 +1142,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                             )
                             .toList();
                         if (visible.isNotEmpty) {
-                          _openFriendChat(visible.first);
+                          _openPeerChat(visible.first);
                         } else {
                           setState(() => _tab = 1);
                         }
@@ -1056,37 +1160,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         ),
       ),
     );
-  }
-
-  Future<void> _openFriendChat(TrustedContact friend) async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: Scaffold(
-            backgroundColor: _bg,
-            appBar: AppBar(
-              backgroundColor: _surface,
-              title: Text(
-                friend.displayName,
-                style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
-              ),
-            ),
-            body: FriendsChatScreen(
-              ownerUserId: _userId,
-              ownerName: _userName,
-              friend: friend,
-              allowMessages: true,
-              messagesFromFriendsOnly: false,
-              blockedUsers: _blocked,
-            ),
-          ),
-        ),
-      ),
-    );
-    await _loadIdentityAndContacts();
   }
 
   Future<void> _toggleLike(String id) async {
@@ -1680,55 +1753,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         Positioned(
           top: 10,
           left: 12,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              GestureDetector(
-                onTap: _editAccount,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _card.withValues(alpha: 0.94),
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: Colors.white12),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _userName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: 'Cairo',
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      CircleAvatar(
-                        radius: 11,
-                        backgroundColor: _bg,
-                        backgroundImage:
-                            _avatar != null ? MemoryImage(_avatar!) : null,
-                        child: _avatar == null
-                            ? const Icon(Icons.person, size: 13, color: _cyan)
-                            : null,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              _categoriesDropdown(),
-            ],
-          ),
+          child: _categoriesDropdown(),
         ),
         if (_radioActive)
           Positioned(
-            top: 96,
+            top: 62,
             right: 12,
             left: 12,
             child: Container(
@@ -1758,23 +1787,39 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ),
         if (_unreadCount > 0 && _latestSender != null)
           Positioned(
-            top: _radioActive ? 140 : 96,
+            top: _radioActive ? 106 : 62,
             right: 12,
             left: 12,
             child: GestureDetector(
-              onTap: () => setState(() => _tab = 1),
+              onTap: _openLatestNotificationChat,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: _card,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: _cyan),
                 ),
-                child: Text(
-                  'رسالة من $_latestSender: ${_latestPreview ?? ''}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.notifications_active,
+                      color: _cyan,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'رسالة من $_latestSender: ${_latestPreview ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1788,53 +1833,201 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   Widget _chatBody() {
-    final visibleContacts = _contacts
-        .where((f) => !_blocked.contains(f.friendId.trim().toUpperCase()))
-        .toList();
-    if (visibleContacts.isEmpty) {
-      return Center(
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(backgroundColor: _blue),
-          onPressed: () async {
-            await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => SocialAccountsScreen(
-                  initialAccountId: _userId,
-                  initialAccountName: _userName,
+    final q = _friendQuery.trim().toLowerCase();
+    final filteredContacts = _contacts.where((f) {
+      final fid = f.friendId.trim().toUpperCase();
+      if (_blocked.contains(fid)) return false;
+      if (q.isEmpty) return true;
+      return f.displayName.toLowerCase().contains(q) ||
+          fid.toLowerCase().contains(q);
+    }).toList();
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        // 1) إشعار الرسائل الواردة أولاً
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _unreadCount > 0 ? _blue.withValues(alpha: 0.22) : _card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _unreadCount > 0 ? _cyan : Colors.white12,
+            ),
+          ),
+          child: InkWell(
+            onTap: _unreadCount > 0 ? _openLatestNotificationChat : null,
+            child: Row(
+              children: [
+                Icon(
+                  _unreadCount > 0
+                      ? Icons.notifications_active
+                      : Icons.notifications_none,
+                  color: _unreadCount > 0 ? _cyan : Colors.white54,
                 ),
-              ),
-            );
-            await _loadIdentityAndContacts();
-          },
-          child: const Text(
-            'إضافة أقارب',
-            style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _unreadCount > 0
+                            ? 'إشعار: $_unreadCount رسالة جديدة'
+                            : 'لا توجد رسائل جديدة حالياً',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                      if (_unreadCount > 0 && _latestSender != null)
+                        Text(
+                          '$_latestSender: ${_latestPreview ?? ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontFamily: 'Cairo',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (_unreadCount > 0)
+                  const Icon(Icons.chevron_left, color: _cyan),
+              ],
+            ),
           ),
         ),
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.all(12),
-      itemCount: visibleContacts.length,
-      itemBuilder: (_, i) {
-        final f = visibleContacts[i];
-        return Card(
-          color: _card,
-          child: ListTile(
-            leading: const Icon(Icons.person, color: _cyan),
-            title: Text(
-              f.displayName,
-              style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+        const SizedBox(height: 12),
+
+        // 2) البحث عن الأصدقاء + إضافة أقارب
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _friendSearchCtrl,
+                onChanged: (v) => setState(() => _friendQuery = v),
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'ابحث عن صديق بالاسم أو الرمز...',
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  prefixIcon: const Icon(Icons.search, color: _cyan),
+                  filled: true,
+                  fillColor: _card,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
             ),
-            subtitle: const Text(
-              'متاح للمراسلة المباشرة',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _blue,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SocialAccountsScreen(
+                      initialAccountId: _userId,
+                      initialAccountName: _userName,
+                    ),
+                  ),
+                );
+                await _loadIdentityAndContacts();
+              },
+              icon: const Icon(Icons.person_add, color: Colors.white, size: 18),
+              label: const Text(
+                'إضافة',
+                style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+              ),
             ),
-            onTap: () => _openFriendChat(f),
-          ),
-        );
-      },
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        // 3) قائمة الأصدقاء للمراسلة (تفتح PeerChatScreen على كامل الهاتف)
+        if (filteredContacts.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: _card,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: const Center(
+              child: Text(
+                'لا يوجد أصدقاء مطابقون؛ أضف صديقاً للبدء بالمراسلة',
+                style: TextStyle(color: Colors.white54, fontFamily: 'Cairo'),
+              ),
+            ),
+          )
+        else
+          ...filteredContacts.map((f) {
+            final fid = f.friendId.trim().toUpperCase();
+            final hasUnreadFromFriend =
+                _unreadCount > 0 && (_latestSenderId ?? '') == fid;
+            return Card(
+              color: _card,
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: _surface,
+                  child: const Icon(Icons.person, color: _cyan),
+                ),
+                title: Text(
+                  f.displayName,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontFamily: 'Cairo',
+                  ),
+                ),
+                subtitle: Text(
+                  fid,
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hasUnreadFromFriend)
+                      Container(
+                        margin: const EdgeInsets.only(left: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _cyan,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$_unreadCount',
+                          style: const TextStyle(
+                            color: _bg,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    const Icon(Icons.chat_bubble_outline, color: _cyan),
+                  ],
+                ),
+                onTap: () => _openPeerChat(f),
+              ),
+            );
+          }),
+      ],
     );
   }
 
@@ -1917,6 +2110,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   void dispose() {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
+    _friendSearchCtrl.dispose();
     _messagesSub?.cancel();
     _categoriesSub?.cancel();
     _flashTimer?.cancel();
