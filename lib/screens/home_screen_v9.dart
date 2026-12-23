@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:torch_light/torch_light.dart';
 import 'package:vibration/vibration.dart';
@@ -24,7 +23,6 @@ import '../services/contacts_service.dart';
 import '../services/friends_chat_service.dart';
 import '../services/guest_identity_service.dart';
 import 'friend_sync_service.dart';
-import 'radar_screen.dart';
 import 'social_accounts_screen.dart';
 import 'widgets/hazard_shield_screen.dart';
 
@@ -50,7 +48,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   static const _kBlocked = 'elnaseh_v9_blocked_users';
   static const _kUserName = 'elnaseh_v9_user_name';
   static const _kAvatar = 'elnaseh_v9_avatar_b64';
+  static const _kSecretPin = 'elnaseh_v9_secret_pin';
   static const _kAdminHash = 'elnaseh_v9_admin_pin_hash';
+  static const _kCategories = 'elnaseh_v9_categories';
+  static const _kManageValue = '__manage_categories__';
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _firestore = FirebaseFirestore.instance;
@@ -62,6 +63,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   final _friendSync = FriendSyncService();
 
   StreamSubscription? _messagesSub;
+  StreamSubscription? _categoriesSub;
   Timer? _flashTimer;
   Timer? _vibTimer;
   Timer? _sosClock;
@@ -84,7 +86,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   bool _showHeart = false;
   String _authUid = '';
   String _userId = 'NS-6844';
-  String _userName = 'محمد27';
+  String _userName = 'مستخدم الناصح';
+  String _secretPin = '';
   Uint8List? _avatar;
   List<String> _liked = [];
   List<String> _blocked = [];
@@ -92,9 +95,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   int _unreadCount = 0;
   String? _latestSender;
   String? _latestPreview;
+
+  static const _defaultCategories = ['الكل', 'عاجل', 'ميداني', 'إرشاد'];
+  List<String> _categories = List<String>.from(_defaultCategories);
   String _selectedTag = 'الكل';
 
-  static const _tags = ['الكل', 'عاجل', 'ميداني', 'إرشاد'];
   static const _radioNames = [
     'إذاعة القرآن الكريم - السعودية',
     'موزاييك FM - تونس',
@@ -143,8 +148,207 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     } catch (_) {}
 
     await _loadIdentityAndContacts();
+    await _loadCategoriesCache();
+    _listenCategories();
     await _checkPermissions();
     _listenUnreadMessages();
+  }
+
+  List<String> _normalizeCategories(Iterable<dynamic> raw) {
+    final out = <String>['الكل'];
+    for (final item in raw) {
+      final tag = '$item'.trim();
+      if (tag.isEmpty || tag == 'الكل' || out.contains(tag)) continue;
+      out.add(tag);
+    }
+    return out.length == 1 ? List<String>.from(_defaultCategories) : out;
+  }
+
+  Future<void> _loadCategoriesCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_kCategories);
+      if (saved == null || saved.isEmpty || !mounted || _disposed) return;
+      final list = _normalizeCategories(saved);
+      setState(() {
+        _categories = list;
+        if (!_categories.contains(_selectedTag)) _selectedTag = 'الكل';
+      });
+    } catch (_) {}
+  }
+
+  void _listenCategories() {
+    _categoriesSub?.cancel();
+    try {
+      _categoriesSub = _firestore
+          .collection('announcements_meta')
+          .doc('categories')
+          .snapshots()
+          .listen(
+            (snap) async {
+              if (!snap.exists || !mounted || _disposed) return;
+              final data = snap.data();
+              final raw = data?['items'];
+              if (raw is! List) return;
+              final list = _normalizeCategories(raw);
+              setState(() {
+                _categories = list;
+                if (!_categories.contains(_selectedTag)) _selectedTag = 'الكل';
+              });
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setStringList(_kCategories, list);
+              } catch (_) {}
+            },
+            onError: (_) {},
+          );
+    } catch (_) {}
+  }
+
+  Future<void> _saveCategories(List<String> next) async {
+    final clean = _normalizeCategories(next);
+    if (mounted && !_disposed) {
+      setState(() {
+        _categories = clean;
+        if (!clean.contains(_selectedTag)) _selectedTag = 'الكل';
+      });
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_kCategories, clean);
+    } catch (_) {}
+    try {
+      await _firestore.collection('announcements_meta').doc('categories').set({
+        'items': clean,
+        'updatedBy': _authUid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      _toast('تم حفظ ونشر التصنيفات');
+    } catch (_) {
+      _toast('تم الحفظ محلياً؛ تحقق من صلاحيات التحديث', bg: _red);
+    }
+  }
+
+  Future<void> _openCategoriesManager() async {
+    if (!_isAdmin) {
+      _toast('فعّل وضع المشرف للتحكم بالتصنيفات');
+      return;
+    }
+    final ctrl = TextEditingController();
+    var working = List<String>.from(_categories);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModal) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                18,
+                16,
+                MediaQuery.of(ctx).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'إدارة التصنيفات (صاحب التطبيق)',
+                    style: TextStyle(
+                      color: _cyan,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'Cairo',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: ctrl,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: const InputDecoration(
+                            hintText: 'اسم تصنيف جديد (مثال: طقس)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: _blue),
+                        onPressed: () {
+                          final tag = ctrl.text.trim();
+                          if (tag.isEmpty || tag == 'الكل') return;
+                          if (!working.contains(tag)) {
+                            setModal(() => working = [...working, tag]);
+                          }
+                          ctrl.clear();
+                        },
+                        child: const Text(
+                          'إضافة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: working.map((tag) {
+                      final locked = tag == 'الكل';
+                      return Chip(
+                        backgroundColor: _surface,
+                        side: BorderSide(color: _cyan.withValues(alpha: 0.45)),
+                        label: Text(
+                          tag,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontFamily: 'Cairo',
+                          ),
+                        ),
+                        onDeleted: locked
+                            ? null
+                            : () => setModal(
+                                  () => working =
+                                      working.where((e) => e != tag).toList(),
+                                ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(backgroundColor: _cyan),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _saveCategories(working);
+                      },
+                      child: const Text(
+                        'حفظ ونشر التصنيفات',
+                        style: TextStyle(
+                          color: _bg,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(ctrl.dispose);
   }
 
   Future<void> _loadIdentityAndContacts() async {
@@ -166,17 +370,24 @@ class _HomeScreenV9State extends State<HomeScreenV9>
         av = base64Decode(b64.contains(',') ? b64.split(',').last : b64);
       }
 
+      final pinFromSecure = await _storage.read(key: _kSecretPin);
+      final pin = (pinFromSecure ??
+              '${map['secretPin'] ?? prefs.getString(_kSecretPin) ?? ''}')
+          .trim();
+
       final contacts = await ContactsService.instance.loadContacts(resolvedId);
       final idx = prefs.getInt(_kRadioIdx) ?? 0;
+      final savedBlocked = prefs.getStringList(_kBlocked) ?? const <String>[];
 
       if (!mounted || _disposed) return;
       setState(() {
         _userId = resolvedId.isEmpty ? 'NS-6844' : resolvedId;
         if (name.isNotEmpty) _userName = name;
+        _secretPin = pin;
         _avatar = av;
         _radioIndex = idx.clamp(0, _radioNames.length - 1);
         _liked = prefs.getStringList(_kLiked) ?? [];
-        _blocked = prefs.getStringList(_kBlocked) ?? [];
+        _blocked = savedBlocked;
         _contacts = contacts;
       });
 
@@ -213,6 +424,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
 
   void _listenUnreadMessages() {
     _messagesSub?.cancel();
+    if (_userId.trim().isEmpty) return;
     try {
       _messagesSub = _firestore
           .collection('friend_messages')
@@ -227,6 +439,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               var latestMs = -1;
               for (final doc in snap.docs) {
                 final data = doc.data();
+                final senderId = '${data['senderId'] ?? ''}'.trim();
+                if (senderId.isNotEmpty && _blocked.contains(senderId)) {
+                  continue;
+                }
                 final isRead = data['isRead'] == true || data['read'] == true;
                 if (isRead) continue;
                 unread++;
@@ -432,13 +648,18 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ],
         ),
       ),
-    );
-    ctrl.dispose();
+    ).whenComplete(ctrl.dispose);
   }
 
   Future<void> _editAccount() async {
-    final ctrl = TextEditingController(text: _userName);
+    final nameCtrl = TextEditingController(text: _userName);
+    final pinCtrl = TextEditingController(text: _secretPin);
     var tempAvatar = _avatar;
+    var removeAvatar = false;
+    var pinVisible = false;
+    var contacts = List<TrustedContact>.from(_contacts);
+    var blocked = List<String>.from(_blocked);
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -449,87 +670,319 @@ class _HomeScreenV9State extends State<HomeScreenV9>
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModal) => Directionality(
           textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              20,
-              16,
-              MediaQuery.of(ctx).viewInsets.bottom + 20,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                GestureDetector(
-                  onTap: () async {
-                    final f = await _picker.pickImage(
-                      source: ImageSource.gallery,
-                      imageQuality: 70,
-                      maxWidth: 512,
-                    );
-                    if (f == null) return;
-                    final bytes = await File(f.path).readAsBytes();
-                    setModal(() => tempAvatar = bytes);
-                  },
-                  child: CircleAvatar(
-                    radius: 38,
-                    backgroundColor: _bg,
-                    backgroundImage:
-                        tempAvatar != null ? MemoryImage(tempAvatar!) : null,
-                    child: tempAvatar == null
-                        ? const Icon(Icons.camera_alt, color: _cyan)
-                        : null,
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                18,
+                16,
+                MediaQuery.of(ctx).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'إدارة الحساب والأصدقاء',
+                        style: TextStyle(
+                          color: _cyan,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                      Text(
+                        _userId,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: ctrl,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(labelText: 'الاسم الظاهر'),
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: _blue),
-                    onPressed: () async {
-                      final name = ctrl.text.trim();
-                      if (name.isEmpty) return;
-                      final b64 =
-                          tempAvatar != null ? base64Encode(tempAvatar!) : '';
-                      await GuestIdentityService.instance.saveIdentityDetails(
-                        displayName: name,
-                        avatarBase64: b64,
-                        secretPin: '',
-                      );
-                      final prefs = await SharedPreferences.getInstance();
-                      await prefs.setString(_kUserName, name);
-                      if (b64.isNotEmpty) await prefs.setString(_kAvatar, b64);
-                      _friendSync.updateAccountIdentity(
-                        accountId: _userId,
-                        accountName: name,
-                      );
-                      if (mounted && !_disposed) {
-                        setState(() {
-                          _userName = name;
-                          _avatar = tempAvatar;
-                        });
-                      }
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      _toast('تم حفظ بياناتك');
-                    },
-                    child: const Text(
-                      'حفظ',
-                      style: TextStyle(color: Colors.white),
+                  const SizedBox(height: 14),
+                  Center(
+                    child: Column(
+                      children: [
+                        GestureDetector(
+                          onTap: () async {
+                            final f = await _picker.pickImage(
+                              source: ImageSource.gallery,
+                              imageQuality: 70,
+                              maxWidth: 512,
+                            );
+                            if (f == null) return;
+                            final bytes = await File(f.path).readAsBytes();
+                            setModal(() {
+                              tempAvatar = bytes;
+                              removeAvatar = false;
+                            });
+                          },
+                          child: CircleAvatar(
+                            radius: 40,
+                            backgroundColor: _bg,
+                            backgroundImage: tempAvatar != null
+                                ? MemoryImage(tempAvatar!)
+                                : null,
+                            child: tempAvatar == null
+                                ? const Icon(Icons.camera_alt, color: _cyan)
+                                : null,
+                          ),
+                        ),
+                        if (tempAvatar != null)
+                          TextButton(
+                            onPressed: () => setModal(() {
+                              tempAvatar = null;
+                              removeAvatar = true;
+                            }),
+                            child: const Text(
+                              'إزالة الصورة',
+                              style: TextStyle(
+                                color: Colors.redAccent,
+                                fontSize: 12,
+                                fontFamily: 'Cairo',
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nameCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(labelText: 'الاسم الظاهر'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pinCtrl,
+                    obscureText: !pinVisible,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: 'الرمز السري',
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              pinVisible
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                              color: _cyan,
+                            ),
+                            onPressed: () =>
+                                setModal(() => pinVisible = !pinVisible),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.copy, color: Colors.white70),
+                            onPressed: () async {
+                              final v = pinCtrl.text.trim();
+                              if (v.isEmpty) return;
+                              await Clipboard.setData(ClipboardData(text: v));
+                              _toast('تم نسخ الرمز السري');
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'قائمة الأصدقاء',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => SocialAccountsScreen(
+                                initialAccountId: _userId,
+                                initialAccountName: nameCtrl.text.trim().isEmpty
+                                    ? _userName
+                                    : nameCtrl.text.trim(),
+                              ),
+                            ),
+                          );
+                          final updated = await ContactsService.instance
+                              .loadContacts(_userId);
+                          setModal(() => contacts = updated);
+                        },
+                        icon: const Icon(
+                          Icons.person_add,
+                          color: _cyan,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'إدارة / إضافة',
+                          style: TextStyle(color: _cyan, fontFamily: 'Cairo'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (contacts.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'لا يوجد أصدقاء محفوظون حالياً',
+                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                    )
+                  else
+                    ...contacts.map((f) {
+                      final isBlocked = blocked.contains(f.userId);
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: _surface,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          title: Text(
+                            f.displayName,
+                            style: TextStyle(
+                              color: isBlocked ? Colors.white38 : Colors.white,
+                              fontFamily: 'Cairo',
+                            ),
+                          ),
+                          subtitle: Text(
+                            isBlocked ? 'محظور من الدردشة' : f.userId,
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 11,
+                            ),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: Icon(
+                                  isBlocked ? Icons.lock_open : Icons.block,
+                                  color: isBlocked
+                                      ? Colors.amberAccent
+                                      : Colors.orangeAccent,
+                                  size: 20,
+                                ),
+                                onPressed: () {
+                                  setModal(() {
+                                    if (isBlocked) {
+                                      blocked = blocked
+                                          .where((id) => id != f.userId)
+                                          .toList();
+                                    } else {
+                                      blocked = [...blocked, f.userId];
+                                    }
+                                  });
+                                },
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.redAccent,
+                                  size: 20,
+                                ),
+                                onPressed: () async {
+                                  await ContactsService.instance
+                                      .removeContact(_userId, f.userId);
+                                  final updated = await ContactsService.instance
+                                      .loadContacts(_userId);
+                                  setModal(() => contacts = updated);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _blue,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () async {
+                        final name = nameCtrl.text.trim();
+                        if (name.isEmpty) return;
+                        final pin = pinCtrl.text.trim();
+                        final b64 = removeAvatar
+                            ? ''
+                            : (tempAvatar != null
+                                ? base64Encode(tempAvatar!)
+                                : '');
+
+                        await GuestIdentityService.instance
+                            .saveIdentityDetails(
+                          displayName: name,
+                          avatarBase64: b64,
+                          secretPin: pin,
+                        );
+
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString(_kUserName, name);
+                        if (removeAvatar) {
+                          await prefs.remove(_kAvatar);
+                        } else if (b64.isNotEmpty) {
+                          await prefs.setString(_kAvatar, b64);
+                        }
+                        await prefs.setString(_kSecretPin, pin);
+                        await prefs.setStringList(_kBlocked, blocked);
+                        await _storage.write(key: _kSecretPin, value: pin);
+
+                        _friendSync.updateAccountIdentity(
+                          accountId: _userId,
+                          accountName: name,
+                        );
+
+                        if (mounted && !_disposed) {
+                          setState(() {
+                            _userName = name;
+                            _secretPin = pin;
+                            _avatar = removeAvatar ? null : tempAvatar;
+                            _blocked = blocked;
+                            _contacts = contacts;
+                          });
+                        }
+                        _listenUnreadMessages();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        _toast('تم حفظ الحساب وقائمة الأصدقاء');
+                      },
+                      child: const Text(
+                        'حفظ',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    );
-    ctrl.dispose();
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      pinCtrl.dispose();
+    });
   }
 
   Future<void> _openFamilyPulseSheet() async {
@@ -568,8 +1021,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     trailing: TextButton(
                       onPressed: () {
                         Navigator.pop(ctx);
-                        if (_contacts.isNotEmpty) {
-                          _openFriendChat(_contacts.first);
+                        final visible = _contacts
+                            .where((c) => !_blocked.contains(c.userId))
+                            .toList();
+                        if (visible.isNotEmpty) {
+                          _openFriendChat(visible.first);
                         } else {
                           setState(() => _tab = 1);
                         }
@@ -906,15 +1362,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           ),
           const SizedBox(width: 8),
           _circleBtn(
-            icon: Icons.radar,
-            color: _cyan,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const RadarScreen()),
-            ),
-          ),
-          const SizedBox(width: 8),
-          _circleBtn(
             icon: Icons.warning_amber_rounded,
             color: _sosActive ? Colors.greenAccent : _red,
             active: _sosActive,
@@ -930,20 +1377,107 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     );
   }
 
+  Widget _categoriesDropdown() {
+    final items = <DropdownMenuItem<String>>[
+      ..._categories.map(
+        (t) => DropdownMenuItem<String>(
+          value: t,
+          child: Text(
+            t,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              fontFamily: 'Cairo',
+            ),
+          ),
+        ),
+      ),
+      if (_isAdmin)
+        const DropdownMenuItem<String>(
+          value: _kManageValue,
+          child: Row(
+            children: [
+              Icon(Icons.edit, color: _cyan, size: 15),
+              SizedBox(width: 6),
+              Text(
+                'إدارة التصنيفات',
+                style: TextStyle(
+                  color: _cyan,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  fontFamily: 'Cairo',
+                ),
+              ),
+            ],
+          ),
+        ),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: _blue,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _categories.contains(_selectedTag) ? _selectedTag : 'الكل',
+          dropdownColor: _card,
+          icon: const Icon(Icons.expand_more, color: Colors.white),
+          items: items,
+          onChanged: (v) {
+            if (v == null) return;
+            if (v == _kManageValue) {
+              _openCategoriesManager();
+              return;
+            }
+            setState(() => _selectedTag = v);
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _feedBody() {
     return Stack(
       children: [
         StreamBuilder<QuerySnapshot>(
-          stream: _firestore
-              .collection('announcements')
-              .orderBy('created_at', descending: true)
-              .limit(20)
-              .snapshots(),
+          stream: _firestore.collection('announcements').limit(30).snapshots(),
           builder: (context, snap) {
-            final docs = (snap.data?.docs ?? const []).where((d) {
+            if (snap.hasError) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    'تعذر جلب المنشورات: ${snap.error}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontFamily: 'Cairo',
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            final rawDocs = List<QueryDocumentSnapshot>.from(
+              snap.data?.docs ?? const [],
+            );
+            rawDocs.sort((a, b) {
+              final ma = a.data() as Map<String, dynamic>? ?? const {};
+              final mb = b.data() as Map<String, dynamic>? ?? const {};
+              final ta = ma['created_at'] ?? ma['createdAt'];
+              final tb = mb['created_at'] ?? mb['createdAt'];
+              final sa = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
+              final sb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
+              return sb.compareTo(sa);
+            });
+
+            final docs = rawDocs.where((d) {
               if (_selectedTag == 'الكل') return true;
               final m = d.data() as Map<String, dynamic>? ?? const {};
-              return '${m['tag'] ?? ''}' == _selectedTag;
+              return '${m['tag'] ?? ''}'.trim() == _selectedTag;
             }).toList();
 
             if (docs.isEmpty) {
@@ -1055,6 +1589,13 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                           child: Column(
                             children: [
                               _roundAction(
+                                icon: Icons.hub,
+                                label: 'النبض',
+                                color: _cyan,
+                                onTap: _openFamilyPulseSheet,
+                              ),
+                              const SizedBox(height: 12),
+                              _roundAction(
                                 icon: isLiked
                                     ? Icons.favorite
                                     : Icons.favorite_border,
@@ -1076,79 +1617,43 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                           left: 12,
                           right: 12,
                           bottom: 14,
-                          child: Row(
-                            children: [
-                              GestureDetector(
-                                onTap: _openFamilyPulseSheet,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 12,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: _card,
-                                    borderRadius: BorderRadius.circular(26),
-                                    border: Border.all(
-                                      color: _cyan,
-                                      width: 1.5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _surface.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: _cyan),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _sosActive
+                                        ? 'نداء طوارئ ${_fmtSec(_sosSec)}'
+                                        : title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12.5,
+                                      fontFamily: 'Cairo',
                                     ),
                                   ),
-                                  child: const Row(
-                                    children: [
-                                      Text(
-                                        'نبض العائلة',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontFamily: 'Cairo',
-                                        ),
-                                      ),
-                                      SizedBox(width: 8),
-                                      Icon(Icons.hub, color: _cyan, size: 18),
-                                    ],
-                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 12,
-                                  ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  width: 8,
+                                  height: 8,
                                   decoration: BoxDecoration(
-                                    color: _surface.withValues(alpha: 0.94),
-                                    borderRadius: BorderRadius.circular(24),
-                                    border: Border.all(color: _cyan),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 12.5,
-                                            fontFamily: 'Cairo',
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        width: 8,
-                                        height: 8,
-                                        decoration: const BoxDecoration(
-                                          color: _cyan,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                    ],
+                                    color: _sosActive ? _red : _cyan,
+                                    shape: BoxShape.circle,
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -1165,70 +1670,46 @@ class _HomeScreenV9State extends State<HomeScreenV9>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: _card.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: Colors.white12),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _userName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        fontFamily: 'Cairo',
+              GestureDetector(
+                onTap: _editAccount,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _card.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _userName,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    CircleAvatar(
-                      radius: 11,
-                      backgroundColor: _bg,
-                      backgroundImage:
-                          _avatar != null ? MemoryImage(_avatar!) : null,
-                      child: _avatar == null
-                          ? const Icon(Icons.person, size: 13, color: _cyan)
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: _blue,
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: _selectedTag,
-                    dropdownColor: _card,
-                    icon: const Icon(Icons.expand_more, color: Colors.white),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      fontFamily: 'Cairo',
-                    ),
-                    items: _tags
-                        .map(
-                          (t) => DropdownMenuItem<String>(
-                            value: t,
-                            child: Text(t),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _selectedTag = v);
-                    },
+                      const SizedBox(width: 6),
+                      CircleAvatar(
+                        radius: 11,
+                        backgroundColor: _bg,
+                        backgroundImage:
+                            _avatar != null ? MemoryImage(_avatar!) : null,
+                        child: _avatar == null
+                            ? const Icon(Icons.person, size: 13, color: _cyan)
+                            : null,
+                      ),
+                    ],
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              _categoriesDropdown(),
             ],
           ),
         ),
@@ -1294,7 +1775,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   Widget _chatBody() {
-    if (_contacts.isEmpty) {
+    final visibleContacts =
+        _contacts.where((f) => !_blocked.contains(f.userId)).toList();
+    if (visibleContacts.isEmpty) {
       return Center(
         child: ElevatedButton(
           style: ElevatedButton.styleFrom(backgroundColor: _blue),
@@ -1319,9 +1802,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     }
     return ListView.builder(
       padding: const EdgeInsets.all(12),
-      itemCount: _contacts.length,
+      itemCount: visibleContacts.length,
       itemBuilder: (_, i) {
-        final f = _contacts[i];
+        final f = visibleContacts[i];
         return Card(
           color: _card,
           child: ListTile(
@@ -1361,13 +1844,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   ? 'جاهزة للربط القريب (${_contacts.length} قريب)'
                   : 'تحتاج تفعيل صلاحيات القرب',
               style: const TextStyle(color: Colors.white70),
-            ),
-            trailing: TextButton(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const RadarScreen()),
-              ),
-              child: const Text('الرادار', style: TextStyle(color: _cyan)),
             ),
           ),
         ),
@@ -1428,6 +1904,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _messagesSub?.cancel();
+    _categoriesSub?.cancel();
     _flashTimer?.cancel();
     _vibTimer?.cancel();
     _sosClock?.cancel();
@@ -1502,12 +1979,29 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     _openAdminDialog();
                   },
                 ),
-                if (_isAdmin)
+                if (_isAdmin) ...[
+                  ListTile(
+                    leading: const Icon(Icons.category, color: _cyan),
+                    title: const Text(
+                      'إدارة التصنيفات',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontFamily: 'Cairo',
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _openCategoriesManager();
+                    },
+                  ),
                   ListTile(
                     leading: const Icon(Icons.add_circle, color: _cyan),
                     title: const Text(
                       'إضافة تنبيه',
-                      style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontFamily: 'Cairo',
+                      ),
                     ),
                     onTap: () {
                       Navigator.pop(context);
@@ -1519,6 +2013,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       );
                     },
                   ),
+                ],
               ],
             ),
           ),
