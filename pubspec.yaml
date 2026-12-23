@@ -30,11 +30,14 @@ jobs:
             flutter create --platforms=android .
           fi
 
-      - name: Ensure Dart SDK constraint
+      - name: Fix pubspec.yaml SDK constraint
         run: |
-          if ! grep -q "^environment:" pubspec.yaml; then
-            printf "\nenvironment:\n  sdk: '>=3.6.0 <4.0.0'\n" >> pubspec.yaml
-          fi
+          # حذف أي قسم environment قديم
+          sed -i '/^environment:/,/^[^[:space:]]/d' pubspec.yaml
+          # إضافة القسم الصحيح قبل قسم dependencies
+          sed -i '/^dependencies:/i environment:\n  sdk: ">=3.6.0 <4.0.0"\n' pubspec.yaml
+          # حذف ملف القفل القديم إن وجد
+          rm -f pubspec.lock
 
       - name: Get dependencies
         run: flutter pub get
