@@ -154,6 +154,14 @@ class _HomeScreenV9State extends State<HomeScreenV9>
     _listenUnreadMessages();
   }
 
+  Future<List<TrustedContact>> _loadContactsSafe(String ownerId) async {
+    final raw = await ContactsService.instance.loadContacts(ownerId);
+    if (raw is List) {
+      return raw.whereType<TrustedContact>().toList();
+    }
+    return const <TrustedContact>[];
+  }
+
   List<String> _normalizeCategories(Iterable<dynamic> raw) {
     final out = <String>['الكل'];
     for (final item in raw) {
@@ -375,7 +383,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               '${map['secretPin'] ?? prefs.getString(_kSecretPin) ?? ''}')
           .trim();
 
-      final contacts = await ContactsService.instance.loadContacts(resolvedId);
+      final contacts = await _loadContactsSafe(resolvedId);
       final idx = prefs.getInt(_kRadioIdx) ?? 0;
       final savedBlocked = prefs.getStringList(_kBlocked) ?? const <String>[];
 
@@ -439,7 +447,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
               var latestMs = -1;
               for (final doc in snap.docs) {
                 final data = doc.data();
-                final senderId = '${data['senderId'] ?? ''}'.trim();
+                final senderId =
+                    '${data['senderId'] ?? ''}'.trim().toUpperCase();
                 if (senderId.isNotEmpty && _blocked.contains(senderId)) {
                   continue;
                 }
@@ -816,8 +825,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                               ),
                             ),
                           );
-                          final updated = await ContactsService.instance
-                              .loadContacts(_userId);
+                          final updated = await _loadContactsSafe(_userId);
                           setModal(() => contacts = updated);
                         },
                         icon: const Icon(
@@ -842,7 +850,8 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                     )
                   else
                     ...contacts.map((f) {
-                      final isBlocked = blocked.contains(f.userId);
+                      final fid = f.friendId.trim().toUpperCase();
+                      final isBlocked = blocked.contains(fid);
                       return Container(
                         margin: const EdgeInsets.only(bottom: 6),
                         decoration: BoxDecoration(
@@ -859,7 +868,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                             ),
                           ),
                           subtitle: Text(
-                            isBlocked ? 'محظور من الدردشة' : f.userId,
+                            isBlocked ? 'محظور من الدردشة' : fid,
                             style: const TextStyle(
                               color: Colors.white54,
                               fontSize: 11,
@@ -880,10 +889,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                   setModal(() {
                                     if (isBlocked) {
                                       blocked = blocked
-                                          .where((id) => id != f.userId)
+                                          .where((id) => id != fid)
                                           .toList();
                                     } else {
-                                      blocked = [...blocked, f.userId];
+                                      blocked = [...blocked, fid];
                                     }
                                   });
                                 },
@@ -895,10 +904,11 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                                   size: 20,
                                 ),
                                 onPressed: () async {
-                                  await ContactsService.instance
-                                      .removeContact(_userId, f.userId);
-                                  final updated = await ContactsService.instance
-                                      .loadContacts(_userId);
+                                  await ContactsService.instance.removeContact(
+                                    ownerUserId: _userId,
+                                    friendId: fid,
+                                  );
+                                  final updated = await _loadContactsSafe(_userId);
                                   setModal(() => contacts = updated);
                                 },
                               ),
@@ -1022,7 +1032,10 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                       onPressed: () {
                         Navigator.pop(ctx);
                         final visible = _contacts
-                            .where((c) => !_blocked.contains(c.userId))
+                            .where(
+                              (c) => !_blocked
+                                  .contains(c.friendId.trim().toUpperCase()),
+                            )
                             .toList();
                         if (visible.isNotEmpty) {
                           _openFriendChat(visible.first);
@@ -1775,8 +1788,9 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   Widget _chatBody() {
-    final visibleContacts =
-        _contacts.where((f) => !_blocked.contains(f.userId)).toList();
+    final visibleContacts = _contacts
+        .where((f) => !_blocked.contains(f.friendId.trim().toUpperCase()))
+        .toList();
     if (visibleContacts.isEmpty) {
       return Center(
         child: ElevatedButton(
