@@ -63,6 +63,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   Timer? _flashTimer;
   Timer? _vibTimer;
   Timer? _sosClock;
+  Timer? _heartTimer;
   DateTime? _sosStart;
   DateTime? _lastCommentAt;
 
@@ -76,6 +77,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
 
   bool _isAdmin = false;
   bool _missingPerm = false;
+  bool _showHeart = false;
   String _authUid = '';
   String _userId = 'NS-6844';
   String _userName = 'مستخدم الناصح';
@@ -84,6 +86,8 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   List<String> _blocked = [];
   List<TrustedContact> _contacts = [];
   int _unreadCount = 0;
+  String? _latestSender;
+  String? _latestPreview;
   String _selectedTag = 'الكل';
 
   static const _tags = ['الكل', 'عاجل', 'ميداني', 'إرشاد'];
@@ -189,14 +193,44 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
           .snapshots()
           .listen((snap) {
         var unread = 0;
+        String? sender;
+        String? preview;
+        var latestMs = -1;
         for (final doc in snap.docs) {
           final data = doc.data();
           final isRead = data['isRead'] == true || data['read'] == true;
-          if (!isRead) unread++;
+          if (isRead) continue;
+          unread++;
+          final ts = data['createdAt'];
+          final ms = ts is Timestamp
+              ? ts.millisecondsSinceEpoch
+              : int.tryParse('${data['createdAtMs'] ?? 0}') ?? 0;
+          if (ms >= latestMs) {
+            latestMs = ms;
+            sender = '${data['senderName'] ?? 'صديق'}'.trim();
+            preview = '${data['text'] ?? ''}'.trim();
+          }
         }
-        if (mounted) setState(() => _unreadCount = unread);
+        if (mounted) {
+          setState(() {
+            _unreadCount = unread;
+            _latestSender = unread > 0 ? sender : null;
+            _latestPreview = unread > 0 ? preview : null;
+          });
+        }
       });
     } catch (_) {}
+  }
+
+  String _contactSubtitle(TrustedContact friend) {
+    try {
+      final dyn = friend as dynamic;
+      final raw =
+          '${dyn.id ?? dyn.uid ?? dyn.contactId ?? friend.displayName}'.trim();
+      return raw.isEmpty ? friend.displayName : raw;
+    } catch (_) {
+      return friend.displayName;
+    }
   }
 
   String _fmtSec(int sec) {
@@ -298,6 +332,190 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       } catch (_) {}
       if (mounted) setState(() => _sosActive = false);
     }
+  }
+
+  void _openShieldQuickSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.shield_rounded, color: _cyan),
+                    SizedBox(width: 8),
+                    Text(
+                      'تحكم سريع بالدرع والحماية',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        fontFamily: 'Cairo',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    _sosActive
+                        ? Icons.warning_amber_rounded
+                        : Icons.verified_user,
+                    color: _sosActive ? _red : Colors.lightGreenAccent,
+                  ),
+                  title: const Text(
+                    'وضع الاستغاثة SOS',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  subtitle: Text(
+                    _sosActive ? 'نشط (${_fmtSec(_sosSec)})' : 'في وضع الاستعداد',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await [
+                            Permission.locationWhenInUse,
+                            Permission.bluetoothScan,
+                            Permission.bluetoothConnect,
+                            Permission.nearbyWifiDevices,
+                          ].request();
+                          await _checkPermissions();
+                          _toast('تم فحص الأذونات');
+                        },
+                        child: const Text('فحص الأذونات'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: _blue),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const HazardShieldScreen(),
+                            ),
+                          );
+                        },
+                        child: const Text(
+                          'فتح الدرع',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openFamilyPulseScreen() async {
+    final states = family_pulse.PulseState.values;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: _bg,
+            appBar: AppBar(
+              backgroundColor: _surface,
+              title: const Text(
+                'نبض العائلة',
+                style: TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.radar, color: _cyan),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const RadarScreen()),
+                    );
+                  },
+                ),
+              ],
+            ),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Card(
+                  color: _card,
+                  child: ListTile(
+                    leading: const Icon(Icons.family_restroom, color: _cyan),
+                    title: Text(
+                      _userName,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'جهات الاتصال: ${_contacts.length} • الحالات: ${states.length}',
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ...states.map(
+                  (state) => Card(
+                    color: _card,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: const Icon(Icons.sensors, color: _cyan),
+                      title: Text(
+                        state.name,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          if (_contacts.isNotEmpty) {
+                            _openFriendChat(_contacts.first);
+                          } else {
+                            setState(() => _tab = 1);
+                          }
+                        },
+                        child: const Text(
+                          'مراسلة',
+                          style: TextStyle(color: _cyan),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await _loadIdentityAndContacts();
   }
 
   Future<void> _openAdminDialog() async {
@@ -475,7 +693,13 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   }
 
   Future<void> _toggleLike(String id) async {
-    if (id.isEmpty || _liked.contains(id)) return;
+    if (id.isEmpty) return;
+    _heartTimer?.cancel();
+    setState(() => _showHeart = true);
+    _heartTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) setState(() => _showHeart = false);
+    });
+    if (_liked.contains(id)) return;
     final next = [..._liked, id];
     setState(() => _liked = next);
     final prefs = await SharedPreferences.getInstance();
@@ -649,190 +873,127 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     required IconData icon,
     required Color color,
     required VoidCallback onTap,
+    VoidCallback? onLongPress,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: _card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withValues(alpha: 0.7)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                fontFamily: 'Cairo',
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+          decoration: BoxDecoration(
+            color: _card,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: color.withValues(alpha: 0.7)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: color),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  fontFamily: 'Cairo',
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _feedBody() {
-    return Column(
+    return Stack(
       children: [
-        SizedBox(
-          height: 46,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            itemCount: _tags.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, i) {
-              final t = _tags[i];
-              final active = t == _selectedTag;
-              return ChoiceChip(
-                label: Text(
-                  t,
-                  style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
-                ),
-                selected: active,
-                selectedColor: _blue,
-                backgroundColor: _card,
-                onSelected: (_) => setState(() => _selectedTag = t),
+        StreamBuilder<QuerySnapshot>(
+          stream: _firestore
+              .collection('announcements')
+              .orderBy('created_at', descending: true)
+              .limit(20)
+              .snapshots(),
+          builder: (context, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Center(
+                child: CircularProgressIndicator(color: _cyan),
               );
-            },
-          ),
-        ),
-        if (_radioActive)
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: _card,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: _blue),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.radio, color: _cyan, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _radioNames[_radioIndex],
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
+            }
+            final docs = (snap.data?.docs ?? const []).where((d) {
+              if (_selectedTag == 'الكل') return true;
+              final m = d.data() as Map<String, dynamic>? ?? const {};
+              return '${m['tag'] ?? ''}' == _selectedTag;
+            }).toList();
+
+            if (docs.isEmpty) {
+              return const Center(
+                child: Text(
+                  'لا توجد منشورات حالياً',
+                  style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.stop_circle, color: Colors.redAccent),
-                  onPressed: _stopRadio,
-                ),
-              ],
-            ),
-          ),
-        Expanded(
-          child: StreamBuilder<QuerySnapshot>(
-            stream: _firestore
-                .collection('announcements')
-                .orderBy('created_at', descending: true)
-                .limit(20)
-                .snapshots(),
-            builder: (context, snap) {
-              if (snap.connectionState == ConnectionState.waiting) {
-                return const Center(
-                  child: CircularProgressIndicator(color: _cyan),
-                );
-              }
-              final docs = (snap.data?.docs ?? const []).where((d) {
-                if (_selectedTag == 'الكل') return true;
+              );
+            }
+
+            return PageView.builder(
+              scrollDirection: Axis.vertical,
+              itemCount: docs.length,
+              itemBuilder: (_, i) {
+                final d = docs[i];
                 final m = d.data() as Map<String, dynamic>? ?? const {};
-                return '${m['tag'] ?? ''}' == _selectedTag;
-              }).toList();
+                final title = '${m['title'] ?? ''}'.trim();
+                final content = '${m['content'] ?? ''}'.trim();
+                final tag = '${m['tag'] ?? ''}'.trim();
+                final likes = m['likes'] is int
+                    ? m['likes'] as int
+                    : int.tryParse('${m['likes'] ?? 0}') ?? 0;
+                final comments = m['comments'] is int
+                    ? m['comments'] as int
+                    : int.tryParse('${m['comments'] ?? 0}') ?? 0;
+                final isLiked = _liked.contains(d.id);
+                final authorUid =
+                    '${m['authorUid'] ?? m['author_uid'] ?? ''}'.trim();
+                final canDel =
+                    _isAdmin || (authorUid.isNotEmpty && authorUid == _authUid);
 
-              if (docs.isEmpty) {
-                return const Center(
-                  child: Text(
-                    'لا توجد منشورات حالياً',
-                    style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
-                  ),
-                );
-              }
-
-              return ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: docs.length,
-                itemBuilder: (_, i) {
-                  final d = docs[i];
-                  final m = d.data() as Map<String, dynamic>? ?? const {};
-                  final title = '${m['title'] ?? ''}'.trim();
-                  final content = '${m['content'] ?? ''}'.trim();
-                  final likes = m['likes'] is int
-                      ? m['likes'] as int
-                      : int.tryParse('${m['likes'] ?? 0}') ?? 0;
-                  final comments = m['comments'] is int
-                      ? m['comments'] as int
-                      : int.tryParse('${m['comments'] ?? 0}') ?? 0;
-                  final isLiked = _liked.contains(d.id);
-                  final authorUid =
-                      '${m['authorUid'] ?? m['author_uid'] ?? ''}'.trim();
-                  final canDel = _isAdmin ||
-                      (authorUid.isNotEmpty && authorUid == _authUid);
-
-                  return Card(
-                    color: _card,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (title.isNotEmpty)
-                            Text(
-                              title,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                          if (content.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              content,
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          Row(
+                return GestureDetector(
+                  onDoubleTap: () => _toggleLike(d.id),
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      gradient: RadialGradient(
+                        colors: [Color(0xFF0E383A), _bg],
+                      ),
+                    ),
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 14,
+                          bottom: 28,
+                          child: Column(
                             children: [
                               IconButton(
                                 icon: Icon(
                                   isLiked
                                       ? Icons.favorite
                                       : Icons.favorite_border,
-                                  color: isLiked ? Colors.redAccent : _cyan,
+                                  color: isLiked ? Colors.redAccent : Colors.white,
                                 ),
                                 onPressed: () => _toggleLike(d.id),
                               ),
-                              Text(
-                                '$likes',
-                                style: const TextStyle(color: Colors.white),
-                              ),
+                              Text('$likes',
+                                  style: const TextStyle(color: Colors.white)),
                               IconButton(
-                                icon: const Icon(Icons.comment, color: _cyan),
+                                icon: const Icon(
+                                  Icons.comment,
+                                  color: Colors.white,
+                                ),
                                 onPressed: () => _openComments(d.id),
                               ),
-                              Text(
-                                '$comments',
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                              const Spacer(),
+                              Text('$comments',
+                                  style: const TextStyle(color: Colors.white)),
                               IconButton(
                                 icon: const Icon(Icons.share, color: _cyan),
                                 onPressed: () =>
@@ -851,15 +1012,169 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                                 ),
                             ],
                           ),
-                        ],
+                        ),
+                        Positioned(
+                          right: 14,
+                          left: 74,
+                          bottom: 28,
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _card.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: _cyan.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (tag.isNotEmpty)
+                                  Text(
+                                    '#$tag',
+                                    style: const TextStyle(
+                                      color: _cyan,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                if (title.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    title,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      fontFamily: 'Cairo',
+                                    ),
+                                  ),
+                                ],
+                                if (content.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    content,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 13,
+                                      fontFamily: 'Cairo',
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
+        Positioned(
+          top: 10,
+          left: 12,
+          right: 12,
+          child: SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _tags.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final t = _tags[i];
+                final active = t == _selectedTag;
+                return GestureDetector(
+                  onTap: () => setState(() => _selectedTag = t),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: active ? _blue : _card,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: active ? _cyan : Colors.white12,
                       ),
                     ),
-                  );
-                },
-              );
-            },
+                    child: Center(
+                      child: Text(
+                        t,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'Cairo',
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         ),
+        if (_radioActive)
+          Positioned(
+            top: 54,
+            left: 12,
+            right: 12,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: _card,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: _blue),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.radio, color: _cyan, size: 17),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'الإذاعة: ${_radioNames[_radioIndex]}',
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: _stopRadio,
+                    child: const Icon(
+                      Icons.stop_circle,
+                      color: Colors.redAccent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_unreadCount > 0 && _latestSender != null)
+          Positioned(
+            top: _radioActive ? 98 : 54,
+            left: 12,
+            right: 12,
+            child: GestureDetector(
+              onTap: () => setState(() => _tab = 1),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: _card,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: _cyan),
+                ),
+                child: Text(
+                  'رسالة من $_latestSender: ${_latestPreview ?? ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ),
+          ),
+        if (_showHeart)
+          const Center(
+            child: Icon(Icons.favorite, color: Colors.redAccent, size: 76),
+          ),
       ],
     );
   }
@@ -919,7 +1234,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
               style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
             ),
             subtitle: Text(
-              friend.userId,
+              _contactSubtitle(friend),
               style: const TextStyle(color: Colors.white54, fontSize: 12),
             ),
             trailing: const Icon(Icons.chat_bubble_outline, color: _cyan),
@@ -944,7 +1259,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
             ),
             subtitle: Text(
               _userId,
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
         ),
@@ -1020,6 +1338,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     _flashTimer?.cancel();
     _vibTimer?.cancel();
     _sosClock?.cancel();
+    _heartTimer?.cancel();
     _sosPlayer.dispose();
     _radioPlayer.dispose();
     super.dispose();
@@ -1069,7 +1388,10 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                   _pill(
                     label: 'الدرع',
                     icon: Icons.shield_rounded,
-                    color: const Color(0xFF94A3B8),
+                    color: _missingPerm
+                        ? Colors.amberAccent
+                        : const Color(0xFF94A3B8),
+                    onLongPress: _openShieldQuickSheet,
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(
@@ -1082,13 +1404,14 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     label: 'العائلة ($pulseCount)',
                     icon: Icons.family_restroom,
                     color: _cyan,
-                    onTap: () {
+                    onLongPress: () {
                       if (_contacts.isNotEmpty) {
                         _openFriendChat(_contacts.first);
                       } else {
-                        _toast('حالات العائلة المتاحة: $pulseCount');
+                        setState(() => _tab = 1);
                       }
                     },
+                    onTap: _openFamilyPulseScreen,
                   ),
                   const SizedBox(width: 6),
                   _pill(
