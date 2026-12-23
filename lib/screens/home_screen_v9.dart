@@ -46,6 +46,7 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   static const _sosAsset = 'war-alarm-sound-long.mp3';
   static const _kRadioIdx = 'elnaseh_v9_radio_idx';
   static const _kLiked = 'elnaseh_v9_liked_posts';
+  static const _kBlocked = 'elnaseh_v9_blocked_users';
   static const _kUserName = 'elnaseh_v9_user_name';
   static const _kAvatar = 'elnaseh_v9_avatar_b64';
   static const _kAdminHash = 'elnaseh_v9_admin_pin_hash';
@@ -56,7 +57,9 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   final _radioPlayer = AudioPlayer();
   final _picker = ImagePicker();
   final _storage = const FlutterSecureStorage();
+  final _friendSync = FriendSyncService();
 
+  StreamSubscription? _messagesSub;
   Timer? _flashTimer;
   Timer? _vibTimer;
   Timer? _sosClock;
@@ -72,10 +75,15 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
   int _radioIndex = 0;
 
   bool _isAdmin = false;
+  bool _missingPerm = false;
   String _authUid = '';
+  String _userId = 'NS-6844';
   String _userName = 'مستخدم الناصح';
   Uint8List? _avatar;
   List<String> _liked = [];
+  List<String> _blocked = [];
+  List<TrustedContact> _contacts = [];
+  int _unreadCount = 0;
   String _selectedTag = 'الكل';
 
   static const _tags = ['الكل', 'عاجل', 'ميداني', 'إرشاد'];
@@ -110,21 +118,83 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       }
     } catch (_) {}
 
+    await _loadIdentityAndContacts();
+    await _checkPermissions();
+    _listenUnreadMessages();
+  }
+
+  Future<void> _loadIdentityAndContacts() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final idx = prefs.getInt(_kRadioIdx) ?? 0;
-      final name = (prefs.getString(_kUserName) ?? '').trim();
-      final b64 = (prefs.getString(_kAvatar) ?? '').trim();
+      final account =
+          await GuestIdentityService.instance.loadOrCreateAudienceAccount();
+      final raw = await GuestIdentityService.instance.readRawIdentity();
+      final map = raw is Map ? raw : const {};
+
+      final resolvedId =
+          '${map['userId'] ?? account.userId}'.trim().toUpperCase();
+      final name =
+          '${map['displayName'] ?? prefs.getString(_kUserName) ?? ''}'.trim();
+      final b64 =
+          '${map['avatarBase64'] ?? prefs.getString(_kAvatar) ?? ''}'.trim();
       Uint8List? av;
       if (b64.isNotEmpty) {
         av = base64Decode(b64.contains(',') ? b64.split(',').last : b64);
       }
+
+      final contacts = await ContactsService.instance.loadContacts(resolvedId);
+      final idx = prefs.getInt(_kRadioIdx) ?? 0;
+
       if (!mounted) return;
       setState(() {
-        _radioIndex = idx.clamp(0, _radioNames.length - 1);
+        _userId = resolvedId.isEmpty ? 'NS-6844' : resolvedId;
         if (name.isNotEmpty) _userName = name;
         _avatar = av;
+        _radioIndex = idx.clamp(0, _radioNames.length - 1);
         _liked = prefs.getStringList(_kLiked) ?? [];
+        _blocked = prefs.getStringList(_kBlocked) ?? [];
+        _contacts = contacts;
+      });
+
+      _friendSync.updateAccountIdentity(
+        accountId: _userId,
+        accountName: _userName,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _checkPermissions() async {
+    try {
+      final perms = [
+        Permission.locationWhenInUse,
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        Permission.nearbyWifiDevices,
+      ];
+      var missing = false;
+      for (final p in perms) {
+        final st = await p.status;
+        if (st.isPermanentlyDenied || st.isRestricted) missing = true;
+      }
+      if (mounted) setState(() => _missingPerm = missing);
+    } catch (_) {}
+  }
+
+  void _listenUnreadMessages() {
+    _messagesSub?.cancel();
+    try {
+      _messagesSub = _firestore
+          .collection('friend_messages')
+          .where('receiverId', isEqualTo: _userId)
+          .snapshots()
+          .listen((snap) {
+        var unread = 0;
+        for (final doc in snap.docs) {
+          final data = doc.data();
+          final isRead = data['isRead'] == true || data['read'] == true;
+          if (!isRead) unread++;
+        }
+        if (mounted) setState(() => _unreadCount = unread);
       });
     } catch (_) {}
   }
@@ -335,11 +405,20 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     onPressed: () async {
                       final name = ctrl.text.trim();
                       if (name.isEmpty) return;
+                      final b64 =
+                          tempAvatar != null ? base64Encode(tempAvatar!) : '';
+                      await GuestIdentityService.instance.saveIdentityDetails(
+                        displayName: name,
+                        avatarBase64: b64,
+                        secretPin: '',
+                      );
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setString(_kUserName, name);
-                      if (tempAvatar != null) {
-                        await prefs.setString(_kAvatar, base64Encode(tempAvatar!));
-                      }
+                      if (b64.isNotEmpty) await prefs.setString(_kAvatar, b64);
+                      _friendSync.updateAccountIdentity(
+                        accountId: _userId,
+                        accountName: name,
+                      );
                       if (mounted) {
                         setState(() {
                           _userName = name;
@@ -362,6 +441,37 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
       ),
     );
     ctrl.dispose();
+  }
+
+  Future<void> _openFriendChat(TrustedContact friend) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: _bg,
+            appBar: AppBar(
+              backgroundColor: _surface,
+              title: Text(
+                friend.displayName,
+                style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+              ),
+            ),
+            body: FriendsChatScreen(
+              ownerUserId: _userId,
+              ownerName: _userName,
+              friend: friend,
+              allowMessages: true,
+              messagesFromFriendsOnly: false,
+              blockedUsers: _blocked,
+            ),
+          ),
+        ),
+      ),
+    );
+    await _loadIdentityAndContacts();
   }
 
   Future<void> _toggleLike(String id) async {
@@ -754,8 +864,159 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
     );
   }
 
+  Widget _chatBody() {
+    if (_contacts.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.people_outline, color: _cyan, size: 42),
+            const SizedBox(height: 10),
+            const Text(
+              'لا يوجد أصدقاء محفوظون بعد',
+              style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _blue),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SocialAccountsScreen(
+                      initialAccountId: _userId,
+                      initialAccountName: _userName,
+                    ),
+                  ),
+                );
+                await _loadIdentityAndContacts();
+              },
+              child: const Text(
+                'إدارة الحسابات والأصدقاء',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _contacts.length,
+      itemBuilder: (_, i) {
+        final friend = _contacts[i];
+        return Card(
+          color: _card,
+          margin: const EdgeInsets.only(bottom: 10),
+          child: ListTile(
+            leading: const CircleAvatar(
+              backgroundColor: _bg,
+              child: Icon(Icons.person, color: _cyan),
+            ),
+            title: Text(
+              friend.displayName,
+              style: const TextStyle(color: Colors.white, fontFamily: 'Cairo'),
+            ),
+            subtitle: Text(
+              friend.userId,
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chat_bubble_outline, color: _cyan),
+            onTap: () => _openFriendChat(friend),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _devicesBody() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          color: _card,
+          child: ListTile(
+            leading: const Icon(Icons.badge, color: _cyan),
+            title: const Text(
+              'معرف الحساب',
+              style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
+            ),
+            subtitle: Text(
+              _userId,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+        Card(
+          color: _card,
+          child: ListTile(
+            leading: const Icon(Icons.verified_user, color: _blue),
+            title: const Text(
+              'حالة المصادقة',
+              style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
+            ),
+            subtitle: Text(
+              _authUid.isEmpty ? 'غير متصل' : _authUid,
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        ),
+        Card(
+          color: _card,
+          child: ListTile(
+            leading: Icon(
+              _missingPerm ? Icons.warning : Icons.check_circle,
+              color: _missingPerm ? Colors.amberAccent : Colors.lightGreenAccent,
+            ),
+            title: const Text(
+              'أذونات الموقع والبلوتوث',
+              style: TextStyle(color: Colors.white70, fontFamily: 'Cairo'),
+            ),
+            subtitle: Text(
+              _missingPerm ? 'تحتاج مراجعة' : 'مفعلة',
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () async {
+                  await [
+                    Permission.locationWhenInUse,
+                    Permission.bluetoothScan,
+                    Permission.bluetoothConnect,
+                    Permission.nearbyWifiDevices,
+                  ].request();
+                  await _checkPermissions();
+                  _toast('تم تحديث فحص الأذونات');
+                },
+                child: const Text('فحص الأذونات'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _blue),
+                onPressed: openAppSettings,
+                child: const Text(
+                  'إعدادات النظام',
+                  style: TextStyle(color: Colors.white),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   void dispose() {
+    _messagesSub?.cancel();
     _flashTimer?.cancel();
     _vibTimer?.cancel();
     _sosClock?.cancel();
@@ -821,19 +1082,31 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
                     label: 'العائلة ($pulseCount)',
                     icon: Icons.family_restroom,
                     color: _cyan,
-                    onTap: () => _toast('حالات العائلة المتاحة: $pulseCount'),
+                    onTap: () {
+                      if (_contacts.isNotEmpty) {
+                        _openFriendChat(_contacts.first);
+                      } else {
+                        _toast('حالات العائلة المتاحة: $pulseCount');
+                      }
+                    },
                   ),
                   const SizedBox(width: 6),
                   _pill(
                     label: 'Accounts',
                     icon: Icons.hub_outlined,
                     color: _blue,
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const SocialAccountsScreen(),
-                      ),
-                    ),
+                    onTap: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => SocialAccountsScreen(
+                            initialAccountId: _userId,
+                            initialAccountName: _userName,
+                          ),
+                        ),
+                      );
+                      await _loadIdentityAndContacts();
+                    },
                   ),
                 ],
               ),
@@ -861,51 +1134,35 @@ class _HomeScreenV9State extends State<HomeScreenV9> {
         ),
         body: _tab == 0
             ? _feedBody()
-            : Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _tab == 1
-                          ? 'الدردشة — الحساب: $_userName'
-                          : 'الأجهزة — UID: ${_authUid.isEmpty ? 'غير متصل' : _authUid}',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontFamily: 'Cairo',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: _blue),
-                      onPressed: () async {
-                        await [
-                          Permission.locationWhenInUse,
-                          Permission.bluetoothScan,
-                          Permission.bluetoothConnect,
-                        ].request();
-                        _toast('تم فحص الأذونات');
-                      },
-                      child: const Text(
-                        'فحص الأذونات',
-                        style: TextStyle(color: Colors.white),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            : _tab == 1
+                ? _chatBody()
+                : _devicesBody(),
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _tab,
           backgroundColor: _surface,
           selectedItemColor: _blue,
           unselectedItemColor: Colors.grey,
           onTap: (i) => setState(() => _tab = i),
-          items: const [
-            BottomNavigationBarItem(
+          items: [
+            const BottomNavigationBarItem(
               icon: Icon(Icons.campaign),
               label: 'المنشورات',
             ),
-            BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'الدردشة'),
-            BottomNavigationBarItem(icon: Icon(Icons.devices), label: 'الأجهزة'),
+            BottomNavigationBarItem(
+              icon: Badge(
+                isLabelVisible: _unreadCount > 0,
+                label: Text('$_unreadCount'),
+                child: const Icon(Icons.chat),
+              ),
+              label: 'الدردشة',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(
+                Icons.devices,
+                color: _missingPerm ? Colors.amberAccent : null,
+              ),
+              label: 'الأجهزة',
+            ),
           ],
         ),
       ),
