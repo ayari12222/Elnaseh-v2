@@ -324,21 +324,17 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture(
         pixelRatio: 0.85,
       );
-      if (imageBytes == null) throw Exception("فشل التقاط الصورة");
+      if (imageBytes == null) throw Exception('فشل التقاط الصورة');
 
       final String base64Image = base64Encode(imageBytes);
       if (base64Image.length > 900000) {
-        throw Exception("حجم التصميم كبير جدًا للنشر المباشر");
+        throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
       }
 
-      final String allText = _textLayers
-          .map((t) => t.text.trim())
-          .where((t) => t.isNotEmpty)
-          .join(' • ');
-
+      // إبقاء النص داخل الصورة فقط لمنع تكرار الكتابة في البطاقة السفلية
       await FirebaseFirestore.instance.collection('announcements').add({
         'image': base64Image,
-        'content': allText.isEmpty ? 'تصميم جديد' : allText,
+        'content': '',
         'likes': 0,
         'comments': 0,
         'created_at': FieldValue.serverTimestamp(),
