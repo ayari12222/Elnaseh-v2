@@ -309,7 +309,7 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
           const HomeScreenV9(),
           Positioned(
             left: 16,
-            bottom: bottomInset + 86,
+            bottom: bottomInset + 325,
             child: AnimatedBuilder(
               animation: _waveCtrl,
               builder: (context, child) {
