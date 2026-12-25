@@ -30,40 +30,8 @@ jobs:
             flutter create --platforms=android .
           fi
 
-      - name: Replace pubspec.yaml with valid version
-        run: |
-          cat <<'EOF' > pubspec.yaml
-          name: elnaseh_app
-          description: A new Flutter project.
-          publish_to: 'none'
-          version: 1.0.0+1
-
-          environment:
-            sdk: '>=3.6.0 <4.0.0'
-
-          dependencies:
-            flutter:
-              sdk: flutter
-
-          dev_dependencies:
-            flutter_test:
-              sdk: flutter
-
-          flutter:
-            uses-material-design: true
-          EOF
-          rm -f pubspec.lock
-
       - name: Get dependencies
         run: flutter pub get
-
-      - name: Temp minimal main for build test
-        run: |
-          cat <<'EOF' > lib/main.dart
-          import 'package:flutter/material.dart';
-
-          void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('Test')))));
-          EOF
 
       - name: Build APK
         run: flutter build apk --release
