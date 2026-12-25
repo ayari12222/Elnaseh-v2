@@ -1,8 +1,8 @@
-name: Build Android APK
+Name: Build Android APK
 
 on:
   push:
-    branches: [ "main", "stable", "v2-clean", "ayari-clean", "ayari2-clean-2" ]
+    branches: [ "main", "stable", "v2-clean", "ayari-clean", "ayari2-clean-2", "ayari_11" ]
   workflow_dispatch:
 
 jobs:
