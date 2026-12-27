@@ -2,13 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
+
 import '../models/user_account.dart';
 import '../services/account_service.dart' as acc_svc;
+import 'home_screen_v9.dart';
 
 class CreateAccountScreen extends StatefulWidget {
   final ValueChanged<UserAccount> onAccountCreated;
@@ -246,6 +249,12 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
     if (!mounted) return;
     setState(() => _saving = false);
     widget.onAccountCreated(account);
+
+    if (!mounted) return;
+    await Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(builder: (_) => const HomeScreenV9()),
+      (route) => false,
+    );
   }
 
   @override
