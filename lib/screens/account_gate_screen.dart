@@ -170,7 +170,7 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
                   _buildAvatarPicker(),
                   const SizedBox(height: 24),
                   const Text(
-                    'إنشاء هوية الناصح',
+                    'الناصح يرحب بكم',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Colors.white,
@@ -180,7 +180,7 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'هوية محلية تعمل في وضع Mesh والإنترنت.\nالاسم والصورة يظهران لأصدقائك في الشبكة.',
+                    'تطبيق الناصح للطوارئ.\nأنشئ حسابك للدخول مباشرة، والاسم والصورة يظهران لأصدقائك.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Colors.white70,
