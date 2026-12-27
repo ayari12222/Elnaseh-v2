@@ -87,11 +87,17 @@ class TrustedChatService {
 
   void attachToMesh(UserAccount account) {
     _currentAccount = account;
-    _loadLocalStorage();
+    unawaited(_loadLocalStorage());
 
     _meshSubscription?.cancel();
+    final mesh = meshNetwork;
+    if (mesh == null) {
+      debugPrint('TrustedChatService: meshNetwork is null, skipping listen');
+      return;
+    }
+
     try {
-      _meshSubscription = meshNetwork.onMessage.listen((msg) {
+      _meshSubscription = mesh.onMessage.listen((msg) {
         final rawPayload = msg.payload.toString();
         if (rawPayload.isEmpty) return;
 
@@ -170,7 +176,7 @@ class TrustedChatService {
   Future<void> _saveLocalStorage() async {
     try {
       final file = await _storageFile();
-      final threadsMap = {};
+      final threadsMap = <String, dynamic>{};
       _threads.forEach((key, list) {
         threadsMap[key] = list.map((item) => item.toJson()).toList();
       });
@@ -195,7 +201,7 @@ class TrustedChatService {
     final list = _threads.putIfAbsent(key, () => []);
     list.add(message);
     _emitThreads();
-    _saveLocalStorage();
+    unawaited(_saveLocalStorage());
   }
 
   Future<bool> sendMessage({
@@ -225,7 +231,9 @@ class TrustedChatService {
 
     try {
       final dynamic mesh = meshNetwork;
-      await mesh.broadcast(cleanText);
+      if (mesh != null) {
+        await mesh.broadcast(cleanText);
+      }
     } catch (_) {}
 
     return true;
