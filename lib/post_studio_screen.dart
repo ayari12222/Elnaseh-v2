@@ -219,7 +219,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
     final layer = _textLayers[_activeTextIndex];
     final int currentIdx = _quickBgColors.indexWhere(
-      (c) => c.toARGB32() == layer.backgroundColor.toARGB32(),
+      (c) => c.value == layer.backgroundColor.value,
     );
     final int nextIdx = (currentIdx + 1) % _quickBgColors.length;
     final Color nextBg = _quickBgColors[nextIdx];
@@ -349,7 +349,6 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               : combinedText)
           : 'منشور مصمم';
 
-      // إبقاء النص داخل الصورة ومنع التكرار مع مطابقة قواعد Firestore
       await FirebaseFirestore.instance.collection('announcements').add({
         'authorId': authorId,
         'title': title,
@@ -734,8 +733,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                   const SizedBox(height: 4),
                   ..._visibleTextColors.map((swatchColor) {
                     final bool isSelectedColor = hasActiveLayer &&
-                        _textLayers[_activeTextIndex].color.toARGB32() ==
-                            swatchColor.toARGB32();
+                        _textLayers[_activeTextIndex].color.value ==
+                            swatchColor.value;
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 3),
                       child: GestureDetector(
