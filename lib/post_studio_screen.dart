@@ -9,6 +9,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:screenshot/screenshot.dart';
 
+import '../services/account_service.dart';
+
 class PostStudioScreen extends StatefulWidget {
   const PostStudioScreen({super.key});
 
@@ -217,7 +219,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     if (_activeTextIndex < 0 || _activeTextIndex >= _textLayers.length) return;
     final layer = _textLayers[_activeTextIndex];
     final int currentIdx = _quickBgColors.indexWhere(
-      (c) => c.value == layer.backgroundColor.value,
+      (c) => c.toARGB32() == layer.backgroundColor.toARGB32(),
     );
     final int nextIdx = (currentIdx + 1) % _quickBgColors.length;
     final Color nextBg = _quickBgColors[nextIdx];
@@ -321,23 +323,42 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     await Future.delayed(const Duration(milliseconds: 300));
 
     try {
+      final account = await AccountService.instance.loadExistingAccount();
+      final String authorId = (account?.userId ?? '').trim().toUpperCase();
+      if (authorId.isEmpty) {
+        throw Exception('يجب إنشاء حساب أولاً قبل النشر');
+      }
+
       final Uint8List? imageBytes = await _screenshotController.capture(
-        pixelRatio: 0.85,
+        pixelRatio: 0.7,
       );
       if (imageBytes == null) throw Exception('فشل التقاط الصورة');
 
       final String base64Image = base64Encode(imageBytes);
-      if (base64Image.length > 900000) {
+      if (base64Image.length > 500000) {
         throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
       }
 
-      // إبقاء النص داخل الصورة فقط لمنع تكرار الكتابة في البطاقة السفلية
+      final String combinedText = _textLayers
+          .map((l) => l.text.trim())
+          .where((t) => t.isNotEmpty)
+          .join(' — ');
+      final String title = combinedText.isNotEmpty
+          ? (combinedText.length > 120
+              ? combinedText.substring(0, 120)
+              : combinedText)
+          : 'منشور مصمم';
+
+      // إبقاء النص داخل الصورة ومنع التكرار مع مطابقة قواعد Firestore
       await FirebaseFirestore.instance.collection('announcements').add({
-        'image': base64Image,
-        'content': '',
+        'authorId': authorId,
+        'title': title,
+        'content': ' ',
+        'image_url': base64Image,
+        'type': 'studio_post',
         'likes': 0,
         'comments': 0,
-        'created_at': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
       });
 
       if (mounted) {
@@ -604,7 +625,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                         ),
                       ),
                     );
-                  }).toList(),
+                  }),
                 ],
               ),
             ),
@@ -713,8 +734,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                   const SizedBox(height: 4),
                   ..._visibleTextColors.map((swatchColor) {
                     final bool isSelectedColor = hasActiveLayer &&
-                        _textLayers[_activeTextIndex].color.value ==
-                            swatchColor.value;
+                        _textLayers[_activeTextIndex].color.toARGB32() ==
+                            swatchColor.toARGB32();
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 3),
                       child: GestureDetector(
