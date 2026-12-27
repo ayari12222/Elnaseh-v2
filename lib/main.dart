@@ -743,9 +743,6 @@ class _HomeWithFamilyPulse extends StatefulWidget {
 
 class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _cyan = Color(0xFF22D3EE);
-  static const _card = Color(0xFF1E1E1E);
-
   AnimationController? _waveCtrl;
   Timer? _healthTimer;
   String? _dismissedWarningText;
@@ -831,7 +828,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).padding.bottom;
     final topInset = MediaQuery.of(context).padding.top;
     final ctrl = _waveCtrl;
     if (ctrl == null) {
@@ -843,7 +839,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
         ),
       );
     }
-    final waveAnimation = ctrl ?? kAlwaysDismissedAnimation;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -910,109 +905,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
                         ),
                 );
               },
-            ),
-          ),
-          Positioned(
-            left: 16,
-            bottom: bottomInset + 325,
-            child: AnimatedBuilder(
-              animation: waveAnimation,
-              builder: (context, child) {
-                final t = waveAnimation.value;
-                return Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    IgnorePointer(
-                      child: Container(
-                        width: 56 + (t * 24),
-                        height: 44 + (t * 14),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(30),
-                          border: Border.all(
-                            color: _cyan.withValues(alpha: (1 - t) * 0.45),
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                    child!,
-                  ],
-                );
-              },
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF0E1B2E), _card],
-                    begin: Alignment.topRight,
-                    end: Alignment.bottomLeft,
-                  ),
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(
-                    color: _cyan.withValues(alpha: 0.8),
-                    width: 1.4,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: _cyan.withValues(alpha: 0.28),
-                      blurRadius: 16,
-                      spreadRadius: 1,
-                    ),
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.65),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(28),
-                    onTap: () {
-                      if (!mounted) return;
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const FamilyPulseScreen(),
-                        ),
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 28,
-                            height: 28,
-                            decoration: BoxDecoration(
-                              color: _cyan.withValues(alpha: 0.18),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.hub,
-                              color: _cyan,
-                              size: 17,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Text(
-                            'نبض العائلة',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              decoration: TextDecoration.none,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
             ),
           ),
         ],
