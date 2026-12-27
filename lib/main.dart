@@ -179,6 +179,7 @@ class ElnasehEntryGate extends StatefulWidget {
 class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   bool _meshStarted = false;
   bool _activationStarted = false;
+  bool _navigatedToHome = false;
 
   @override
   void initState() {
@@ -220,6 +221,9 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
   }
 
   Future<void> _activateAccount(dynamic account) async {
+    if (_navigatedToHome) return;
+    _navigatedToHome = true;
+
     await FriendsChatService.instance.syncFromAccountService();
     unawaited(_publishPublicProfileToFirebase(account));
     unawaited(FamilyPulseService.instance.flushPendingOps());
@@ -243,19 +247,31 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate> {
     TrustedChatService.instance.attachToMesh(legacyAccount);
 
     if (!mounted) return;
-    Navigator.of(context).pushReplacement(
+    Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const _HomeWithFamilyPulse()),
+      (route) => false,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_navigatedToHome) {
+      return const Scaffold(
+        backgroundColor: Color(0xFF121212),
+        body: Center(
+          child: CircularProgressIndicator(color: Color(0xFF1E88E5)),
+        ),
+      );
+    }
+
     return AccountGateScreen(
       onAuthenticatedBuilder: (account) {
         if (!_activationStarted) {
           _activationStarted = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            unawaited(_activateAccount(account));
+            if (mounted) {
+              unawaited(_activateAccount(account));
+            }
           });
         }
         return const Scaffold(
