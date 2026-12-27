@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/user_account.dart';
+import '../services/account_service.dart' as acc_svc;
 
 class CreateAccountScreen extends StatefulWidget {
   final ValueChanged<UserAccount> onAccountCreated;
@@ -230,6 +231,15 @@ class _CreateAccountScreenState extends State<CreateAccountScreen> {
           'createdAt': now.toIso8601String(),
         }),
         flush: true,
+      );
+    } catch (_) {}
+
+    // مزامنة الحساب الموحّد حتى لا تعيد البوابة فتح شاشة إنشاء الحساب
+    try {
+      await acc_svc.AccountService.instance.createAccountOnce(
+        displayName: rawName,
+        pin: rawPin,
+        avatarBase64: _avatarBase64!,
       );
     } catch (_) {}
 
