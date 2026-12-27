@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -38,7 +39,7 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
   @override
   void initState() {
     super.initState();
-    _init();
+    unawaited(_init());
   }
 
   @override
@@ -50,12 +51,21 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
   }
 
   Future<void> _init() async {
-    final existing = await AccountService.instance.loadExistingAccount();
-    if (!mounted) return;
-    setState(() {
-      _account = existing;
-      _isChecking = false;
-    });
+    try {
+      final existing = await AccountService.instance.loadExistingAccount();
+      if (!mounted) return;
+      setState(() {
+        _account = existing;
+        _isChecking = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _account = null;
+        _isChecking = false;
+        _generalError = 'تعذر قراءة الحساب المحلي، يمكنك إنشاء حساب جديد.';
+      });
+    }
   }
 
   Future<void> _pickAvatar() async {
@@ -95,10 +105,11 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
   }
 
   Future<void> _createAccount() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
 
-    final avatarError = AccountService.instance
-        .validateAvatarForUi((_avatarBase64 ?? '').trim());
+    final cleanAvatar = (_avatarBase64 ?? '').trim();
+    final avatarError = AccountService.instance.validateAvatarForUi(cleanAvatar);
     if (avatarError != null) {
       setState(() => _generalError = avatarError);
       return;
@@ -113,7 +124,7 @@ class _AccountGateScreenState extends State<AccountGateScreen> {
       final result = await AccountService.instance.createAccountOnce(
         displayName: _nameController.text.trim(),
         pin: _pinController.text.trim(),
-        avatarBase64: (_avatarBase64 ?? '').trim(),
+        avatarBase64: cleanAvatar,
       );
 
       if (!mounted) return;
