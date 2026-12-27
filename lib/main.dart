@@ -15,7 +15,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'dead_mans_switch_service.dart';
 import 'family_pulse_all.dart';
 import 'models/user_account.dart' as model_acc;
-import 'screens/account_gate_screen.dart';
+import 'screens/create_account_screen.dart';
 import 'screens/home_screen_v9.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
@@ -513,7 +513,7 @@ class ElnasehApp extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// بوابة الدخول
+// بوابة الدخول (شاشة إنشاء حساب موحدة -> شاشة المنشورات)
 // ═══════════════════════════════════════════════════════════════
 
 class ElnasehEntryGate extends StatefulWidget {
@@ -528,6 +528,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
   bool _meshStarted = false;
   bool _activationStarted = false;
   bool _navigatedToHome = false;
+  bool _checkingExistingAccount = true;
   dynamic _lastAccount;
 
   @override
@@ -535,6 +536,26 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_requestBackgroundPermissions());
+    unawaited(_bootstrapExistingAccount());
+  }
+
+  Future<void> _bootstrapExistingAccount() async {
+    try {
+      final existing = await AccountService.instance.loadExistingAccount();
+      if (!mounted) return;
+      if (existing != null && !_activationStarted && !_navigatedToHome) {
+        _lastAccount = existing;
+        _activationStarted = true;
+        setState(() => _checkingExistingAccount = false);
+        unawaited(_activateAccount(existing));
+        return;
+      }
+    } catch (e, st) {
+      unawaited(_recordDiagnosticError('GateExistingAccount', e, st));
+    }
+    if (mounted) {
+      setState(() => _checkingExistingAccount = false);
+    }
   }
 
   @override
@@ -699,7 +720,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
 
   @override
   Widget build(BuildContext context) {
-    if (_navigatedToHome) {
+    if (_navigatedToHome || _checkingExistingAccount) {
       return const Scaffold(
         backgroundColor: Color(0xFF121212),
         body: Center(
@@ -708,8 +729,8 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
       );
     }
 
-    return AccountGateScreen(
-      onAuthenticatedBuilder: (account) {
+    return CreateAccountScreen(
+      onAccountCreated: (account) {
         _lastAccount = account;
         if (!_activationStarted) {
           _activationStarted = true;
@@ -719,19 +740,13 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
             }
           });
         }
-        return const Scaffold(
-          backgroundColor: Color(0xFF121212),
-          body: Center(
-            child: CircularProgressIndicator(color: Color(0xFF1E88E5)),
-          ),
-        );
       },
     );
   }
 }
 
 // ═══════════════════════════════════════════════════════════════
-// الشاشة الرئيسية مع نبض العائلة
+// الشاشة الرئيسية (المنشورات) مع نبض العائلة
 // ═══════════════════════════════════════════════════════════════
 
 class _HomeWithFamilyPulse extends StatefulWidget {
