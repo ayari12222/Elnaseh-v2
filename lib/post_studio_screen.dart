@@ -72,6 +72,8 @@ class TextLayer {
 
 class _PostStudioScreenState extends State<PostStudioScreen> {
   File? _selectedImage;
+  bool _textOnlyMode = false;
+
   final ScreenshotController _screenshotController = ScreenshotController();
   final List<TextLayer> _textLayers = [];
   int _activeTextIndex = -1;
@@ -156,6 +158,18 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     _selectLayerByIndex(targetIndex);
   }
 
+  void _startTextOnlyPost() {
+    setState(() {
+      _selectedImage = null;
+      _textOnlyMode = true;
+    });
+    if (_textLayers.isEmpty) {
+      _addNewText(requestFocus: true);
+    } else {
+      _openDirectWriting();
+    }
+  }
+
   Future<void> _pickImage() async {
     final ImagePicker picker = ImagePicker();
     final XFile? image = await picker.pickImage(
@@ -166,6 +180,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     if (image != null) {
       setState(() {
         _selectedImage = File(image.path);
+        _textOnlyMode = false;
         if (_textLayers.isEmpty) {
           _addNewText(requestFocus: true);
         }
@@ -311,7 +326,9 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
   }
 
   Future<void> _publishPost() async {
-    if (_selectedImage == null) return;
+    final bool hasText = _textLayers.any((l) => l.text.trim().isNotEmpty);
+    if (_selectedImage == null && !hasText) return;
+
     FocusScope.of(context).unfocus();
     setState(() {
       _activeTextIndex = -1;
@@ -332,20 +349,23 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       final Uint8List? imageBytes = await _screenshotController.capture(
         pixelRatio: 1.35,
       );
-      if (imageBytes == null) throw Exception('فشل التقاط الصورة');
+      if (imageBytes == null) throw Exception('فشل التقاط المنشور');
 
       final String base64Image = base64Encode(imageBytes);
       if (base64Image.length > 900000) {
         throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
       }
 
+      final String postType =
+          _selectedImage != null ? 'studio_post' : 'text_post';
+
       final docRef =
           await FirebaseFirestore.instance.collection('announcements').add({
         'authorId': authorId,
-        'title': '',
-        'content': ' ',
+        'title': 'الناصح',
+        'content': 'الناصح',
         'image_url': base64Image,
-        'type': 'studio_post',
+        'type': postType,
         'likes': 0,
         'comments': 0,
         'createdAt': FieldValue.serverTimestamp(),
@@ -355,10 +375,10 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         final createdPost = <String, dynamic>{
           'id': docRef.id,
           'authorId': authorId,
-          'title': '',
-          'content': ' ',
+          'title': 'الناصح',
+          'content': 'الناصح',
           'image_url': base64Image,
-          'type': 'studio_post',
+          'type': postType,
           'likes': 0,
           'comments': 0,
           'createdAt': DateTime.now(),
@@ -461,6 +481,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final String activeFontName =
         hasActiveLayer ? _textLayers[_activeTextIndex].font : 'Cairo';
 
+    final bool hasTextContent =
+        _textLayers.any((l) => l.text.trim().isNotEmpty);
+    final bool canPublish = _selectedImage != null || hasTextContent;
+    final bool showStudio = _selectedImage != null || _textOnlyMode;
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -490,15 +515,15 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                     )
                   : ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _selectedImage == null
-                            ? Colors.grey.shade800
-                            : Colors.cyanAccent,
+                        backgroundColor: canPublish
+                            ? Colors.cyanAccent
+                            : Colors.grey.shade800,
                         foregroundColor: Colors.black,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(20),
                         ),
                       ),
-                      onPressed: _selectedImage == null ? null : _publishPost,
+                      onPressed: canPublish ? _publishPost : null,
                       icon: const Icon(Icons.send, size: 18),
                       label: const Text(
                         'نشر',
@@ -508,7 +533,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
             ),
           ],
         ),
-        body: _selectedImage == null
+        body: !showStudio
             ? _buildImagePickerView()
             : _buildStudioView(hasActiveLayer, activeFontName),
       ),
@@ -527,7 +552,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
           ),
           const SizedBox(height: 20),
           const Text(
-            'اختر صورة لبدء التصميم',
+            'اختر صورة لبدء التصميم أو انشر نصًا مباشرة',
+            textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white, fontSize: 18),
           ),
           const SizedBox(height: 20),
@@ -544,6 +570,20 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                 color: Colors.black,
                 fontWeight: FontWeight.bold,
               ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.cyanAccent,
+              side: const BorderSide(color: Colors.cyanAccent),
+              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+            ),
+            onPressed: _startTextOnlyPost,
+            icon: const Icon(Icons.edit_note),
+            label: const Text(
+              'نشر بدون صورة',
+              style: TextStyle(fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -565,11 +605,24 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: Image.file(
-                      _selectedImage!,
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.high,
-                    ),
+                    child: _selectedImage != null
+                        ? Image.file(
+                            _selectedImage!,
+                            fit: BoxFit.cover,
+                            filterQuality: FilterQuality.high,
+                          )
+                        : Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color(0xFF10192D),
+                                  Color(0xFF0A0E17),
+                                ],
+                              ),
+                            ),
+                          ),
                   ),
                   ..._textLayers.asMap().entries.map((entry) {
                     final index = entry.key;
@@ -676,7 +729,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
                     ),
                     _buildTopChip(
                       icon: Icons.image,
-                      label: 'تغيير الصورة',
+                      label: _selectedImage != null ? 'تغيير الصورة' : 'إضافة صورة',
                       onPressed: _pickImage,
                     ),
                     ...List.generate(_textLayers.length, (i) {
