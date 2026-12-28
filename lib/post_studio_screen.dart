@@ -349,7 +349,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
               : combinedText)
           : 'منشور مصمم';
 
-      await FirebaseFirestore.instance.collection('announcements').add({
+      final docRef =
+          await FirebaseFirestore.instance.collection('announcements').add({
         'authorId': authorId,
         'title': title,
         'content': ' ',
@@ -361,13 +362,25 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       });
 
       if (mounted) {
-        Navigator.pop(context);
+        final createdPost = <String, dynamic>{
+          'id': docRef.id,
+          'authorId': authorId,
+          'title': title,
+          'content': ' ',
+          'image_url': base64Image,
+          'type': 'studio_post',
+          'likes': 0,
+          'comments': 0,
+          'createdAt': DateTime.now(),
+        };
+
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('✅ تم النشر بنجاح!'),
             backgroundColor: Colors.green,
           ),
         );
+        Navigator.pop(context, createdPost);
       }
     } catch (e) {
       if (mounted) {
