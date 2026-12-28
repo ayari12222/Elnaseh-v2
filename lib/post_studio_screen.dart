@@ -330,29 +330,19 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
       }
 
       final Uint8List? imageBytes = await _screenshotController.capture(
-        pixelRatio: 0.7,
+        pixelRatio: 1.35,
       );
       if (imageBytes == null) throw Exception('فشل التقاط الصورة');
 
       final String base64Image = base64Encode(imageBytes);
-      if (base64Image.length > 500000) {
+      if (base64Image.length > 900000) {
         throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
       }
-
-      final String combinedText = _textLayers
-          .map((l) => l.text.trim())
-          .where((t) => t.isNotEmpty)
-          .join(' — ');
-      final String title = combinedText.isNotEmpty
-          ? (combinedText.length > 120
-              ? combinedText.substring(0, 120)
-              : combinedText)
-          : 'منشور مصمم';
 
       final docRef =
           await FirebaseFirestore.instance.collection('announcements').add({
         'authorId': authorId,
-        'title': title,
+        'title': '',
         'content': ' ',
         'image_url': base64Image,
         'type': 'studio_post',
@@ -365,7 +355,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         final createdPost = <String, dynamic>{
           'id': docRef.id,
           'authorId': authorId,
-          'title': title,
+          'title': '',
           'content': ' ',
           'image_url': base64Image,
           'type': 'studio_post',
