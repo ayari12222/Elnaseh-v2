@@ -4203,7 +4203,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   );
                 }
                 final docs = snapshot.data?.docs ?? const [];
-                final posts = >[];
+                final posts = [];
                 for (final doc in docs) {
                   final map = <String, dynamic>{};
                   doc.data().forEach((k, v) => map['$k'] = v);
