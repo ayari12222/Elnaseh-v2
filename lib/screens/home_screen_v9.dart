@@ -3634,7 +3634,7 @@ class _HomeScreenV9State extends State<HomeScreenV9>
   }
 
   Widget _buildRadarMediaLayer(post, {required cacheWidth}) {
-    final rawB64 = post['image'];
+    final rawB64 = post['image'] ?? post['image_url'];
     final decodedBytes = _decodeBase64Image(rawB64);
     if (decodedBytes != null && decodedBytes.isNotEmpty) {
       return Image.memory(
@@ -4194,7 +4194,6 @@ class _HomeScreenV9State extends State<HomeScreenV9>
             StreamBuilder(
               stream: _firestore
                   .collection('announcements')
-                  .orderBy('created_at', descending: true)
                   .limit(_postsPageLimit)
                   .snapshots(),
               builder: (context, snapshot) {
@@ -4204,13 +4203,25 @@ class _HomeScreenV9State extends State<HomeScreenV9>
                   );
                 }
                 final docs = snapshot.data?.docs ?? const [];
-                final posts = [];
+                final posts = >[];
                 for (final doc in docs) {
-                  final map = {};
+                  final map = <String, dynamic>{};
                   doc.data().forEach((k, v) => map['$k'] = v);
                   map['id'] = doc.id;
                   posts.add(map);
                 }
+
+                int extractMillis(Map<String, dynamic> p) {
+                  final raw = p['createdAt'] ?? p['created_at'];
+                  if (raw is Timestamp) return raw.millisecondsSinceEpoch;
+                  if (raw is DateTime) return raw.millisecondsSinceEpoch;
+                  return 0;
+                }
+
+                posts.sort(
+                  (a, b) => extractMillis(b).compareTo(extractMillis(a)),
+                );
+
                 final filteredPosts = posts.where((post) {
                   if (_selectedCategory == 'الكل') return true;
                   return '${post['tag'] ?? 'الكل'}' == _selectedCategory;
