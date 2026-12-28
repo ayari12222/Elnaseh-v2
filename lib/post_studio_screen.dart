@@ -174,8 +174,8 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final ImagePicker picker = ImagePicker();
     final XFile? image = await picker.pickImage(
       source: ImageSource.gallery,
-      maxWidth: 1080,
-      imageQuality: 85,
+      maxWidth: 960,
+      imageQuality: 80,
     );
     if (image != null) {
       setState(() {
@@ -190,13 +190,16 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
 
   void _addNewText({bool requestFocus = true}) {
     final Offset centerPos = _defaultCenterPosition();
+    final Color defaultBg = _selectedImage == null
+        ? const Color(0x88000000)
+        : Colors.transparent;
     setState(() {
       _textLayers.add(
         TextLayer(
           text: '',
           color: Colors.white,
-          backgroundColor: Colors.transparent,
-          fontSize: 24.0,
+          backgroundColor: defaultBg,
+          fontSize: _selectedImage == null ? 25.0 : 24.0,
           hasShadow: true,
           position: centerPos,
         ),
@@ -346,14 +349,21 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         throw Exception('يجب إنشاء حساب أولاً قبل النشر');
       }
 
-      final Uint8List? imageBytes = await _screenshotController.capture(
-        pixelRatio: 1.35,
+      Uint8List? imageBytes = await _screenshotController.capture(
+        pixelRatio: 1.75,
       );
       if (imageBytes == null) throw Exception('فشل التقاط المنشور');
 
-      final String base64Image = base64Encode(imageBytes);
+      String base64Image = base64Encode(imageBytes);
       if (base64Image.length > 900000) {
-        throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
+        imageBytes = await _screenshotController.capture(
+          pixelRatio: 1.35,
+        );
+        if (imageBytes == null) throw Exception('فشل التقاط المنشور');
+        base64Image = base64Encode(imageBytes);
+        if (base64Image.length > 900000) {
+          throw Exception('حجم التصميم كبير جدًا للنشر المباشر');
+        }
       }
 
       final String postType =
@@ -452,8 +462,11 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
     final FontWeight weight = layer.isBold ? FontWeight.w800 : FontWeight.normal;
     final List<Shadow> shadows = layer.hasShadow
         ? [
-            const Shadow(color: Colors.black, blurRadius: 8),
-            const Shadow(color: Colors.black, blurRadius: 3),
+            const Shadow(
+              color: Colors.black87,
+              blurRadius: 2.2,
+              offset: Offset(0, 1),
+            ),
           ]
         : [];
     try {
@@ -462,6 +475,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         color: layer.color,
         fontSize: layer.fontSize,
         fontWeight: weight,
+        height: 1.35,
         shadows: shadows,
       );
     } catch (_) {
@@ -469,6 +483,7 @@ class _PostStudioScreenState extends State<PostStudioScreen> {
         color: layer.color,
         fontSize: layer.fontSize,
         fontWeight: weight,
+        height: 1.35,
         shadows: shadows,
       );
     }
