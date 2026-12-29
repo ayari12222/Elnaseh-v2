@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -15,6 +16,12 @@ class FriendCryptoService {
   static const _kEd25519Seed = 'elnaseh_ed25519_seed_v1';
   static const _kPeerKeysPrefs = 'elnaseh_peer_pubkeys_v1';
 
+  /// النافذة الزمنية المقبولة للرسائل (5 دقائق).
+  static const int _kMaxClockSkewMs = 5 * 60 * 1000;
+
+  /// حجم رقم الأمان بالبايت (16 بايت = 128 بت).
+  static const int _kSafetyNumberBytes = 16;
+
   final X25519 _x25519 = X25519();
   final Ed25519 _ed25519 = Ed25519();
   final AesGcm _aesGcm = AesGcm.with256bits();
@@ -26,36 +33,43 @@ class FriendCryptoService {
 
   final Map<String, Map<String, String>> _peerKeysCache = {};
 
+  /// يمنع تشغيل `ensureInitialized` مرتين بالتوازي.
+  Future<void>? _initFuture;
+
+  /// قفل بسيط لعمليات الكتابة على `_peerKeysCache`.
+  Future<void> _writeLock = Future.value();
+
   Future<String?> _readSecret(String key) async {
     try {
       final v = await _storage.read(key: key);
       if (v != null && v.isNotEmpty) return v;
-    } catch (_) {}
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(key);
-    } catch (_) {
-      return null;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] secure read failed: $e');
+      }
     }
+    return null;
   }
 
   Future<void> _writeSecret(String key, String value) async {
     try {
       await _storage.write(key: key, value: value);
-    } catch (_) {}
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key, value);
-    } catch (_) {}
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] secure write failed: $e');
+      }
+      rethrow;
+    }
   }
 
-  Future<void> ensureInitialized() async {
-    if (_x25519Pair != null && _ed25519Pair != null) return;
+  Future<void> ensureInitialized() {
+    return _initFuture ??= _doInitialize();
+  }
 
+  Future<void> _doInitialize() async {
     final savedX = await _readSecret(_kX25519Seed);
     if (savedX != null && savedX.isNotEmpty) {
-      final seed = base64Decode(savedX);
-      _x25519Pair = await _x25519.newKeyPairFromSeed(seed);
+      _x25519Pair = await _x25519.newKeyPairFromSeed(base64Decode(savedX));
     } else {
       _x25519Pair = await _x25519.newKeyPair();
       final extracted = await _x25519Pair!.extract();
@@ -66,8 +80,7 @@ class FriendCryptoService {
 
     final savedEd = await _readSecret(_kEd25519Seed);
     if (savedEd != null && savedEd.isNotEmpty) {
-      final seed = base64Decode(savedEd);
-      _ed25519Pair = await _ed25519.newKeyPairFromSeed(seed);
+      _ed25519Pair = await _ed25519.newKeyPairFromSeed(base64Decode(savedEd));
     } else {
       _ed25519Pair = await _ed25519.newKeyPair();
       final extracted = await _ed25519Pair!.extract();
@@ -92,11 +105,28 @@ class FriendCryptoService {
           });
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] load peers failed: $e');
+      }
+    }
   }
 
-  String get myX25519PublicKeyB64 => _myX25519PubB64 ?? '';
-  String get myEd25519PublicKeyB64 => _myEd25519PubB64 ?? '';
+  String get myX25519PublicKeyB64 {
+    final v = _myX25519PubB64;
+    if (v == null) {
+      throw StateError('NOT_INITIALIZED: call ensureInitialized() first');
+    }
+    return v;
+  }
+
+  String get myEd25519PublicKeyB64 {
+    final v = _myEd25519PubB64;
+    if (v == null) {
+      throw StateError('NOT_INITIALIZED: call ensureInitialized() first');
+    }
+    return v;
+  }
 
   Future<String> signHandshake({
     required String fromId,
@@ -104,7 +134,8 @@ class FriendCryptoService {
   }) async {
     await ensureInitialized();
     final payload = utf8.encode(
-      'HANDSHAKE|${fromId.toUpperCase()}|$targetKey|$_myX25519PubB64|$_myEd25519PubB64',
+      'HANDSHAKE|${fromId.toUpperCase()}|$targetKey|'
+      '$myX25519PublicKeyB64|$myEd25519PublicKeyB64',
     );
     final sig = await _ed25519.sign(payload, keyPair: _ed25519Pair!);
     return base64Encode(sig.bytes);
@@ -116,6 +147,7 @@ class FriendCryptoService {
     required String x25519PubB64,
     required String ed25519PubB64,
     required String sigB64,
+    String? expectedTargetKey,
   }) async {
     try {
       final pub = SimplePublicKey(
@@ -123,12 +155,23 @@ class FriendCryptoService {
         type: KeyPairType.ed25519,
       );
       final payload = utf8.encode(
-        'HANDSHAKE|${fromId.toUpperCase()}|$targetKey|$x25519PubB64|$ed25519PubB64',
+        'HANDSHAKE|${fromId.toUpperCase()}|$targetKey|'
+        '$x25519PubB64|$ed25519PubB64',
       );
-      return await _ed25519.verify(
+      final ok = await _ed25519.verify(
         payload,
         signature: Signature(base64Decode(sigB64), publicKey: pub),
       );
+      if (!ok) return false;
+
+      if (expectedTargetKey != null && expectedTargetKey.isNotEmpty) {
+        await ensureInitialized();
+        if (targetKey != expectedTargetKey &&
+            targetKey != myX25519PublicKeyB64) {
+          return false;
+        }
+      }
+      return true;
     } catch (_) {
       return false;
     }
@@ -138,42 +181,69 @@ class FriendCryptoService {
     required String peerId,
     required String x25519PubB64,
     required String ed25519PubB64,
-    bool allowSilentRotate = true,
+    bool allowSilentRotate = false,
+    bool persist = true,
   }) async {
     await ensureInitialized();
     final id = peerId.trim().toUpperCase();
     if (id.isEmpty || x25519PubB64.isEmpty) return;
 
-    final existing = _peerKeysCache[id];
-    if (!allowSilentRotate &&
-        existing != null &&
-        (existing['ed25519'] ?? '').isNotEmpty &&
-        ed25519PubB64.isNotEmpty &&
-        existing['ed25519'] != ed25519PubB64) {
-      throw StateError('KEY_CHANGED_MITM_WARNING');
+    await _withWriteLock(() async {
+      final existing = _peerKeysCache[id];
+      final oldEd = existing?['ed25519'] ?? '';
+
+      final changed = oldEd.isNotEmpty &&
+          ed25519PubB64.isNotEmpty &&
+          oldEd != ed25519PubB64;
+
+      if (changed && !allowSilentRotate) {
+        throw StateError('KEY_CHANGED_MITM_WARNING');
+      }
+
+      if (changed && kDebugMode) {
+        debugPrint('[FriendCryptoService] Silent key rotation for $id');
+      }
+
+      _peerKeysCache[id] = {
+        'x25519': x25519PubB64,
+        'ed25519': ed25519PubB64,
+      };
+    });
+
+    if (persist) {
+      await _persistPeerKeys();
     }
+  }
 
-    if (existing != null &&
-        (existing['ed25519'] ?? '').isNotEmpty &&
-        ed25519PubB64.isNotEmpty &&
-        existing['ed25519'] != ed25519PubB64) {
-      debugPrint('[FriendCryptoService] Silent key rotation for $id');
-    }
+  Future<void> _withWriteLock(Future<void> Function() action) {
+    final completer = Completer<void>();
+    _writeLock = _writeLock.then((_) async {
+      try {
+        await action();
+        completer.complete();
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
-    _peerKeysCache[id] = {
-      'x25519': x25519PubB64,
-      'ed25519': ed25519PubB64,
-    };
-
+  Future<void> _persistPeerKeys() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kPeerKeysPrefs, jsonEncode(_peerKeysCache));
-    } catch (_) {}
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] persist peers failed: $e');
+      }
+    }
   }
 
   bool hasPeerSessionKey(String peerId) {
     final k = _peerKeysCache[peerId.trim().toUpperCase()];
-    return k != null && (k['x25519'] ?? '').isNotEmpty;
+    return k != null &&
+        (k['x25519'] ?? '').isNotEmpty &&
+        (k['ed25519'] ?? '').isNotEmpty;
   }
 
   Future<String> safetyNumberFor(String peerId) async {
@@ -181,14 +251,17 @@ class FriendCryptoService {
     final peer = _peerKeysCache[peerId.trim().toUpperCase()];
     final peerX = peer?['x25519'] ?? '';
     if (peerX.isEmpty) return 'غير متوفر';
+
     final pair = [myX25519PublicKeyB64, peerX]..sort();
     final hash = await Sha256().hash(utf8.encode(pair.join(':')));
     final hex = hash.bytes
-        .take(10)
+        .take(_kSafetyNumberBytes)
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join()
         .toUpperCase();
-    return hex.replaceAllMapped(RegExp(r'.{4}'), (m) => '${m.group(0)} ').trim();
+    return hex
+        .replaceAllMapped(RegExp(r'.{4}'), (m) => '${m.group(0)} ')
+        .trim();
   }
 
   Future<SecretKey> _deriveSessionKey(String peerId) async {
@@ -205,12 +278,15 @@ class FriendCryptoService {
       keyPair: _x25519Pair!,
       remotePublicKey: remotePub,
     );
-    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
     final infoIds = [myX25519PublicKeyB64, peerX]..sort();
+    final salt = utf8.encode(infoIds.join('|'));
+    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+
     return hkdf.deriveKey(
       secretKey: sharedSecret,
-      nonce: Uint8List(0),
-      info: utf8.encode('elnaseh_e2ee_v2|${infoIds.join('|')}'),
+      nonce: salt,
+      info: utf8.encode('elnaseh_e2ee_v3|${infoIds.join('|')}'),
     );
   }
 
@@ -224,6 +300,7 @@ class FriendCryptoService {
     final sessionKey = await _deriveSessionKey(peerId);
     final nonce = _aesGcm.newNonce();
     final aad = utf8.encode('$threadId|$messageId|$timestampMs');
+
     final box = await _aesGcm.encrypt(
       utf8.encode(plaintext),
       secretKey: sessionKey,
@@ -234,20 +311,26 @@ class FriendCryptoService {
     final cipherB64 = base64Encode(box.cipherText);
     final nonceB64 = base64Encode(box.nonce);
     final macB64 = base64Encode(box.mac.bytes);
+    final senderX = myX25519PublicKeyB64;
+    final senderEd = myEd25519PublicKeyB64;
 
     final sigPayload = utf8.encode(
-      'MSG_V2|$threadId|$messageId|$timestampMs|$nonceB64|$cipherB64|$macB64',
+      'MSG_V3|$threadId|$messageId|$timestampMs|'
+      '$nonceB64|$cipherB64|$macB64|$senderX|$senderEd',
     );
     final sig = await _ed25519.sign(sigPayload, keyPair: _ed25519Pair!);
 
     return {
-      'v': 2,
+      'v': 3,
       'ciphertext': cipherB64,
       'nonce': nonceB64,
       'mac': macB64,
       'sig': base64Encode(sig.bytes),
-      'senderEdPub': myEd25519PublicKeyB64,
-      'senderX25519': myX25519PublicKeyB64,
+      'senderEdPub': senderEd,
+      'senderX25519': senderX,
+      'threadId': threadId,
+      'messageId': messageId,
+      'timestampMs': timestampMs,
     };
   }
 
@@ -257,29 +340,61 @@ class FriendCryptoService {
     required String threadId,
     required String messageId,
   }) async {
-    if ((doc['v'] ?? 1) != 2) return null;
+    await ensureInitialized();
+
+    final v = (doc['v'] ?? 1) as int;
+    if (v != 2 && v != 3) return null;
+
     final cipherB64 = (doc['ciphertext'] ?? '').toString();
     final nonceB64 = (doc['nonce'] ?? '').toString();
     final macB64 = (doc['mac'] ?? '').toString();
     final sigB64 = (doc['sig'] ?? '').toString();
-    final ts = (doc['timestampMs'] ?? 0).toString();
+    final tsStr = (doc['timestampMs'] ?? 0).toString();
+    final tsInt = int.tryParse(tsStr) ?? 0;
+
     if (cipherB64.isEmpty || nonceB64.isEmpty || macB64.isEmpty) return null;
 
-    final pinnedEd =
-        _peerKeysCache[peerId.trim().toUpperCase()]?['ed25519'] ?? '';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (tsInt > 0 && (now - tsInt).abs() > _kMaxClockSkewMs) {
+      return null;
+    }
+
+    final id = peerId.trim().toUpperCase();
+    final pinned = _peerKeysCache[id];
+    final pinnedEd = pinned?['ed25519'] ?? '';
+    final pinnedX = pinned?['x25519'] ?? '';
+
     final claimedEd = (doc['senderEdPub'] ?? '').toString();
+    final claimedX = (doc['senderX25519'] ?? '').toString();
+
     final verifyKeyB64 = pinnedEd.isNotEmpty ? pinnedEd : claimedEd;
-    if (sigB64.isNotEmpty && verifyKeyB64.isNotEmpty) {
+    if (verifyKeyB64.isEmpty) return null;
+
+    if (pinnedEd.isNotEmpty && claimedEd.isNotEmpty && claimedEd != pinnedEd) {
+      return null;
+    }
+    if (pinnedX.isNotEmpty && claimedX.isNotEmpty && claimedX != pinnedX) {
+      return null;
+    }
+
+    if (sigB64.isNotEmpty) {
       try {
         final pub = SimplePublicKey(
           base64Decode(verifyKeyB64),
           type: KeyPairType.ed25519,
         );
-        final sigPayload = utf8.encode(
-          'MSG_V2|$threadId|$messageId|$ts|$nonceB64|$cipherB64|$macB64',
-        );
+
+        final String sigString;
+        if (v == 3) {
+          sigString = 'MSG_V3|$threadId|$messageId|$tsStr|'
+              '$nonceB64|$cipherB64|$macB64|$claimedX|$claimedEd';
+        } else {
+          sigString = 'MSG_V2|$threadId|$messageId|$tsStr|'
+              '$nonceB64|$cipherB64|$macB64';
+        }
+
         final valid = await _ed25519.verify(
-          sigPayload,
+          utf8.encode(sigString),
           signature: Signature(base64Decode(sigB64), publicKey: pub),
         );
         if (!valid) return null;
@@ -290,13 +405,14 @@ class FriendCryptoService {
 
     try {
       final sessionKey = await _deriveSessionKey(peerId);
-      final aad = utf8.encode('$threadId|$messageId|$ts');
+      final aad = utf8.encode('$threadId|$messageId|$tsStr');
       final box = SecretBox(
         base64Decode(cipherB64),
         nonce: base64Decode(nonceB64),
         mac: Mac(base64Decode(macB64)),
       );
-      final clear = await _aesGcm.decrypt(box, secretKey: sessionKey, aad: aad);
+      final clear =
+          await _aesGcm.decrypt(box, secretKey: sessionKey, aad: aad);
       return utf8.decode(clear);
     } catch (_) {
       return null;
@@ -307,10 +423,13 @@ class FriendCryptoService {
     required String peerId,
     required Map<String, dynamic> envelope,
   }) async {
-    if ((envelope['v'] ?? 1) != 2) return null;
+    final v = (envelope['v'] ?? 1) as int;
+    if (v != 2 && v != 3) return null;
+
     final threadId = (envelope['threadId'] ?? '').toString();
     final messageId = (envelope['messageId'] ?? '').toString();
     if (threadId.isEmpty || messageId.isEmpty) return null;
+
     return decryptFromPeer(
       peerId: peerId,
       doc: envelope,
