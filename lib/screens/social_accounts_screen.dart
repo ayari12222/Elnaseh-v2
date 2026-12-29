@@ -9,18 +9,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 // ✅ المسارات الصحيحة بناءً على هيكل المشروع الفعلي
-import '../services/freind_sync.dart'; // ✅ الاسم الصحيح للملف
+import '../services/freind_sync.dart';
 import '../mesh/mesh_service.dart';
 import '../models/friend.dart';
 
 class SocialAccountsScreen extends StatefulWidget {
   final String? initialAccountId;
   final String? initialAccountName;
+  final void Function(String peerName, String peerId)? onOpenPeerPosts;
 
   const SocialAccountsScreen({
     super.key,
     this.initialAccountId,
     this.initialAccountName,
+    this.onOpenPeerPosts,
   });
 
   @override
@@ -29,9 +31,9 @@ class SocialAccountsScreen extends StatefulWidget {
 
 class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     with SingleTickerProviderStateMixin {
-  static const Color _bgDark = Color(0xFF121212);
-  static const Color _surfaceDark = Color(0xFF181818);
-  static const Color _cardDark = Color(0xFF1E1E1E);
+  static const Color _bgDark = Color(0xFF0F1115);
+  static const Color _surfaceDark = Color(0xFF161920);
+  static const Color _cardDark = Color(0xFF1D212B);
   static const Color _accentBlue = Color(0xFF1E88E5);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
@@ -44,7 +46,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
   );
 
-  // ✅ نظام منع التضارب
   final Map<String, Future<void>> _locks = {};
   static const _uuid = Uuid();
 
@@ -76,26 +77,33 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _lookupBannerError = false;
   bool _loading = true;
   bool _lookupBusy = false;
+  bool _radarSettingsExpanded = false;
   DateTime? _lastRequestActionAt;
   Timer? _bannerTimer;
 
-  final List<Map<String, dynamic>> _friends = [];
-  final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, dynamic>> _blocked = [];
-  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
+  final List> _friends = [];
+  final List> _friendRequests = [];
+  final List> _blocked = [];
+  final Map<String, List>> _messagesByPeer = {};
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot>>? _requestsSub;
+  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
   void Function(String threadKey, Map<String, dynamic> message)?
       _onIncomingMeshForOpenChat;
 
+  List> get _incomingRequests =>
+      _friendRequests.where((r) => r['outgoing'] != true).toList();
+
+  List> get _outgoingRequests =>
+      _friendRequests.where((r) => r['outgoing'] == true).toList();
+
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     final initId = widget.initialAccountId;
     final initName = widget.initialAccountName;
     if (initId != null && initId.trim().isNotEmpty) {
@@ -129,9 +137,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List<Map<String, dynamic>> _mergeMessages(
-    List<Map<String, dynamic>> primary,
-    List<Map<String, dynamic>> secondary,
+  List> _mergeMessages(
+    List> primary,
+    List> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -276,7 +284,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   void _setLookupNotice(
     String msg, {
     bool isError = false,
-    Duration duration = const Duration(seconds: 6),
+    Duration duration = const Duration(seconds: 5),
   }) {
     _bannerTimer?.cancel();
     if (!mounted) return;
@@ -348,8 +356,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   bool _isExpiredRequest(Map<String, dynamic> req) {
     final rawTs = req['createdAtMs'];
-    if (rawTs is int) {
-      final created = DateTime.fromMillisecondsSinceEpoch(rawTs);
+    final int? ts = rawTs is int
+        ? rawTs
+        : (rawTs is num ? rawTs.toInt() : int.tryParse('$rawTs'));
+    if (ts != null) {
+      final created = DateTime.fromMillisecondsSinceEpoch(ts);
       return DateTime.now().difference(created) > _requestMaxAge;
     }
     return false;
@@ -580,7 +591,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType<Map>()
+                  .whereType()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -668,7 +679,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -824,7 +835,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<Map<String, dynamic>?> _findRealAccountByQuery(
+  Future?> _findRealAccountByQuery(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return null;
@@ -949,13 +960,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           accentRed: _accentRed,
           threadKey: tKey,
           initialLocalMessages:
-              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+              List>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List<Map<String, dynamic>>.from(updatedMessages),
+              List>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             unawaited(_persistAndSync(syncCloud: false));
@@ -1174,6 +1185,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         'outgoing': true,
         'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
+      _tabController.animateTo(3);
     });
     _quickAddCtrl.clear();
     await _persistAndSync(syncCloud: false);
@@ -1242,6 +1254,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       });
       unawaited(_persistAndSync());
+      _setLookupNotice('تمت إضافة $name إلى الأصدقاء');
     });
   }
 
@@ -1285,7 +1298,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         _friendRequests.remove(req);
       });
       unawaited(_persistAndSync(syncCloud: false));
+      _setLookupNotice(outgoing ? 'تم إلغاء الطلب الصادر' : 'تم رفض الطلب');
     });
+  }
+
+  Future<void> _blockFromRequest(Map<String, dynamic> req) async {
+    final name = (req['name'] ?? '').toString().trim();
+    final id = (req['id'] ?? '').toString().trim().toUpperCase();
+    await _rejectFriendRequest(req);
+    await _blockFriend({'name': name, 'id': id});
   }
 
   Future<void> _toggleAllow(Map<String, dynamic> friend) async {
@@ -1397,8 +1418,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Future<void> _blockFriend(Map<String, dynamic> friend) async {
     final idx = _findFriendIndex(friend);
-    if (idx < 0) return;
-    final bound = _friends[idx];
+    final bound = idx >= 0 ? _friends[idx] : friend;
     final name = (bound['name'] ?? '').toString().trim();
     final id = (bound['id'] ?? '').toString().trim().toUpperCase();
     final label = name.isNotEmpty ? name : id;
@@ -1409,7 +1429,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         bound['radarOpen'] = false;
         bound['sosEnabled'] = false;
         bound['deadManSwitchEnabled'] = false;
-        _friends.removeAt(idx);
+        if (idx >= 0) _friends.removeAt(idx);
         final already = _blocked.any((b) =>
             _normKey(b['name'] ?? '') == _normKey(name) ||
             (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
@@ -1532,7 +1552,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       case 'none':
         return 'لا أحد';
       case 'selected':
-        return 'المحددون فقط';
+        return 'محددون فقط';
       default:
         return 'الجميع';
     }
@@ -1548,13 +1568,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         border: Border.all(color: borderColor.withOpacity(0.55), width: 1.2),
       ),
       child: CircleAvatar(
-        radius: 21,
+        radius: 20,
         backgroundColor: _accentBlue.withOpacity(0.22),
         child: Text(
           initial,
           style: const TextStyle(
             color: Colors.white,
-            fontSize: 16,
+            fontSize: 15,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -1562,57 +1582,198 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  Widget _buildMetricChip(String label, Color color) {
+  Widget _buildMetricChip(String label, Color color, {IconData? icon}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(0.35)),
+        color: color.withOpacity(0.11),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.32)),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildVisibilitySelector() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-      child: Row(
+  Widget _buildRadarPanel(int ddmCount, int sosCount) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+      decoration: BoxDecoration(
+        color: _surfaceDark,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
         children: [
-          const Text(
-            'الظهور على الرادار:',
-            style: TextStyle(color: Colors.white70, fontSize: 12),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SegmentedButton<String>(
-              style: SegmentedButton.styleFrom(
-                backgroundColor: _cardDark,
-                foregroundColor: Colors.white70,
-                selectedForegroundColor: Colors.white,
-                selectedBackgroundColor: _accentCyan.withOpacity(0.28),
-                side: const BorderSide(color: Colors.white24),
-                textStyle: const TextStyle(fontSize: 11.5),
-                visualDensity: VisualDensity.compact,
+          InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () =>
+                setState(() => _radarSettingsExpanded = !_radarSettingsExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.radar, color: _accentCyan, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'الرادار والخصوصية • ${_visibilityLabel(_visibilityMode)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _radarSettingsExpanded
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    color: Colors.white54,
+                  ),
+                ],
               ),
-              segments: const [
-                ButtonSegment(value: 'all', label: Text('الجميع')),
-                ButtonSegment(value: 'selected', label: Text('محددون')),
-                ButtonSegment(value: 'none', label: Text('لا أحد')),
-              ],
-              selected: {_visibilityMode},
-              onSelectionChanged: (s) =>
-                  unawaited(_changeVisibilityMode(s.first)),
             ),
           ),
+          if (_radarSettingsExpanded) ...[
+            const Divider(height: 1, color: Colors.white10),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedButton<String>(
+                    style: SegmentedButton.styleFrom(
+                      backgroundColor: _cardDark,
+                      foregroundColor: Colors.white70,
+                      selectedForegroundColor: Colors.white,
+                      selectedBackgroundColor: _accentCyan.withOpacity(0.24),
+                      side: const BorderSide(color: Colors.white24),
+                      textStyle: const TextStyle(fontSize: 11.5),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    segments: const [
+                      ButtonSegment(value: 'all', label: Text('الجميع')),
+                      ButtonSegment(value: 'selected', label: Text('محددون')),
+                      ButtonSegment(value: 'none', label: Text('لا أحد')),
+                    ],
+                    selected: {_visibilityMode},
+                    onSelectionChanged: (s) =>
+                        unawaited(_changeVisibilityMode(s.first)),
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildMetricChip(
+                          'DDM $ddmCount/$_maxDdmFriends',
+                          _accentAmber,
+                          icon: Icons.health_and_safety,
+                        ),
+                        const SizedBox(width: 8),
+                        _buildMetricChip(
+                          'الاستغاثة $sosCount',
+                          _accentRed,
+                          icon: Icons.sos,
+                        ),
+                        const SizedBox(width: 8),
+                        _buildMetricChip(
+                          'المحظورون ${_blocked.length}',
+                          _accentCyan,
+                          icon: Icons.block,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: _cardDark,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Icon(icon, color: _accentCyan, size: 28),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 14),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: _accentCyan.withOpacity(0.55)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: onAction,
+                child: Text(
+                  actionLabel,
+                  style: const TextStyle(
+                    color: _accentCyan,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -1647,18 +1808,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final items = scored.map((e) => e.value).toList();
 
     if (items.isEmpty) {
-      return Center(
-        child: Text(
-          onlyRadarOpen
-              ? 'لا يوجد أصدقاء ظاهرون على الرادار حالياً'
-              : 'لا توجد حسابات مطابقة في القائمة',
-          style: const TextStyle(color: Colors.white54, fontSize: 13),
-        ),
+      return _buildEmptyState(
+        icon: onlyRadarOpen ? Icons.radar : Icons.people_outline,
+        title: onlyRadarOpen
+            ? 'لا يوجد أصدقاء ظاهرون على الرادار'
+            : 'لا توجد حسابات مطابقة',
+        subtitle: onlyRadarOpen
+            ? 'فعّل السماح لصديق أو غيّر وضع الظهور إلى الجميع.'
+            : 'أرسل طلب صداقة من الحقل العلوي لبدء الربط.',
+        actionLabel: onlyRadarOpen ? 'إعدادات الرادار' : null,
+        onAction: onlyRadarOpen
+            ? () => setState(() => _radarSettingsExpanded = true)
+            : null,
       );
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (_, idx) {
@@ -1680,7 +1846,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               color: ddmOn
                   ? _accentAmber.withOpacity(0.45)
                   : (allowOn
-                      ? _accentCyan.withOpacity(0.22)
+                      ? _accentCyan.withOpacity(0.24)
                       : Colors.white10),
             ),
           ),
@@ -1719,6 +1885,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ],
                     ),
                   ),
+                  if (widget.onOpenPeerPosts != null)
+                    IconButton(
+                      tooltip: 'منشورات الحساب',
+                      icon: const Icon(
+                        Icons.article_outlined,
+                        color: Colors.white70,
+                        size: 20,
+                      ),
+                      onPressed: () => widget.onOpenPeerPosts!(name, id),
+                    ),
                   if (ddmOn) _buildMetricChip('DDM', _accentAmber),
                 ],
               ),
@@ -1729,19 +1905,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 children: [
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: _accentRed.withOpacity(0.08),
-                      side: const BorderSide(color: _accentRed),
+                      backgroundColor: _accentBlue.withOpacity(0.12),
+                      side: const BorderSide(color: _accentBlue),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => unawaited(_blockFriend(item)),
-                    icon:
-                        const Icon(Icons.block, size: 15, color: _accentRed),
-                    label: const Text(
-                      'حظر',
-                      style: TextStyle(
-                        color: _accentRed,
+                    onPressed: () => unawaited(_openMessageForFriend(item)),
+                    icon: const Icon(
+                      Icons.chat_bubble_outline,
+                      size: 15,
+                      color: _accentBlue,
+                    ),
+                    label: Text(
+                      msgCount > 0 ? 'مراسلة ($msgCount)' : 'مراسلة',
+                      style: const TextStyle(
+                        color: Colors.white,
                         fontSize: 11.5,
                         fontWeight: FontWeight.bold,
                       ),
@@ -1775,29 +1954,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   ),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: _accentBlue.withOpacity(0.1),
-                      side: const BorderSide(color: _accentBlue),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: () => unawaited(_openMessageForFriend(item)),
-                    icon: const Icon(
-                      Icons.chat_bubble_outline,
-                      size: 15,
-                      color: _accentBlue,
-                    ),
-                    label: Text(
-                      msgCount > 0 ? 'مراسلة ($msgCount)' : 'مراسلة',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
                       backgroundColor:
                           ddmOn ? _accentAmber.withOpacity(0.12) : null,
                       side: BorderSide(
@@ -1824,6 +1980,26 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ),
                     ),
                   ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: _accentRed.withOpacity(0.08),
+                      side: const BorderSide(color: _accentRed),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => unawaited(_blockFriend(item)),
+                    icon:
+                        const Icon(Icons.block, size: 15, color: _accentRed),
+                    label: const Text(
+                      'حظر',
+                      style: TextStyle(
+                        color: _accentRed,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -1833,9 +2009,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  Widget _buildRequestsList() {
+  Widget _buildRequestsList({required bool outgoingOnly}) {
     final q = _searchQuery.trim();
-    final items = _friendRequests.where((req) {
+    final source = outgoingOnly ? _outgoingRequests : _incomingRequests;
+    final items = source.where((req) {
       if (q.isEmpty) return true;
       final n = (req['name'] ?? '').toString();
       final id = (req['id'] ?? '').toString();
@@ -1843,35 +2020,44 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }).toList();
 
     if (items.isEmpty) {
-      return const Center(
-        child: Text(
-          'لا توجد طلبات صداقة حالياً',
-          style: TextStyle(color: Colors.white54, fontSize: 13),
-        ),
+      return _buildEmptyState(
+        icon: outgoingOnly ? Icons.outbox_outlined : Icons.move_to_inbox,
+        title: outgoingOnly
+            ? 'لا توجد طلبات صادرة'
+            : 'لا توجد طلبات واردة',
+        subtitle: outgoingOnly
+            ? 'الطلبات التي ترسلها تظهر هنا حتى يتم قبولها أو إلغاؤها.'
+            : 'الطلبات الواردة من الحسابات الأخرى ستظهر هنا.',
       );
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
         final req = items[idx];
         final name = (req['name'] ?? '').toString();
         final id = (req['id'] ?? '').toString();
-        final outgoing = req['outgoing'] == true;
 
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: _cardDark,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(
+              color: outgoingOnly
+                  ? Colors.white12
+                  : _accentBlue.withOpacity(0.32),
+            ),
           ),
           child: Row(
             children: [
-              _buildAvatarBadge(name),
-              const SizedBox(width: 12),
+              _buildAvatarBadge(
+                name,
+                borderColor: outgoingOnly ? Colors.white38 : _accentBlue,
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1886,25 +2072,24 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    if (id.isNotEmpty)
-                      Text(
-                        outgoing
-                            ? '$id • طلب صداقة مرسل'
-                            : '$id • طلب صداقة وارد',
-                        style: const TextStyle(
-                          color: _accentCyan,
-                          fontSize: 11.5,
-                        ),
+                    Text(
+                      id.isNotEmpty
+                          ? (outgoingOnly ? '$id • قيد الانتظار' : '$id • وارد')
+                          : (outgoingOnly ? 'قيد الانتظار' : 'طلب وارد'),
+                      style: TextStyle(
+                        color: outgoingOnly ? Colors.white54 : _accentCyan,
+                        fontSize: 11.5,
                       ),
+                    ),
                   ],
                 ),
               ),
-              if (!outgoing) ...[
+              if (!outgoingOnly) ...[
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _accentBlue,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
@@ -1916,23 +2101,45 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   ),
                 ),
                 const SizedBox(width: 6),
-              ],
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: _accentRed),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 6),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: _accentRed),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: () => unawaited(_rejectFriendRequest(req)),
+                  child: const Text(
+                    'رفض',
+                    style: TextStyle(color: _accentRed, fontSize: 11.5),
                   ),
                 ),
-                onPressed: () => unawaited(_rejectFriendRequest(req)),
-                child: Text(
-                  outgoing ? 'إلغاء' : 'رفض',
-                  style:
-                      const TextStyle(color: _accentRed, fontSize: 11.5),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'حظر',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.block, color: _accentRed, size: 18),
+                  onPressed: () => unawaited(_blockFromRequest(req)),
                 ),
-              ),
+              ] else ...[
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.white38),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: () => unawaited(_rejectFriendRequest(req)),
+                  child: const Text(
+                    'إلغاء',
+                    style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
+                ),
+              ],
             ],
           ),
         );
@@ -1950,16 +2157,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }).toList();
 
     if (items.isEmpty) {
-      return const Center(
-        child: Text(
-          'لا توجد حسابات محظورة',
-          style: TextStyle(color: Colors.white54, fontSize: 13),
-        ),
+      return _buildEmptyState(
+        icon: Icons.verified_user_outlined,
+        title: 'لا توجد حسابات محظورة',
+        subtitle: 'الحسابات التي تحظرها تُعزل هنا وتُمنع من الظهور والطلبات.',
       );
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
       itemCount: items.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
@@ -1984,6 +2190,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   children: [
                     Text(
                       label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 14,
@@ -2029,6 +2237,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Widget build(BuildContext context) {
     final openCount =
         _friends.where((f) => _isFriendRadarOpenForMe(f)).length;
+    final incomingCount = _incomingRequests.length;
+    final outgoingCount = _outgoingRequests.length;
     final ddmCount = _countActiveDdm();
     final sosCount = _countActiveSos();
 
@@ -2057,6 +2267,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               if (_accountName.isNotEmpty)
                 Text(
                   _accountName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 16,
@@ -2073,13 +2285,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           bottom: TabBar(
             controller: _tabController,
             isScrollable: true,
-            indicatorColor: _accentRed,
+            tabAlignment: TabAlignment.start,
+            indicatorColor: _accentCyan,
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white54,
             tabs: [
               Tab(text: 'الأصدقاء ${_friends.length}'),
               Tab(text: 'الرادار $openCount'),
-              Tab(text: 'الطلبات ${_friendRequests.length}'),
+              Tab(text: 'الوارد $incomingCount'),
+              Tab(text: 'الصادر $outgoingCount'),
               Tab(text: 'المحظورون ${_blocked.length}'),
             ],
           ),
@@ -2089,39 +2303,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 child: CircularProgressIndicator(color: _accentCyan))
             : Column(
                 children: [
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-                    child: Row(
-                      children: [
-                        _buildMetricChip(
-                          'DDM $ddmCount/$_maxDdmFriends',
-                          _accentAmber,
-                        ),
-                        const SizedBox(width: 8),
-                        _buildMetricChip(
-                          'الاستغاثة $sosCount (مفتوح)',
-                          _accentRed,
-                        ),
-                        const SizedBox(width: 8),
-                        _buildMetricChip(
-                          'المحظورون ${_blocked.length}',
-                          _accentCyan,
-                        ),
-                      ],
-                    ),
-                  ),
-                  _buildVisibilitySelector(),
+                  _buildRadarPanel(ddmCount, sosCount),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
                     child: TextField(
                       controller: _searchCtrl,
                       onChanged: (v) => setState(() => _searchQuery = v),
-                      style: const TextStyle(
-                          color: Colors.white, fontSize: 13),
+                      style:
+                          const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: 'بحث بالاسم أو المعرّف...',
+                        hintText: 'بحث في القائمة بالاسم أو المعرّف...',
                         hintStyle: const TextStyle(color: Colors.white38),
                         prefixIcon:
                             const Icon(Icons.search, color: Colors.white54),
@@ -2158,8 +2350,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                                 color: Colors.white, fontSize: 13),
                             decoration: InputDecoration(
                               isDense: true,
-                              hintText:
-                                  'إرسال طلب صداقة (اسم أو معرّف)...',
+                              hintText: 'إرسال طلب صداقة (اسم أو معرّف)...',
                               hintStyle:
                                   const TextStyle(color: Colors.white38),
                               filled: true,
@@ -2174,7 +2365,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                         const SizedBox(width: 8),
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: _accentRed,
+                            backgroundColor: _accentBlue,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12),
                             ),
@@ -2249,7 +2440,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       children: [
                         _buildFriendsList(onlyRadarOpen: false),
                         _buildFriendsList(onlyRadarOpen: true),
-                        _buildRequestsList(),
+                        _buildRequestsList(outgoingOnly: false),
+                        _buildRequestsList(outgoingOnly: true),
                         _buildBlockedList(),
                       ],
                     ),
@@ -2277,10 +2469,10 @@ class _PeerChatScreen extends StatefulWidget {
   final Color accentCyan;
   final Color accentRed;
   final String threadKey;
-  final List<Map<String, dynamic>> initialLocalMessages;
+  final List> initialLocalMessages;
   final bool Function() isBlockedCheck;
   final void Function(
-          String threadKey, List<Map<String, dynamic>> messages)
+          String threadKey, List> messages)
       onMessagesUpdated;
   final void Function(String msg, {bool isError}) onNotice;
   final Widget Function(String label) avatarBuilder;
@@ -2316,8 +2508,8 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final List<Map<String, dynamic>> _messages = [];
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
+  final List> _messages = [];
+  StreamSubscription<QuerySnapshot>>? _chatSub;
   bool _sending = false;
   bool _startingStream = false;
   static const _uuid = Uuid();
@@ -2342,8 +2534,8 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     return 'fb:$f|$t|$ts';
   }
 
-  List<Map<String, dynamic>> _merge(
-      List<Map<String, dynamic>> a, List<Map<String, dynamic>> b) {
+  List> _merge(
+      List> a, List> b) {
     final map = <String, Map<String, dynamic>>{};
     for (final m in a) {
       map[_fingerprint(m)] = Map<String, dynamic>.from(m);
@@ -2432,7 +2624,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
         .snapshots()
         .listen((snap) {
       if (!mounted) return;
-      final cloudMessages = <Map<String, dynamic>>[];
+      final cloudMessages = >[];
       for (final d in snap.docs) {
         final m = d.data();
         cloudMessages.add({
