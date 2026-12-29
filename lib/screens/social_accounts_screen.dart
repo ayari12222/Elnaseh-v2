@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 // ✅ المسارات الصحيحة بناءً على هيكل المشروع الفعلي
 import '../services/freind_sync.dart';
+import '../services/friend_crypto_service.dart';
 import '../mesh/mesh_service.dart';
 
 class SocialAccountsScreen extends StatefulWidget {
@@ -87,26 +87,27 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _bannerTimer;
   Timer? _searchDebounce;
 
-  final List<Map<String, dynamic>> _friends = [];
-  final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, dynamic>> _blocked = [];
-  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
-  final List<Map<String, dynamic>> _offlineQueue = [];
+  final List> _friends = [];
+  final List> _friendRequests = [];
+  final List> _blocked = [];
+  final Map<String, List>> _messagesByPeer = {};
+  final List> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List<Map<String, dynamic>> _searchSuggestions = [];
+  final List> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot>>? _requestsSub;
+  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
   void Function(String threadKey, Map<String, dynamic> message)?
       _onIncomingMeshForOpenChat;
 
-  List<Map<String, dynamic>> get _incomingRequests =>
+  List> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List<Map<String, dynamic>> get _outgoingRequests =>
+  List> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   @override
@@ -122,6 +123,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (initName != null && initName.trim().isNotEmpty) {
       _accountName = initName.trim();
     }
+    unawaited(FriendCryptoService.instance.ensureInitialized());
     _startMeshChatListener();
     unawaited(_loadData());
   }
@@ -129,6 +131,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(FriendCryptoService.instance.ensureInitialized());
       unawaited(_syncOfflineQueue(silent: true));
       unawaited(_refreshPeerRadarStatuses());
     }
@@ -141,6 +144,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchDebounce?.cancel();
     unawaited(_requestsSub?.cancel());
     unawaited(_incomingReqSub?.cancel());
+    unawaited(_acceptsSub?.cancel());
     unawaited(_meshChatSub?.cancel());
     _tabController.dispose();
     _searchCtrl.dispose();
@@ -211,12 +215,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       int synced = 0;
 
       try {
         final db = FirebaseFirestore.instance;
-        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
+        final cryptoSvc = FriendCryptoService.instance;
+        await cryptoSvc.ensureInitialized();
+
+        for (final op in List>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -226,6 +233,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               final fromId = (op['fromId'] ?? '').toString();
               final fromName = (op['fromName'] ?? '').toString();
               if (targetKey.isNotEmpty && fromId.isNotEmpty) {
+                final sig = await cryptoSvc.signHandshake(
+                  fromId: fromId,
+                  targetKey: targetKey,
+                );
                 await db
                     .collection('elnaseh_usernames')
                     .doc(targetKey)
@@ -234,6 +245,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     .set({
                   'fromId': fromId,
                   'fromName': fromName,
+                  'fromPubKeyX25519':
+                      (op['fromPubKeyX25519'] ?? cryptoSvc.myX25519PublicKeyB64)
+                          .toString(),
+                  'fromPubKeyEd25519':
+                      (op['fromPubKeyEd25519'] ?? cryptoSvc.myEd25519PublicKeyB64)
+                          .toString(),
+                  'handshakeSig': (op['handshakeSig'] ?? sig).toString(),
                   'createdAt': FieldValue.serverTimestamp(),
                 }).timeout(const Duration(seconds: 5));
                 ok = true;
@@ -272,19 +290,42 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               final threadId = (op['threadId'] ?? '').toString();
               final messageId = (op['messageId'] ?? '').toString();
               if (threadId.isNotEmpty && messageId.isNotEmpty) {
-                await db
-                    .collection('elnaseh_chats')
-                    .doc(threadId)
-                    .collection('messages')
-                    .doc(messageId)
-                    .set({
-                  'text': op['text'] ?? '',
+                final payload = <String, dynamic>{
                   'fromId': op['fromId'] ?? '',
                   'fromName': op['fromName'] ?? '',
                   'timeLabel': op['timeLabel'] ?? '',
                   'timestampMs': op['timestampMs'] ?? 0,
                   'createdAt': FieldValue.serverTimestamp(),
-                }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
+                };
+                if ((op['v'] ?? 1) == 2 || (op['v'] ?? 1) == 3) {
+                  payload.addAll({
+                    'v': op['v'],
+                    'threadId': threadId,
+                    'messageId': messageId,
+                    'ciphertext': op['ciphertext'] ?? '',
+                    'nonce': op['nonce'] ?? '',
+                    'mac': op['mac'] ?? '',
+                    'sig': op['sig'] ?? '',
+                    'senderEdPub': op['senderEdPub'] ?? '',
+                    'senderX25519': op['senderX25519'] ?? '',
+                  });
+                } else {
+                  payload['v'] = 1;
+                  payload['text'] = op['text'] ?? '';
+                  if (op['senderX25519'] != null) {
+                    payload['senderX25519'] = op['senderX25519'];
+                  }
+                  if (op['senderEd25519'] != null) {
+                    payload['senderEd25519'] = op['senderEd25519'];
+                  }
+                }
+                await db
+                    .collection('elnaseh_chats')
+                    .doc(threadId)
+                    .collection('messages')
+                    .doc(messageId)
+                    .set(payload, SetOptions(merge: true))
+                    .timeout(const Duration(seconds: 5));
                 ok = true;
               } else {
                 ok = true;
@@ -383,9 +424,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List<Map<String, dynamic>> _mergeMessages(
-    List<Map<String, dynamic>> primary,
-    List<Map<String, dynamic>> secondary,
+  List> _mergeMessages(
+    List> primary,
+    List> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -417,20 +458,52 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   void _startMeshChatListener() {
     unawaited(_meshChatSub?.cancel());
-    _meshChatSub = FriendSyncService.instance.meshMessages.listen((msg) {
+    _meshChatSub = FriendSyncService.instance.meshMessages.listen((msg) async {
       if (!mounted) return;
       if (msg.type != 'chat') return;
 
       final fromId = msg.fromId.trim().toUpperCase();
       final fromName = msg.fromName.trim();
-      final text = msg.text.trim();
-      if (text.isEmpty) return;
+      final rawText = msg.text.trim();
+      if (rawText.isEmpty) return;
       if (_isBlockedLocally(fromName, fromId)) return;
+
+      String displayText = rawText;
+      String incomingId = (msg.messageId ?? '').trim();
+
+      if (rawText.startsWith('{') &&
+          (rawText.contains('"v":2') || rawText.contains('"v":3'))) {
+        try {
+          final decoded = jsonDecode(rawText);
+          if (decoded is Map) {
+            final env = Map<String, dynamic>.from(decoded);
+            final peerX = (env['senderX25519'] ?? '').toString().trim();
+            final peerEd = (env['senderEdPub'] ?? '').toString().trim();
+            final cryptoSvc = FriendCryptoService.instance;
+            await cryptoSvc.ensureInitialized();
+            if (fromId.isNotEmpty && peerX.isNotEmpty) {
+              await cryptoSvc.savePeerKeys(
+                peerId: fromId,
+                x25519PubB64: peerX,
+                ed25519PubB64: peerEd,
+                allowSilentRotate: true,
+              );
+            }
+            final decrypted = await cryptoSvc.tryDecryptEnvelope(
+              peerId: fromId,
+              envelope: env,
+            );
+            if (decrypted != null) {
+              displayText = decrypted;
+              incomingId = (env['messageId'] ?? incomingId).toString().trim();
+            }
+          }
+        } catch (_) {}
+      }
 
       final tKey = _peerThreadKey(name: fromName, id: fromId);
       final existing = _messagesByPeer[tKey] ?? [];
 
-      final incomingId = (msg.messageId ?? '').trim();
       if (incomingId.isNotEmpty &&
           existing.any((m) => (m['id'] ?? '').toString() == incomingId)) {
         return;
@@ -442,7 +515,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       final entry = <String, dynamic>{
         'id': incomingId.isNotEmpty ? incomingId : _uuid.v4(),
-        'text': text,
+        'text': displayText,
         'fromId': fromId,
         'fromName': fromName.isNotEmpty ? fromName : fromId,
         'time': timeLabel,
@@ -462,6 +535,89 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
     }, onError: (Object e) {
       debugPrint('_startMeshChatListener error: $e');
+    });
+  }
+
+  void _startFriendAcceptsListener() {
+    unawaited(_acceptsSub?.cancel());
+    if (_accountId.trim().isEmpty) return;
+    final myId = _accountId.trim().toUpperCase();
+
+    _acceptsSub = FirebaseFirestore.instance
+        .collection('elnaseh_usernames')
+        .doc(myId)
+        .collection('friend_accepts')
+        .snapshots()
+        .listen((snap) async {
+      if (!mounted) return;
+      final cryptoSvc = FriendCryptoService.instance;
+      await cryptoSvc.ensureInitialized();
+      bool changed = false;
+
+      for (final change in snap.docChanges) {
+        if (change.type == DocumentChangeType.removed) continue;
+        final data = change.doc.data();
+        if (data == null) continue;
+        final peerId = (data['acceptedById'] ?? change.doc.id)
+            .toString()
+            .trim()
+            .toUpperCase();
+        final peerName = (data['acceptedByName'] ?? peerId).toString().trim();
+        final peerX = (data['pubKeyX25519'] ?? '').toString().trim();
+        final peerEd = (data['pubKeyEd25519'] ?? '').toString().trim();
+        final sig = (data['handshakeSig'] ?? '').toString().trim();
+        if (peerId.isEmpty || peerX.isEmpty || peerEd.isEmpty || sig.isEmpty) {
+          continue;
+        }
+
+        final ok = await cryptoSvc.verifyHandshake(
+          fromId: peerId,
+          targetKey: myId,
+          x25519PubB64: peerX,
+          ed25519PubB64: peerEd,
+          sigB64: sig,
+          expectedTargetKey: myId,
+        );
+        if (!ok) continue;
+
+        await cryptoSvc.savePeerKeys(
+          peerId: peerId,
+          x25519PubB64: peerX,
+          ed25519PubB64: peerEd,
+          allowSilentRotate: true,
+        );
+
+        final existsFriend = _friends.any(
+          (f) => (f['id'] ?? '').toString().toUpperCase() == peerId,
+        );
+        if (!existsFriend && !_isBlockedLocally(peerName, peerId)) {
+          _friends.add({
+            'id': peerId,
+            'name': peerName.isNotEmpty ? peerName : peerId,
+            'photoUrl': '',
+            'radarOpen': true,
+            'friendAllowedMe': true,
+            'friendBlockedMe': false,
+            'sosEnabled': false,
+            'deadManSwitchEnabled': false,
+          });
+        }
+        _friendRequests.removeWhere(
+          (r) =>
+              r['outgoing'] == true &&
+              (r['id'] ?? '').toString().toUpperCase() == peerId,
+        );
+        changed = true;
+      }
+
+      if (changed && mounted) {
+        _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
+            .compareTo(_normKey((b['name'] ?? '').toString())));
+        setState(() {});
+        unawaited(_persistAndSync(syncCloud: true));
+      }
+    }, onError: (Object e) {
+      debugPrint('_startFriendAcceptsListener error: $e');
     });
   }
 
@@ -692,6 +848,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Future<void> _loadData() async {
     try {
+      await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
       final prefName = (prefs.getString('elnaseh_user_name_v1') ??
               prefs.getString('userName') ??
@@ -880,7 +1037,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType<Map>()
+                  .whereType()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -905,6 +1062,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       unawaited(_refreshPeerRadarStatuses());
       _startIncomingRequestsListener();
       _startOutgoingRequestsListener();
+      _startFriendAcceptsListener();
     } catch (e) {
       debugPrint('_loadData error: $e');
       if (mounted) setState(() => _loading = false);
@@ -920,8 +1078,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .doc(docKey)
         .collection('friend_requests')
         .snapshots()
-        .listen((snap) {
+        .listen((snap) async {
       if (!mounted) return;
+      final cryptoSvc = FriendCryptoService.instance;
+      await cryptoSvc.ensureInitialized();
       bool changed = false;
       for (final doc in snap.docs) {
         final data = doc.data();
@@ -929,6 +1089,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final fromName = (data['fromName'] ?? '').toString().trim();
         if (fromName.isEmpty && fromId.isEmpty) continue;
         if (_isBlockedLocally(fromName, fromId)) continue;
+
+        final peerX = (data['fromPubKeyX25519'] ?? '').toString().trim();
+        final peerEd = (data['fromPubKeyEd25519'] ?? '').toString().trim();
+        if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
+          await cryptoSvc.savePeerKeys(
+            peerId: fromId,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            allowSilentRotate: true,
+          );
+        }
 
         final exists = _friendRequests.any((r) =>
             _normKey((r['name'] ?? '').toString()) == _normKey(fromName) ||
@@ -939,6 +1110,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'id': fromId,
             'name': fromName,
             'photoUrl': _extractPhotoUrl(data),
+            'fromPubKeyX25519': peerX,
+            'fromPubKeyEd25519': peerEd,
+            'handshakeSig': (data['handshakeSig'] ?? '').toString().trim(),
             'outgoing': false,
             'createdAtMs': DateTime.now().millisecondsSinceEpoch,
           });
@@ -974,7 +1148,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1114,7 +1288,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
+  Future<List>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -1306,13 +1480,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           accentRed: _accentRed,
           threadKey: tKey,
           initialLocalMessages:
-              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+              List>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List<Map<String, dynamic>>.from(updatedMessages),
+              List>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             unawaited(_persistAndSync(syncCloud: false));
@@ -1495,6 +1669,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
 
     final targetDocKey = _normKey(resolvedName);
+    final cryptoSvc = FriendCryptoService.instance;
+    await cryptoSvc.ensureInitialized();
+    final handshakeSig = targetDocKey.isNotEmpty && _accountId.isNotEmpty
+        ? await cryptoSvc.signHandshake(
+            fromId: _accountId,
+            targetKey: targetDocKey,
+          )
+        : '';
+
     final online = await _hasInternetReachability();
     bool sentCloud = false;
     if (targetDocKey.isNotEmpty && _accountId.isNotEmpty && online) {
@@ -1507,6 +1690,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .set({
           'fromId': _accountId,
           'fromName': _accountName,
+          'fromPubKeyX25519': cryptoSvc.myX25519PublicKeyB64,
+          'fromPubKeyEd25519': cryptoSvc.myEd25519PublicKeyB64,
+          'handshakeSig': handshakeSig,
           'createdAt': FieldValue.serverTimestamp(),
         }).timeout(const Duration(seconds: 5));
         sentCloud = true;
@@ -1522,6 +1708,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         'targetDocKey': targetDocKey,
         'fromId': _accountId,
         'fromName': _accountName,
+        'fromPubKeyX25519': cryptoSvc.myX25519PublicKeyB64,
+        'fromPubKeyEd25519': cryptoSvc.myEd25519PublicKeyB64,
+        'handshakeSig': handshakeSig,
       });
     }
 
@@ -1592,7 +1781,30 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     await _runLocked('friend_req_$id', () async {
       final myDocKey = _normKey(_accountName);
+      final cryptoSvc = FriendCryptoService.instance;
+      await cryptoSvc.ensureInitialized();
+
+      String peerX = (req['fromPubKeyX25519'] ?? '').toString().trim();
+      String peerEd = (req['fromPubKeyEd25519'] ?? '').toString().trim();
+      String handshakeSig = (req['handshakeSig'] ?? '').toString().trim();
+
       if (myDocKey.isNotEmpty && id.isNotEmpty) {
+        try {
+          final snap = await FirebaseFirestore.instance
+              .collection('elnaseh_usernames')
+              .doc(myDocKey)
+              .collection('friend_requests')
+              .doc(id)
+              .get()
+              .timeout(const Duration(seconds: 4));
+          final d = snap.data();
+          if (d != null) {
+            peerX = (d['fromPubKeyX25519'] ?? peerX).toString().trim();
+            peerEd = (d['fromPubKeyEd25519'] ?? peerEd).toString().trim();
+            handshakeSig = (d['handshakeSig'] ?? handshakeSig).toString().trim();
+          }
+        } catch (_) {}
+
         try {
           await FirebaseFirestore.instance.runTransaction((tx) async {
             final reqRef = FirebaseFirestore.instance
@@ -1618,6 +1830,46 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (e) {
           debugPrint('_acceptFriendRequest tx error: $e');
         }
+      }
+
+      if (id.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
+        if (handshakeSig.isNotEmpty) {
+          await cryptoSvc.verifyHandshake(
+            fromId: id,
+            targetKey: myDocKey,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            sigB64: handshakeSig,
+          );
+        }
+        await cryptoSvc.savePeerKeys(
+          peerId: id,
+          x25519PubB64: peerX,
+          ed25519PubB64: peerEd,
+          allowSilentRotate: true,
+        );
+      }
+
+      if (id.isNotEmpty && _accountId.isNotEmpty) {
+        final acceptSig = await cryptoSvc.signHandshake(
+          fromId: _accountId,
+          targetKey: id,
+        );
+        try {
+          await FirebaseFirestore.instance
+              .collection('elnaseh_usernames')
+              .doc(id)
+              .collection('friend_accepts')
+              .doc(_accountId)
+              .set({
+            'acceptedById': _accountId,
+            'acceptedByName': _accountName,
+            'pubKeyX25519': cryptoSvc.myX25519PublicKeyB64,
+            'pubKeyEd25519': cryptoSvc.myEd25519PublicKeyB64,
+            'handshakeSig': acceptSig,
+            'acceptedAt': FieldValue.serverTimestamp(),
+          }).timeout(const Duration(seconds: 4));
+        } catch (_) {}
       }
 
       if (!mounted) return;
@@ -2882,9 +3134,9 @@ class _PeerChatScreen extends StatefulWidget {
   final Color accentCyan;
   final Color accentRed;
   final String threadKey;
-  final List<Map<String, dynamic>> initialLocalMessages;
+  final List> initialLocalMessages;
   final bool Function() isBlockedCheck;
-  final void Function(String threadKey, List<Map<String, dynamic>> messages)
+  final void Function(String threadKey, List> messages)
       onMessagesUpdated;
   final void Function(Map<String, dynamic> op) onQueueCloudMessage;
   final void Function(String msg, {bool isError}) onNotice;
@@ -2922,8 +3174,8 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final List<Map<String, dynamic>> _messages = [];
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
+  final List> _messages = [];
+  StreamSubscription<QuerySnapshot>>? _chatSub;
   bool _sending = false;
   bool _startingStream = false;
   static const _uuid = Uuid();
@@ -2948,9 +3200,9 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     return 'fb:$f|$t|$ts';
   }
 
-  List<Map<String, dynamic>> _merge(
-    List<Map<String, dynamic>> a,
-    List<Map<String, dynamic>> b,
+  List> _merge(
+    List> a,
+    List> b,
   ) {
     final map = <String, Map<String, dynamic>>{};
     for (final m in a) {
@@ -2999,6 +3251,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       widget.onMessagesUpdated(widget.threadKey, _messages);
       _scrollToBottom();
     });
+    unawaited(FriendCryptoService.instance.ensureInitialized());
     _startChatStream();
     _scrollToBottom();
   }
@@ -3048,15 +3301,48 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
         .collection('messages')
         .orderBy('createdAt', descending: false)
         .snapshots()
-        .listen((snap) {
+        .listen((snap) async {
       if (!mounted) return;
-      final cloudMessages = <Map<String, dynamic>>[];
+      final cryptoSvc = FriendCryptoService.instance;
+      await cryptoSvc.ensureInitialized();
+
+      final cloudMessages = >[];
       for (final d in snap.docs) {
         final m = d.data();
+        final fromId = (m['fromId'] ?? '').toString().trim().toUpperCase();
+        final peerX = (m['senderX25519'] ?? '').toString().trim();
+        final peerEd = (m['senderEdPub'] ?? '').toString().trim();
+        if (fromId.isNotEmpty && peerX.isNotEmpty) {
+          await cryptoSvc.savePeerKeys(
+            peerId: fromId,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            allowSilentRotate: true,
+          );
+        }
+
+        final v = (m['v'] ?? 1) as int;
+        String plainText;
+        if (v == 2 || v == 3) {
+          final decrypted = await cryptoSvc.decryptFromPeer(
+            peerId: widget.peerId.isNotEmpty ? widget.peerId : fromId,
+            doc: {
+              ...m,
+              'timestampMs': m['timestampMs'] ?? 0,
+            },
+            threadId: _threadId,
+            messageId: d.id,
+          );
+          if (decrypted == null) continue;
+          plainText = decrypted;
+        } else {
+          plainText = (m['text'] ?? '').toString();
+        }
+
         cloudMessages.add({
           'id': d.id,
-          'text': (m['text'] ?? '').toString(),
-          'fromId': (m['fromId'] ?? '').toString(),
+          'text': plainText,
+          'fromId': fromId,
           'fromName': (m['fromName'] ?? '').toString(),
           'time': (m['timeLabel'] ?? '').toString(),
           'timestampMs': m['timestampMs'] ?? 0,
@@ -3064,6 +3350,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       }
       final merged = _merge(_messages, cloudMessages);
       _startingStream = false;
+      if (!mounted) return;
       setState(() {
         _messages
           ..clear()
@@ -3109,6 +3396,41 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     _scrollToBottom();
     _inputCtrl.clear();
 
+    final cryptoSvc = FriendCryptoService.instance;
+    await cryptoSvc.ensureInitialized();
+
+    Map<String, dynamic> payloadFields;
+    String meshText;
+
+    if (cryptoSvc.hasPeerSessionKey(widget.peerId)) {
+      final enc = await cryptoSvc.encryptForPeer(
+        peerId: widget.peerId,
+        plaintext: text,
+        threadId: _threadId,
+        messageId: messageId,
+        timestampMs: nowMs,
+      );
+      payloadFields = {
+        ...enc,
+        'fromId': widget.accountId,
+        'fromName': widget.accountName,
+        'timeLabel': timeLabel,
+      };
+      meshText = jsonEncode(payloadFields);
+    } else {
+      payloadFields = {
+        'v': 1,
+        'text': text,
+        'fromId': widget.accountId,
+        'fromName': widget.accountName,
+        'senderX25519': cryptoSvc.myX25519PublicKeyB64,
+        'senderEd25519': cryptoSvc.myEd25519PublicKeyB64,
+        'timeLabel': timeLabel,
+        'timestampMs': nowMs,
+      };
+      meshText = text;
+    }
+
     bool meshOk = false;
     try {
       if (widget.accountId.isNotEmpty || widget.accountName.isNotEmpty) {
@@ -3120,7 +3442,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       meshOk = await FriendSyncService.instance.sendMeshMessage(
         peerId: widget.peerId,
         peerName: widget.peerName,
-        text: text,
+        text: meshText,
       );
       if (meshOk) entry['via'] = 'mesh';
     } catch (e) {
@@ -3136,11 +3458,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
             .collection('messages')
             .doc(messageId)
             .set({
-          'text': text,
-          'fromId': widget.accountId,
-          'fromName': widget.accountName,
-          'timeLabel': timeLabel,
-          'timestampMs': nowMs,
+          ...payloadFields,
           'createdAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true)).timeout(const Duration(seconds: 4));
         cloudOk = true;
@@ -3156,11 +3474,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
         'dedupeKey': 'msg_$messageId',
         'threadId': _threadId,
         'messageId': messageId,
-        'text': text,
-        'fromId': widget.accountId,
-        'fromName': widget.accountName,
-        'timeLabel': timeLabel,
-        'timestampMs': nowMs,
+        ...payloadFields,
       });
     }
 
@@ -3420,4 +3734,3 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     );
   }
 }
-
