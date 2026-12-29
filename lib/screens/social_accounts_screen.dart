@@ -5,6 +5,7 @@ import 'dart:math' show Random;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cryptography/cryptography.dart';
+import 'package:elnaseh_app/peer_chat_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -46,7 +47,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const String _offlineQueueKey = 'elnaseh_offline_queue_v1';
   static const String _knownAccountsCacheKey = 'elnaseh_known_accounts_v1';
 
-  // ✅ إضافات جديدة
   static const String _friendsEncryptedFile = 'elnaseh_friends.enc';
   static const String _fileKeyStorageKey = 'elnaseh_friends_file_key_v1';
   static const Duration _persistDebounceDuration = Duration(milliseconds: 500);
@@ -95,31 +95,30 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _bannerTimer;
   Timer? _searchDebounce;
 
-  // ✅ حقول debounce + key rotation
   Timer? _persistDebounce;
   bool _persistCloudPending = false;
   final Map<String, DateTime> _keyRotationNotifiedAt = {};
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
-  final List<Map<String, dynamic>> _friends = [];
-  final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, dynamic>> _blocked = [];
-  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
-  final List<Map<String, dynamic>> _offlineQueue = [];
+  final List> _friends = [];
+  final List> _friendRequests = [];
+  final List> _blocked = [];
+  final Map<String, List>> _messagesByPeer = {};
+  final List> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List<Map<String, dynamic>> _searchSuggestions = [];
+  final List> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
+  StreamSubscription<QuerySnapshot>>? _requestsSub;
+  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  List<Map<String, dynamic>> get _incomingRequests =>
+  List> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List<Map<String, dynamic>> get _outgoingRequests =>
+  List> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   @override
@@ -154,7 +153,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _bannerTimer?.cancel();
     _searchDebounce?.cancel();
-    _persistDebounce?.cancel(); // ✅ إلغاء debounce
+    _persistDebounce?.cancel();
     unawaited(_requestsSub?.cancel());
     unawaited(_incomingReqSub?.cancel());
     unawaited(_acceptsSub?.cancel());
@@ -165,7 +164,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
-  // ✅ debounce للـ persist
   void _schedulePersist({bool syncCloud = false}) {
     _persistCloudPending = _persistCloudPending || syncCloud;
     _persistDebounce?.cancel();
@@ -239,7 +237,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       int synced = 0;
 
       try {
@@ -247,7 +245,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final cryptoSvc = FriendCryptoService.instance;
         await cryptoSvc.ensureInitialized();
 
-        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
+        for (final op in List>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -448,9 +446,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List<Map<String, dynamic>> _mergeMessages(
-    List<Map<String, dynamic>> primary,
-    List<Map<String, dynamic>> secondary,
+  List> _mergeMessages(
+    List> primary,
+    List> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -480,7 +478,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return list;
   }
 
-  // ✅ دالة حفظ آمن لمفاتيح القرين
   Future<bool> _trySavePeerKeysSafely({
     required String peerId,
     required String x25519PubB64,
@@ -705,7 +702,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return File('${dir.path}/elnaseh_friends.json');
   }
 
-  // ✅ ملف أصدقاء مشفّر
   Future<File> _friendsEncryptedFileHandle() async {
     final dir = await getApplicationDocumentsDirectory();
     if (!await dir.exists()) {
@@ -1079,7 +1075,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final Map<String, Map<String, dynamic>> merged = {};
       int ddmKept = 0;
 
-      // ✅ قراءة الملف المشفّر مع fallback للقديم
       String? rawFriendsJson = await _readFriendsFileEncrypted();
 
       if (rawFriendsJson == null) {
@@ -1087,7 +1082,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           final legacy = await _friendsJsonFile();
           if (await legacy.exists()) {
             rawFriendsJson = await legacy.readAsString();
-            if ((rawFriendsJson ?? '').trim().isNotEmpty) {
+            if (rawFriendsJson.trim().isNotEmpty) {
               debugPrint('[SocialAccounts] migrating legacy friends JSON');
             }
           }
@@ -1207,7 +1202,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             decodedMsgs.forEach((k, v) {
               if (v is Iterable) {
                 _messagesByPeer[k.toString()] = v
-                    .whereType<Map>()
+                    .whereType()
                     .map((item) => Map<String, dynamic>.from(item))
                     .toList();
               }
@@ -1345,7 +1340,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1431,7 +1426,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setString(
           'elnaseh_peer_messages_v1', jsonEncode(_messagesByPeer));
 
-      // ✅ ملف أصدقاء مشفّر
       final jsonList = _friends
           .map((e) => {
                 'id': e['id'],
@@ -1447,7 +1441,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .toList();
       await _writeFriendsFileEncrypted(jsonEncode(jsonList));
 
-      // حذف الملف القديم بعد ترقية ناجحة
       try {
         final legacy = await _friendsJsonFile();
         if (await legacy.exists()) await legacy.delete();
@@ -1494,7 +1487,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
+  Future<List>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -1662,7 +1655,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     required String peerName,
     required String peerId,
   }) async {
-    if (!mounted) return; // ✅
+    if (!mounted) return;
     final cleanName = peerName.trim();
     final cleanId = peerId.trim().toUpperCase();
     if (_isBlockedLocally(cleanName, cleanId)) {
@@ -1674,43 +1667,28 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => _PeerChatScreen(
+        builder: (_) => PeerChatScreen(
           accountId: _accountId,
           accountName: _accountName,
           peerName: cleanName,
           peerId: cleanId,
-          bgDark: _bgDark,
-          surfaceDark: _surfaceDark,
-          cardDark: _cardDark,
-          accentBlue: _accentBlue,
-          accentCyan: _accentCyan,
-          accentRed: _accentRed,
           threadKey: tKey,
           initialLocalMessages:
-              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+              List>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List<Map<String, dynamic>>.from(updatedMessages),
+              List>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             _schedulePersist(syncCloud: false);
           },
-          onQueueCloudMessage: (op) => unawaited(_enqueueOfflineOp(op)),
           onNotice: (msg, {bool isError = false}) {
             _setLookupNotice(msg, isError: isError);
           },
-          avatarBuilder: ({required String label}) =>
-              _buildAccountAvatar(label: label),
-          registerIncomingMeshCallback: (cb) {
-            if (cb == null) {
-              _meshCallbacksByThread.remove(tKey);
-            } else {
-              _meshCallbacksByThread[tKey] = cb;
-            }
-          },
+          avatarBuilder: (label) => _buildAccountAvatar(label: label),
         ),
       ),
     );
@@ -1938,7 +1916,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         'id': resolvedId,
         'name': resolvedName,
         'photoUrl': photoUrl,
-        'targetDocKey': targetDocKey, // ✅
+        'targetDocKey': targetDocKey,
         'outgoing': true,
         'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
@@ -2053,7 +2031,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // ✅ تحقق صارم من المصافحة
       if (id.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
         if (handshakeSig.isEmpty) {
           _setLookupNotice(
