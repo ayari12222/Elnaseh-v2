@@ -37,7 +37,7 @@ class FriendCryptoService {
   Future<void>? _initFuture;
 
   /// قفل بسيط لعمليات الكتابة على `_peerKeysCache`.
-  Future<void> _writeLock = Future.value();
+  Future<void> _writeLock = Future<void>.value();
 
   Future<String?> _readSecret(String key) async {
     try {
@@ -177,7 +177,7 @@ class FriendCryptoService {
     }
   }
 
-  Future<void> savePeerKeys({
+  Future<bool> savePeerKeys({
     required String peerId,
     required String x25519PubB64,
     required String ed25519PubB64,
@@ -186,7 +186,7 @@ class FriendCryptoService {
   }) async {
     await ensureInitialized();
     final id = peerId.trim().toUpperCase();
-    if (id.isEmpty || x25519PubB64.isEmpty) return;
+    if (id.isEmpty || x25519PubB64.isEmpty) return false;
 
     await _withWriteLock(() async {
       final existing = _peerKeysCache[id];
@@ -213,6 +213,7 @@ class FriendCryptoService {
     if (persist) {
       await _persistPeerKeys();
     }
+    return true;
   }
 
   Future<void> _withWriteLock(Future<void> Function() action) {
