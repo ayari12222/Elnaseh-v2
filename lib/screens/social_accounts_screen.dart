@@ -1,16 +1,4 @@
-تم إصلاح الخطأ النحوي فقط دون تغيير أي منطق أو وظيفة أخرى.
 
-الخطأ كان في السطر الخاص بـ avatarBuilder عند تمريره إلى _PeerChatScreen، حيث كان يُمرَّر كـ (label) (معامل موضعي) بينما النوع المطلوب هو ({required String label}) (معامل مُسمّى).
-
-تم تعديل السطر إلى:
-
-```dart
-avatarBuilder: ({required String label}) => _buildAccountAvatar(label: label),
-```
-
-وفيما يلي الكود الكامل بعد الإصلاح:
-
-```dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
