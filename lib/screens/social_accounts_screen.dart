@@ -86,26 +86,26 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _bannerTimer;
   Timer? _searchDebounce;
 
-  final List> _friends = [];
-  final List> _friendRequests = [];
-  final List> _blocked = [];
-  final Map<String, List>> _messagesByPeer = {};
-  final List> _offlineQueue = [];
+  final List<Map<String, dynamic>> _friends = [];
+  final List<Map<String, dynamic>> _friendRequests = [];
+  final List<Map<String, dynamic>> _blocked = [];
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
+  final List<Map<String, dynamic>> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List> _searchSuggestions = [];
+  final List<Map<String, dynamic>> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot>>? _requestsSub;
-  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
   void Function(String threadKey, Map<String, dynamic> message)?
       _onIncomingMeshForOpenChat;
 
-  List> get _incomingRequests =>
+  List<Map<String, dynamic>> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List> get _outgoingRequests =>
+  List<Map<String, dynamic>> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   @override
@@ -210,12 +210,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       int synced = 0;
 
       try {
         final db = FirebaseFirestore.instance;
-        for (final op in List>.from(_offlineQueue)) {
+        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -382,9 +382,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List> _mergeMessages(
-    List> primary,
-    List> secondary,
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -879,7 +879,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           decodedMsgs.forEach((k, v) {
             if (v is Iterable) {
               _messagesByPeer[k.toString()] = v
-                  .whereType()
+                  .whereType<Map>()
                   .map((item) => Map<String, dynamic>.from(item))
                   .toList();
             }
@@ -973,7 +973,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1113,7 +1113,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<List>> _searchVerifiedAccounts(
+  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -1305,13 +1305,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           accentRed: _accentRed,
           threadKey: tKey,
           initialLocalMessages:
-              List>.from(_messagesByPeer[tKey] ?? const []),
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List>.from(updatedMessages),
+              List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             unawaited(_persistAndSync(syncCloud: false));
@@ -2880,9 +2880,9 @@ class _PeerChatScreen extends StatefulWidget {
   final Color accentCyan;
   final Color accentRed;
   final String threadKey;
-  final List> initialLocalMessages;
+  final List<Map<String, dynamic>> initialLocalMessages;
   final bool Function() isBlockedCheck;
-  final void Function(String threadKey, List> messages)
+  final void Function(String threadKey, List<Map<String, dynamic>> messages)
       onMessagesUpdated;
   final void Function(Map<String, dynamic> op) onQueueCloudMessage;
   final void Function(String msg, {bool isError}) onNotice;
@@ -2920,8 +2920,8 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final List> _messages = [];
-  StreamSubscription<QuerySnapshot>>? _chatSub;
+  final List<Map<String, dynamic>> _messages = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
   bool _sending = false;
   bool _startingStream = false;
   static const _uuid = Uuid();
@@ -2946,9 +2946,9 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     return 'fb:$f|$t|$ts';
   }
 
-  List> _merge(
-    List> a,
-    List> b,
+  List<Map<String, dynamic>> _merge(
+    List<Map<String, dynamic>> a,
+    List<Map<String, dynamic>> b,
   ) {
     final map = <String, Map<String, dynamic>>{};
     for (final m in a) {
@@ -3048,7 +3048,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
         .snapshots()
         .listen((snap) {
       if (!mounted) return;
-      final cloudMessages = >[];
+      final cloudMessages = <Map<String, dynamic>>[];
       for (final d in snap.docs) {
         final m = d.data();
         cloudMessages.add({
