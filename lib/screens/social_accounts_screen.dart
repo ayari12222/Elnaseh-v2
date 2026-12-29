@@ -30,7 +30,7 @@ class SocialAccountsScreen extends StatefulWidget {
 }
 
 class _SocialAccountsScreenState extends State<SocialAccountsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const Color _bgDark = Color(0xFF0F1115);
   static const Color _surfaceDark = Color(0xFF161920);
   static const Color _cardDark = Color(0xFF1D212B);
@@ -41,6 +41,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const Color _accentAmber = Color(0xFFFFB300);
   static const int _maxDdmFriends = 10;
   static const Duration _requestMaxAge = Duration(days: 30);
+  static const String _offlineQueueKey = 'elnaseh_offline_queue_v1';
+  static const String _knownAccountsCacheKey = 'elnaseh_known_accounts_v1';
 
   static final RegExp _diacriticsRegex = RegExp(
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
@@ -73,18 +75,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   String _accountId = '';
   String _accountName = '';
   String _searchQuery = '';
+  String _addQuery = '';
   String? _lookupBanner;
   bool _lookupBannerError = false;
   bool _loading = true;
   bool _lookupBusy = false;
   bool _radarSettingsExpanded = false;
+  bool _flushingQueue = false;
+  int _pendingQueueCount = 0;
   DateTime? _lastRequestActionAt;
   Timer? _bannerTimer;
+  Timer? _searchDebounce;
 
   final List> _friends = [];
   final List> _friendRequests = [];
   final List> _blocked = [];
   final Map<String, List>> _messagesByPeer = {};
+  final List> _offlineQueue = [];
+  final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
+  final List> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
   StreamSubscription<QuerySnapshot>>? _requestsSub;
@@ -103,6 +112,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 5, vsync: this);
     final initId = widget.initialAccountId;
     final initName = widget.initialAccountName;
@@ -117,8 +127,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_syncOfflineQueue(silent: true));
+      unawaited(_refreshPeerRadarStatuses());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _bannerTimer?.cancel();
+    _searchDebounce?.cancel();
     unawaited(_requestsSub?.cancel());
     unawaited(_incomingReqSub?.cancel());
     unawaited(_meshChatSub?.cancel());
@@ -126,6 +146,232 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchCtrl.dispose();
     _quickAddCtrl.dispose();
     super.dispose();
+  }
+
+  Future<bool> _hasInternetReachability() async {
+    try {
+      final res = await InternetAddress.lookup('firestore.googleapis.com')
+          .timeout(const Duration(seconds: 3));
+      return res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _extractPhotoUrl(Map<String, dynamic> d) {
+    for (final k in const ['photoUrl', 'avatarUrl', 'imageUrl', 'photo']) {
+      final v = (d[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  Future<void> _saveKnownAccountCache(Map<String, dynamic> account) async {
+    final name = (account['name'] ?? '').toString().trim();
+    final id = (account['id'] ?? '').toString().trim().toUpperCase();
+    final key = id.isNotEmpty ? id : _normKey(name);
+    if (key.isEmpty) return;
+    _knownAccountsCache[key] = {
+      'id': id,
+      'name': name.isNotEmpty ? name : id,
+      'photoUrl': (account['photoUrl'] ?? '').toString().trim(),
+      'cachedAtMs': DateTime.now().millisecondsSinceEpoch,
+    };
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _knownAccountsCacheKey, jsonEncode(_knownAccountsCache));
+    } catch (_) {}
+  }
+
+  Future<void> _enqueueOfflineOp(Map<String, dynamic> op) async {
+    final opId = (op['opId'] ?? _uuid.v4()).toString();
+    op['opId'] = opId;
+    op['queuedAtMs'] = DateTime.now().millisecondsSinceEpoch;
+
+    _offlineQueue.removeWhere((existing) =>
+        (existing['dedupeKey'] ?? '') == (op['dedupeKey'] ?? opId));
+    _offlineQueue.add(op);
+    _pendingQueueCount = _offlineQueue.length;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_offlineQueueKey, jsonEncode(_offlineQueue));
+    } catch (e) {
+      debugPrint('_enqueueOfflineOp error: $e');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _syncOfflineQueue({bool silent = false}) async {
+    if (_offlineQueue.isEmpty) return;
+    return _runLocked('offline_queue_flush', () async {
+      if (_flushingQueue || _offlineQueue.isEmpty) return;
+      final online = await _hasInternetReachability();
+      if (!online) return;
+
+      _flushingQueue = true;
+      final remaining = >[];
+      int synced = 0;
+
+      try {
+        final db = FirebaseFirestore.instance;
+        for (final op in List>.from(_offlineQueue)) {
+          final type = (op['type'] ?? '').toString();
+          bool ok = false;
+
+          try {
+            if (type == 'friend_request_send') {
+              final targetKey = (op['targetDocKey'] ?? '').toString();
+              final fromId = (op['fromId'] ?? '').toString();
+              final fromName = (op['fromName'] ?? '').toString();
+              if (targetKey.isNotEmpty && fromId.isNotEmpty) {
+                await db
+                    .collection('elnaseh_usernames')
+                    .doc(targetKey)
+                    .collection('friend_requests')
+                    .doc(fromId)
+                    .set({
+                  'fromId': fromId,
+                  'fromName': fromName,
+                  'createdAt': FieldValue.serverTimestamp(),
+                }).timeout(const Duration(seconds: 5));
+                ok = true;
+              } else {
+                ok = true;
+              }
+            } else if (type == 'friend_request_reject') {
+              final outgoing = op['outgoing'] == true;
+              if (outgoing) {
+                final targetKey = (op['targetKey'] ?? '').toString();
+                final fromId = (op['fromId'] ?? '').toString();
+                if (targetKey.isNotEmpty && fromId.isNotEmpty) {
+                  await db
+                      .collection('elnaseh_usernames')
+                      .doc(targetKey)
+                      .collection('friend_requests')
+                      .doc(fromId)
+                      .delete()
+                      .timeout(const Duration(seconds: 4));
+                }
+              } else {
+                final myDocKey = (op['myDocKey'] ?? '').toString();
+                final fromDocId = (op['fromDocId'] ?? '').toString();
+                if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
+                  await db
+                      .collection('elnaseh_usernames')
+                      .doc(myDocKey)
+                      .collection('friend_requests')
+                      .doc(fromDocId)
+                      .delete()
+                      .timeout(const Duration(seconds: 4));
+                }
+              }
+              ok = true;
+            } else if (type == 'chat_message') {
+              final threadId = (op['threadId'] ?? '').toString();
+              final messageId = (op['messageId'] ?? '').toString();
+              if (threadId.isNotEmpty && messageId.isNotEmpty) {
+                await db
+                    .collection('elnaseh_chats')
+                    .doc(threadId)
+                    .collection('messages')
+                    .doc(messageId)
+                    .set({
+                  'text': op['text'] ?? '',
+                  'fromId': op['fromId'] ?? '',
+                  'fromName': op['fromName'] ?? '',
+                  'timeLabel': op['timeLabel'] ?? '',
+                  'timestampMs': op['timestampMs'] ?? 0,
+                  'createdAt': FieldValue.serverTimestamp(),
+                }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
+                ok = true;
+              } else {
+                ok = true;
+              }
+            } else if (type == 'profile_sync') {
+              final docKey = _normKey(_accountName);
+              if (docKey.isNotEmpty) {
+                await _writeProfileDoc(docKey);
+                ok = true;
+              } else {
+                ok = true;
+              }
+            } else {
+              ok = true;
+            }
+          } catch (_) {
+            ok = false;
+          }
+
+          if (ok) {
+            synced++;
+          } else {
+            remaining.add(op);
+          }
+        }
+
+        _offlineQueue
+          ..clear()
+          ..addAll(remaining);
+        _pendingQueueCount = _offlineQueue.length;
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_offlineQueueKey, jsonEncode(_offlineQueue));
+
+        if (synced > 0 && !silent) {
+          _setLookupNotice('تمت مزامنة $synced عملية كانت بانتظار الاتصال');
+        }
+        if (mounted) setState(() {});
+      } finally {
+        _flushingQueue = false;
+      }
+    });
+  }
+
+  Future<void> _writeProfileDoc(String docKey) async {
+    final openNames = _friends
+        .where((e) => e['radarOpen'] == true)
+        .map((e) => (e['name'] ?? '').toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final allowedIds = _friends
+        .where((e) => e['radarOpen'] == true)
+        .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final sosIds = _friends
+        .where((e) => e['sosEnabled'] == true)
+        .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final ddmIds = _friends
+        .where((e) => e['deadManSwitchEnabled'] == true)
+        .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .take(_maxDdmFriends)
+        .toList();
+
+    await FirebaseFirestore.instance
+        .collection('elnaseh_usernames')
+        .doc(docKey)
+        .set({
+      'userId': _accountId,
+      'displayName': _accountName,
+      'normalizedName': docKey,
+      'radarVisibilityMode': _visibilityMode,
+      'allowedRadarFriendIds': allowedIds,
+      'allowedRadarFriendNames': openNames.map((e) => _normKey(e)).toList(),
+      'blockedUsers': _blocked
+          .expand((b) => [
+                if ((b['name'] ?? '').isNotEmpty) _normKey(b['name']!),
+                if ((b['id'] ?? '').isNotEmpty) _normKey(b['id']!),
+              ])
+          .toList(),
+      'sosFriendIds': sosIds,
+      'ddmFriendIds': ddmIds,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
   }
 
   String _messageFingerprint(Map<String, dynamic> m) {
@@ -147,13 +393,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
     for (final m in secondary) {
       final k = _messageFingerprint(m);
+      final incoming = Map<String, dynamic>.from(m)..['pendingCloud'] = false;
       if (!unique.containsKey(k)) {
-        unique[k] = Map<String, dynamic>.from(m);
+        unique[k] = incoming;
       } else {
-        final ex = (unique[k]!['via'] ?? '').toString();
-        final inc = (m['via'] ?? '').toString();
+        final exMap = unique[k]!;
+        exMap['pendingCloud'] = false;
+        final ex = (exMap['via'] ?? '').toString();
+        final inc = (incoming['via'] ?? '').toString();
         if (ex.isEmpty && inc.isNotEmpty) {
-          unique[k]!['via'] = inc;
+          exMap['via'] = inc;
         }
       }
     }
@@ -367,6 +616,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _refreshPeerRadarStatuses() async {
+    final online = await _hasInternetReachability();
+    if (!online) return;
     try {
       final db = FirebaseFirestore.instance;
       for (final friend in _friends) {
@@ -383,6 +634,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
         if (snap.exists && snap.data() != null) {
           final data = snap.data()!;
+          final photoUrl = _extractPhotoUrl(data);
+          if (photoUrl.isNotEmpty) friend['photoUrl'] = photoUrl;
+
           final peerMode =
               (data['radarVisibilityMode'] ?? 'all').toString().trim();
           final rawAllowedIds = data['allowedRadarFriendIds'];
@@ -427,8 +681,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             friend['sosEnabled'] = false;
             friend['deadManSwitchEnabled'] = false;
           }
+          unawaited(_saveKnownAccountCache(friend));
         }
       }
+      if (mounted) setState(() {});
     } catch (e) {
       debugPrint('_refreshPeerRadarStatuses error: $e');
     }
@@ -452,6 +708,38 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       _visibilityMode =
           (prefs.getString('radarVisibilityMode') ?? 'all').trim();
+
+      // تحميل كاش الحسابات المؤكدة
+      _knownAccountsCache.clear();
+      final rawCache = prefs.getString(_knownAccountsCacheKey);
+      if (rawCache != null && rawCache.trim().isNotEmpty) {
+        try {
+          final decodedC = jsonDecode(rawCache);
+          if (decodedC is Map) {
+            decodedC.forEach((k, v) {
+              if (v is Map) {
+                _knownAccountsCache[k.toString()] =
+                    Map<String, dynamic>.from(v);
+              }
+            });
+          }
+        } catch (_) {}
+      }
+
+      // تحميل قائمة الانتظار المحلية (أوفلاين)
+      _offlineQueue.clear();
+      final rawQueue = prefs.getString(_offlineQueueKey);
+      if (rawQueue != null && rawQueue.trim().isNotEmpty) {
+        try {
+          final decodedQ = jsonDecode(rawQueue);
+          if (decodedQ is Iterable) {
+            for (final q in decodedQ) {
+              if (q is Map) _offlineQueue.add(Map<String, dynamic>.from(q));
+            }
+          }
+        } catch (_) {}
+      }
+      _pendingQueueCount = _offlineQueue.length;
 
       _blocked.clear();
       final rawBlocked = prefs.getString('elnaseh_blocked_users_v2');
@@ -513,6 +801,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ? id
                       : 'NS-${(key.hashCode.abs() % 9000) + 1000}',
                   'name': name.isNotEmpty ? name : id,
+                  'photoUrl': (item['photoUrl'] ?? '').toString().trim(),
                   'radarOpen': blockedLocally
                       ? false
                       : (item['canSeeMeOnRadar'] is bool
@@ -540,6 +829,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           merged[key] = {
             'id': key.startsWith('NS-') ? key : 'FR-$key',
             'name': name,
+            'photoUrl': '',
             'radarOpen': openRadar.contains(_normKey(name)),
             'friendAllowedMe': true,
             'friendBlockedMe': false,
@@ -557,6 +847,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           merged[id] = {
             'id': id,
             'name': id,
+            'photoUrl': '',
             'radarOpen': true,
             'friendAllowedMe': true,
             'friendBlockedMe': false,
@@ -605,16 +896,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         ..sort((a, b) => _normKey((a['name'] ?? '').toString())
             .compareTo(_normKey((b['name'] ?? '').toString())));
 
-      await _refreshPeerRadarStatuses();
-      await _persistAndSync(syncCloud: true);
+      for (final f in _friends) {
+        unawaited(_saveKnownAccountCache(f));
+      }
 
+      await _persistAndSync(syncCloud: false);
+      if (mounted) setState(() => _loading = false);
+
+      unawaited(_syncOfflineQueue(silent: true));
+      unawaited(_refreshPeerRadarStatuses());
       _startIncomingRequestsListener();
       _startOutgoingRequestsListener();
     } catch (e) {
       debugPrint('_loadData error: $e');
+      if (mounted) setState(() => _loading = false);
     }
-
-    if (mounted) setState(() => _loading = false);
   }
 
   void _startIncomingRequestsListener() {
@@ -644,6 +940,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _friendRequests.add({
             'id': fromId,
             'name': fromName,
+            'photoUrl': _extractPhotoUrl(data),
             'outgoing': false,
             'createdAtMs': DateTime.now().millisecondsSinceEpoch,
           });
@@ -689,8 +986,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final reqName = (req['name'] ?? '').toString().trim();
         final reqId = (req['id'] ?? '').toString().trim().toUpperCase();
         final stillPending = activeTargetKeys.contains(_normKey(reqName));
+        final hasPendingSendOp = _offlineQueue.any((op) =>
+            (op['type'] ?? '') == 'friend_request_send' &&
+            _normKey((op['targetDocKey'] ?? '').toString()) ==
+                _normKey(reqName));
 
-        if (!stillPending && (reqName.isNotEmpty || reqId.isNotEmpty)) {
+        if (!stillPending &&
+            !hasPendingSendOp &&
+            (reqName.isNotEmpty || reqId.isNotEmpty)) {
           final alreadyFriend = _friends.any(
             (f) =>
                 (reqId.isNotEmpty &&
@@ -701,6 +1004,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _friends.add({
               'id': reqId,
               'name': reqName.isNotEmpty ? reqName : reqId,
+              'photoUrl': (req['photoUrl'] ?? '').toString().trim(),
               'radarOpen': true,
               'friendAllowedMe': true,
               'friendBlockedMe': false,
@@ -745,17 +1049,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
           .where((e) => e.isNotEmpty)
           .toList();
-      final sosIds = _friends
-          .where((e) => e['sosEnabled'] == true)
-          .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final ddmIds = _friends
-          .where((e) => e['deadManSwitchEnabled'] == true)
-          .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
-          .where((e) => e.isNotEmpty)
-          .take(_maxDdmFriends)
-          .toList();
 
       await prefs.setStringList('elnaseh_friends_list_v1', names);
       await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
@@ -771,6 +1064,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .map((e) => {
                 'id': e['id'],
                 'name': e['name'],
+                'photoUrl': (e['photoUrl'] ?? '').toString().trim(),
                 'canSeeMeOnRadar': e['radarOpen'] == true,
                 'friendAllowedMe': e['friendAllowedMe'] != false,
                 'friendBlockedMe': e['friendBlockedMe'] == true,
@@ -807,27 +1101,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (syncCloud) {
         final docKey = _normKey(_accountName);
         if (docKey.isNotEmpty) {
-          await FirebaseFirestore.instance
-              .collection('elnaseh_usernames')
-              .doc(docKey)
-              .set({
-            'userId': _accountId,
-            'displayName': _accountName,
-            'normalizedName': docKey,
-            'radarVisibilityMode': _visibilityMode,
-            'allowedRadarFriendIds': allowedIds,
-            'allowedRadarFriendNames':
-                openNames.map((e) => _normKey(e)).toList(),
-            'blockedUsers': _blocked
-                .expand((b) => [
-                      if ((b['name'] ?? '').isNotEmpty) _normKey(b['name']!),
-                      if ((b['id'] ?? '').isNotEmpty) _normKey(b['id']!),
-                    ])
-                .toList(),
-            'sosFriendIds': sosIds,
-            'ddmFriendIds': ddmIds,
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
+          try {
+            await _writeProfileDoc(docKey);
+          } catch (_) {
+            await _enqueueOfflineOp({
+              'type': 'profile_sync',
+              'dedupeKey': 'profile_sync_$docKey',
+            });
+          }
         }
       }
     } catch (e) {
@@ -835,101 +1116,169 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future?> _findRealAccountByQuery(
+  /// محرك بحث يبحث في الأصدقاء + الكاش المؤكد + Firestore (ويمنع الحسابات الوهمية)
+  Future<List>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
-    if (q.isEmpty) return null;
-    final norm = _normKey(q);
+    if (q.isEmpty) return const [];
     final upper = q.toUpperCase();
+    final norm = _normKey(q);
 
-    if (_isBlockedLocally(q, upper)) return null;
+    final Map<String, MapEntry<int, Map<String, dynamic>>> bestByKey = {};
 
-    final localMatches = <MapEntry<int, Map<String, dynamic>>>[];
-    for (final f in _friends) {
-      final name = (f['name'] ?? '').toString().trim();
-      final id = (f['id'] ?? '').toString().trim().toUpperCase();
-      if (_isBlockedLocally(name, id) || f['friendBlockedMe'] == true) {
-        continue;
-      }
+    void addCandidate(Map<String, dynamic> acc, {required bool inFriends}) {
+      final name = (acc['name'] ?? '').toString().trim();
+      final id = (acc['id'] ?? '').toString().trim().toUpperCase();
+      if (name.isEmpty && id.isEmpty) return;
+      if (_isBlockedLocally(name, id) || acc['friendBlockedMe'] == true) return;
       final score = _rankMatch(query: q, name: name, id: id);
-      if (score >= 0) {
-        localMatches.add(MapEntry(score, {
-          'id': id,
-          'name': name.isNotEmpty ? name : id,
-          'inFriends': true,
-        }));
+      if (score < 0) return;
+      final key = id.isNotEmpty ? id : _normKey(name);
+      final candidate = {
+        'id': id,
+        'name': name.isNotEmpty ? name : id,
+        'photoUrl': (acc['photoUrl'] ?? '').toString().trim(),
+        'inFriends': inFriends,
+      };
+      final prev = bestByKey[key];
+      if (prev == null || score > prev.key) {
+        bestByKey[key] = MapEntry(score, candidate);
       }
     }
-    if (localMatches.isNotEmpty) {
-      localMatches.sort((a, b) => b.key.compareTo(a.key));
-      return localMatches.first.value;
+
+    for (final f in _friends) {
+      addCandidate(f, inFriends: true);
+    }
+    for (final c in _knownAccountsCache.values) {
+      final id = (c['id'] ?? '').toString().trim().toUpperCase();
+      final name = (c['name'] ?? '').toString().trim();
+      final inFriends = _friends.any(
+        (f) =>
+            (id.isNotEmpty &&
+                (f['id'] ?? '').toString().toUpperCase() == id) ||
+            _normKey((f['name'] ?? '').toString()) == _normKey(name),
+      );
+      addCandidate(c, inFriends: inFriends);
     }
 
-    try {
-      final db = FirebaseFirestore.instance;
-      final byDoc = await db
-          .collection('elnaseh_usernames')
-          .doc(norm)
-          .get()
-          .timeout(const Duration(seconds: 5));
-      if (byDoc.exists && byDoc.data() != null) {
-        final d = byDoc.data()!;
-        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
-        final name = (d['displayName'] ?? q).toString().trim();
-        final blockedNames = (d['blockedUsers'] is Iterable)
-            ? (d['blockedUsers'] as Iterable)
-                .map((e) => _normKey(e.toString()))
-                .toSet()
-            : <String>{};
-        final blockedByPeer =
-            (_normKey(_accountName).isNotEmpty &&
-                    blockedNames.contains(_normKey(_accountName))) ||
-                (_normKey(_accountId).isNotEmpty &&
-                    blockedNames.contains(_normKey(_accountId)));
+    final online = await _hasInternetReachability();
+    if (online) {
+      try {
+        final db = FirebaseFirestore.instance;
 
-        if (!blockedByPeer && !_isBlockedLocally(name, id)) {
-          return {
+        final byDoc = await db
+            .collection('elnaseh_usernames')
+            .doc(norm)
+            .get()
+            .timeout(const Duration(seconds: 4));
+        if (byDoc.exists && byDoc.data() != null) {
+          final d = byDoc.data()!;
+          final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+          final name = (d['displayName'] ?? q).toString().trim();
+          final blockedNames = (d['blockedUsers'] is Iterable)
+              ? (d['blockedUsers'] as Iterable)
+                  .map((e) => _normKey(e.toString()))
+                  .toSet()
+              : <String>{};
+          final blockedByPeer =
+              (_normKey(_accountName).isNotEmpty &&
+                      blockedNames.contains(_normKey(_accountName))) ||
+                  (_normKey(_accountId).isNotEmpty &&
+                      blockedNames.contains(_normKey(_accountId)));
+          if (!blockedByPeer) {
+            final acc = {
+              'id': id,
+              'name': name.isNotEmpty ? name : q,
+              'photoUrl': _extractPhotoUrl(d),
+            };
+            unawaited(_saveKnownAccountCache(acc));
+            final inFriends = _friends.any(
+              (f) =>
+                  (id.isNotEmpty &&
+                      (f['id'] ?? '').toString().toUpperCase() == id) ||
+                  _normKey((f['name'] ?? '').toString()) == _normKey(name),
+            );
+            addCandidate(acc, inFriends: inFriends);
+          }
+        }
+
+        final byId = await db
+            .collection('elnaseh_usernames')
+            .where('userId', isEqualTo: upper)
+            .limit(3)
+            .get()
+            .timeout(const Duration(seconds: 4));
+        for (final doc in byId.docs) {
+          final d = doc.data();
+          final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+          final name = (d['displayName'] ?? q).toString().trim();
+          final acc = {
             'id': id,
             'name': name.isNotEmpty ? name : q,
-            'inFriends': false,
+            'photoUrl': _extractPhotoUrl(d),
           };
+          unawaited(_saveKnownAccountCache(acc));
+          final inFriends = _friends.any(
+            (f) =>
+                (id.isNotEmpty &&
+                    (f['id'] ?? '').toString().toUpperCase() == id) ||
+                _normKey((f['name'] ?? '').toString()) == _normKey(name),
+          );
+          addCandidate(acc, inFriends: inFriends);
         }
-      }
 
-      final byId = await db
-          .collection('elnaseh_usernames')
-          .where('userId', isEqualTo: upper)
-          .limit(1)
-          .get()
-          .timeout(const Duration(seconds: 5));
-      if (byId.docs.isNotEmpty) {
-        final d = byId.docs.first.data();
-        final id = (d['userId'] ?? '').toString().trim().toUpperCase();
-        final name = (d['displayName'] ?? q).toString().trim();
-        final blockedNames = (d['blockedUsers'] is Iterable)
-            ? (d['blockedUsers'] as Iterable)
-                .map((e) => _normKey(e.toString()))
-                .toSet()
-            : <String>{};
-        final blockedByPeer =
-            (_normKey(_accountName).isNotEmpty &&
-                    blockedNames.contains(_normKey(_accountName))) ||
-                (_normKey(_accountId).isNotEmpty &&
-                    blockedNames.contains(_normKey(_accountId)));
-
-        if (!blockedByPeer && !_isBlockedLocally(name, id)) {
-          return {
+        final byPrefix = await db
+            .collection('elnaseh_usernames')
+            .orderBy('normalizedName')
+            .startAt([norm])
+            .endAt(['$norm\uf8ff'])
+            .limit(6)
+            .get()
+            .timeout(const Duration(seconds: 4));
+        for (final doc in byPrefix.docs) {
+          final d = doc.data();
+          final id = (d['userId'] ?? '').toString().trim().toUpperCase();
+          final name = (d['displayName'] ?? '').toString().trim();
+          final acc = {
             'id': id,
-            'name': name.isNotEmpty ? name : q,
-            'inFriends': false,
+            'name': name.isNotEmpty ? name : id,
+            'photoUrl': _extractPhotoUrl(d),
           };
+          unawaited(_saveKnownAccountCache(acc));
+          final inFriends = _friends.any(
+            (f) =>
+                (id.isNotEmpty &&
+                    (f['id'] ?? '').toString().toUpperCase() == id) ||
+                _normKey((f['name'] ?? '').toString()) == _normKey(name),
+          );
+          addCandidate(acc, inFriends: inFriends);
         }
+      } catch (e) {
+        debugPrint('_searchVerifiedAccounts error: $e');
       }
-    } catch (e) {
-      debugPrint('_findRealAccountByQuery error: $e');
     }
 
-    return null;
+    final sorted = bestByKey.values.toList()
+      ..sort((a, b) => b.key.compareTo(a.key));
+    return sorted.map((e) => e.value).take(6).toList();
+  }
+
+  void _onAddQueryChanged(String value) {
+    setState(() => _addQuery = value.trim());
+    _searchDebounce?.cancel();
+    if (_addQuery.isEmpty) {
+      setState(() => _searchSuggestions.clear());
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 280), () async {
+      final results = await _searchVerifiedAccounts(_addQuery);
+      if (!mounted) return;
+      setState(() {
+        _searchSuggestions
+          ..clear()
+          ..addAll(results);
+      });
+    });
   }
 
   Future<void> _openPeerChatSheet({
@@ -971,10 +1320,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _messagesByPeer[threadKey] = merged;
             unawaited(_persistAndSync(syncCloud: false));
           },
+          onQueueCloudMessage: (op) => unawaited(_enqueueOfflineOp(op)),
           onNotice: (msg, {bool isError = false}) {
             _setLookupNotice(msg, isError: isError);
           },
-          avatarBuilder: (label) => _buildAvatarBadge(label),
+          avatarBuilder: (label) => _buildAccountAvatar(label: label),
           registerIncomingMeshCallback: (cb) {
             _onIncomingMeshForOpenChat = cb;
           },
@@ -988,6 +1338,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Future<void> _showFoundAccountDialog(Map<String, dynamic> found) async {
     final name = (found['name'] ?? '').toString().trim();
     final id = (found['id'] ?? '').toString().trim().toUpperCase();
+    final photoUrl = (found['photoUrl'] ?? '').toString().trim();
     final inFriends = found['inFriends'] == true;
 
     await showDialog<void>(
@@ -1002,7 +1353,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
           title: Row(
             children: [
-              _buildAvatarBadge(name.isNotEmpty ? name : id),
+              _buildAccountAvatar(
+                label: name.isNotEmpty ? name : id,
+                photoUrl: photoUrl,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -1030,7 +1384,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             ],
           ),
           content: Text(
-            inFriends ? 'الحساب ضمن قائمة الأصدقاء' : 'تم العثور على الحساب',
+            inFriends
+                ? 'حساب مؤكد ضمن قائمة الأصدقاء'
+                : 'حساب مؤكد على التطبيق',
             style: const TextStyle(
               color: _accentGreen,
               fontSize: 12.5,
@@ -1060,8 +1416,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
                 onPressed: () async {
                   Navigator.pop(ctx);
-                  _quickAddCtrl.text = name.isNotEmpty ? name : id;
-                  await _sendFriendRequest();
+                  await _sendFriendRequestToAccount(found);
                 },
                 child: const Text(
                   'إرسال طلب',
@@ -1078,20 +1433,32 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (_lookupBusy) return;
     final raw = (submittedValue ?? _quickAddCtrl.text).trim();
     if (raw.isEmpty) {
-      _setLookupNotice('الحساب غير موجود', isError: true);
+      _setLookupNotice('أدخل اسم أو معرّف الحساب', isError: true);
       return;
     }
 
     setState(() => _lookupBusy = true);
-    final found = await _findRealAccountByQuery(raw);
+    final results = await _searchVerifiedAccounts(raw);
     if (!mounted) return;
-    setState(() => _lookupBusy = false);
+    setState(() {
+      _lookupBusy = false;
+      _searchSuggestions
+        ..clear()
+        ..addAll(results);
+    });
 
-    if (found == null) {
-      _setLookupNotice('الحساب غير موجود', isError: true);
+    if (results.isEmpty) {
+      final online = await _hasInternetReachability();
+      _setLookupNotice(
+        online
+            ? 'الحساب غير موجود على التطبيق'
+            : 'غير متوفر في الكاش المحلي — يتطلب اتصالاً للتحقق',
+        isError: true,
+      );
       return;
     }
 
+    final found = results.first;
     final foundName = (found['name'] ?? raw).toString();
     final foundId = (found['id'] ?? '').toString();
     _setLookupNotice(
@@ -1103,39 +1470,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _showFoundAccountDialog(found);
   }
 
-  Future<void> _sendFriendRequest() async {
-    if (_lookupBusy) return;
-    final now = DateTime.now();
-    if (_lastRequestActionAt != null &&
-        now.difference(_lastRequestActionAt!) <
-            const Duration(milliseconds: 900)) {
-      return;
-    }
-    _lastRequestActionAt = now;
-
-    final raw = _quickAddCtrl.text.trim();
-    if (raw.isEmpty) {
-      _setLookupNotice('الحساب غير موجود', isError: true);
-      return;
-    }
-    final upper = raw.toUpperCase();
-    if (_isBlockedLocally(raw, upper)) {
-      _setLookupNotice('الحساب غير موجود', isError: true);
-      return;
-    }
-
-    setState(() => _lookupBusy = true);
-    final found = await _findRealAccountByQuery(raw);
-    if (!mounted) return;
-    setState(() => _lookupBusy = false);
-
-    if (found == null) {
-      _setLookupNotice('الحساب غير موجود', isError: true);
-      return;
-    }
-
-    final resolvedName = (found['name'] ?? raw).toString().trim();
+  Future<void> _sendFriendRequestToAccount(Map<String, dynamic> found) async {
+    final resolvedName = (found['name'] ?? '').toString().trim();
     final resolvedId = (found['id'] ?? '').toString().trim().toUpperCase();
+    final photoUrl = (found['photoUrl'] ?? '').toString().trim();
+    if (resolvedName.isEmpty && resolvedId.isEmpty) return;
 
     final alreadyFriend = _friends.any(
       (f) =>
@@ -1154,14 +1493,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           (resolvedId.isNotEmpty &&
               (r['id'] ?? '').toString().toUpperCase() == resolvedId),
     );
-
     if (existsReq) {
       _setLookupNotice('يوجد طلب صداقة بالفعل مع هذا الحساب');
       return;
     }
 
     final targetDocKey = _normKey(resolvedName);
-    if (targetDocKey.isNotEmpty && _accountId.isNotEmpty) {
+    final online = await _hasInternetReachability();
+    bool sentCloud = false;
+    if (targetDocKey.isNotEmpty && _accountId.isNotEmpty && online) {
       try {
         await FirebaseFirestore.instance
             .collection('elnaseh_usernames')
@@ -1173,23 +1513,80 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           'fromName': _accountName,
           'createdAt': FieldValue.serverTimestamp(),
         }).timeout(const Duration(seconds: 5));
-      } catch (e) {
-        debugPrint('_sendFriendRequest cloud error: $e');
+        sentCloud = true;
+      } catch (_) {
+        sentCloud = false;
       }
+    }
+
+    if (!sentCloud && targetDocKey.isNotEmpty && _accountId.isNotEmpty) {
+      await _enqueueOfflineOp({
+        'type': 'friend_request_send',
+        'dedupeKey': 'req_${targetDocKey}_$_accountId',
+        'targetDocKey': targetDocKey,
+        'fromId': _accountId,
+        'fromName': _accountName,
+      });
     }
 
     setState(() {
       _friendRequests.add({
         'id': resolvedId,
         'name': resolvedName,
+        'photoUrl': photoUrl,
         'outgoing': true,
         'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
+      _searchSuggestions.clear();
+      _addQuery = '';
       _tabController.animateTo(3);
     });
     _quickAddCtrl.clear();
     await _persistAndSync(syncCloud: false);
-    _setLookupNotice('تم إرسال طلب صداقة إلى $resolvedName');
+    _setLookupNotice(
+      sentCloud
+          ? 'تم إرسال طلب صداقة إلى $resolvedName'
+          : 'تم حفظ الطلب محلياً وسيُرسل عند توفر الإنترنت',
+    );
+  }
+
+  Future<void> _sendFriendRequest() async {
+    if (_lookupBusy) return;
+    final now = DateTime.now();
+    if (_lastRequestActionAt != null &&
+        now.difference(_lastRequestActionAt!) <
+            const Duration(milliseconds: 900)) {
+      return;
+    }
+    _lastRequestActionAt = now;
+
+    final raw = _quickAddCtrl.text.trim();
+    if (raw.isEmpty) {
+      _setLookupNotice('أدخل اسم أو معرّف الحساب', isError: true);
+      return;
+    }
+    if (_isBlockedLocally(raw, raw.toUpperCase())) {
+      _setLookupNotice('الحساب محظور محلياً', isError: true);
+      return;
+    }
+
+    setState(() => _lookupBusy = true);
+    final results = await _searchVerifiedAccounts(raw);
+    if (!mounted) return;
+    setState(() => _lookupBusy = false);
+
+    if (results.isEmpty) {
+      final online = await _hasInternetReachability();
+      _setLookupNotice(
+        online
+            ? 'الحساب غير موجود على التطبيق'
+            : 'غير متوفر في الكاش المحلي — لا يمكن إرسال طلب لحساب غير مؤكد',
+        isError: true,
+      );
+      return;
+    }
+
+    await _sendFriendRequestToAccount(results.first);
   }
 
   Future<void> _acceptFriendRequest(Map<String, dynamic> req) async {
@@ -1221,7 +1618,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               'friendIds': friends,
               'updatedAt': FieldValue.serverTimestamp(),
             });
-          }).timeout(const Duration(seconds: 5));
+          }).timeout(const Duration(seconds: 4));
         } catch (e) {
           debugPrint('_acceptFriendRequest tx error: $e');
         }
@@ -1243,6 +1640,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _friends.add({
             'id': id,
             'name': name,
+            'photoUrl': (req['photoUrl'] ?? '').toString().trim(),
             'radarOpen': true,
             'friendAllowedMe': true,
             'friendBlockedMe': false,
@@ -1253,7 +1651,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .compareTo(_normKey((b['name'] ?? '').toString())));
         }
       });
-      unawaited(_persistAndSync());
+      unawaited(_persistAndSync(syncCloud: true));
       _setLookupNotice('تمت إضافة $name إلى الأصدقاء');
     });
   }
@@ -1264,9 +1662,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
 
     await _runLocked('friend_req_$id', () async {
+      bool deletedCloud = false;
+      final targetKey = _normKey(name);
+      final myDocKey = _normKey(_accountName);
+      final fromDocId = id.isNotEmpty ? id : _normKey(name);
+
       try {
         if (outgoing) {
-          final targetKey = _normKey(name);
           if (targetKey.isNotEmpty && _accountId.isNotEmpty) {
             await FirebaseFirestore.instance
                 .collection('elnaseh_usernames')
@@ -1275,10 +1677,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 .doc(_accountId)
                 .delete()
                 .timeout(const Duration(seconds: 4));
+            deletedCloud = true;
           }
         } else {
-          final myDocKey = _normKey(_accountName);
-          final fromDocId = id.isNotEmpty ? id : _normKey(name);
           if (myDocKey.isNotEmpty && fromDocId.isNotEmpty) {
             await FirebaseFirestore.instance
                 .collection('elnaseh_usernames')
@@ -1287,10 +1688,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 .doc(fromDocId)
                 .delete()
                 .timeout(const Duration(seconds: 4));
+            deletedCloud = true;
           }
         }
-      } catch (e) {
-        debugPrint('_rejectFriendRequest error: $e');
+      } catch (_) {
+        deletedCloud = false;
+      }
+
+      if (!deletedCloud) {
+        await _enqueueOfflineOp({
+          'type': 'friend_request_reject',
+          'dedupeKey': 'del_req_${outgoing ? targetKey : myDocKey}_$fromDocId',
+          'outgoing': outgoing,
+          'targetKey': targetKey,
+          'fromId': _accountId,
+          'myDocKey': myDocKey,
+          'fromDocId': fromDocId,
+        });
       }
 
       if (!mounted) return;
@@ -1325,7 +1739,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       setState(() {
         bound['radarOpen'] = nextState;
       });
-      await _persistAndSync();
+      await _persistAndSync(syncCloud: true);
       _setLookupNotice(
         nextState ? 'تم تفعيل السماح لـ $name' : 'تم إيقاف السماح عن $name',
       );
@@ -1386,16 +1800,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               'ddmFriendIds': ddm,
               'updatedAt': FieldValue.serverTimestamp(),
             });
-          }).timeout(const Duration(seconds: 5));
-        } catch (e) {
-          debugPrint('ddm tx error: $e');
-          if (mounted) {
-            setState(() {
-              bound['deadManSwitchEnabled'] = currentlyOn;
-            });
-          }
-          _setLookupNotice('تعذر تحديث DDM، حاول مرة أخرى', isError: true);
-          return;
+          }).timeout(const Duration(seconds: 4));
+        } catch (_) {
+          await _enqueueOfflineOp({
+            'type': 'profile_sync',
+            'dedupeKey': 'profile_sync_$docKey',
+          });
         }
       }
 
@@ -1437,38 +1847,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _blocked.add({'name': name, 'id': id});
         }
       });
-      unawaited(_persistAndSync(syncCloud: false));
-
-      final docKey = _normKey(_accountName);
-      if (docKey.isNotEmpty) {
-        try {
-          await FirebaseFirestore.instance.runTransaction((tx) async {
-            final userRef = FirebaseFirestore.instance
-                .collection('elnaseh_usernames')
-                .doc(docKey);
-            final snap = await tx.get(userRef);
-            if (!snap.exists) return;
-            final blocked =
-                List<String>.from(snap.data()?['blockedUsers'] ?? []);
-            final nId = id.toUpperCase();
-            final nName = name.toLowerCase();
-            final alreadyIn = blocked.any((b) =>
-                (nId.isNotEmpty && b.toUpperCase() == nId) ||
-                (nName.isNotEmpty && b.toLowerCase() == nName));
-            if (!alreadyIn) {
-              if (nId.isNotEmpty) blocked.add(nId);
-              if (nName.isNotEmpty) blocked.add(nName);
-              tx.update(userRef, {
-                'blockedUsers': blocked,
-                'updatedAt': FieldValue.serverTimestamp(),
-              });
-            }
-          }).timeout(const Duration(seconds: 5));
-        } catch (e) {
-          debugPrint('block tx error: $e');
-        }
-      }
-
+      unawaited(_persistAndSync(syncCloud: true));
       _setLookupNotice('تم حظر $label');
     });
   }
@@ -1496,6 +1875,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _friends.add({
             'id': id,
             'name': displayName,
+            'photoUrl': '',
             'radarOpen': false,
             'friendAllowedMe': true,
             'friendBlockedMe': false,
@@ -1504,36 +1884,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           });
         }
       });
-      unawaited(_persistAndSync(syncCloud: false));
-
-      final docKey = _normKey(_accountName);
-      if (docKey.isNotEmpty) {
-        try {
-          await FirebaseFirestore.instance.runTransaction((tx) async {
-            final userRef = FirebaseFirestore.instance
-                .collection('elnaseh_usernames')
-                .doc(docKey);
-            final snap = await tx.get(userRef);
-            if (!snap.exists) return;
-            final blocked =
-                List<String>.from(snap.data()?['blockedUsers'] ?? []);
-            final nId = id.toUpperCase();
-            final nName = name.toLowerCase();
-            blocked.removeWhere((b) =>
-                (nId.isNotEmpty && b.toUpperCase() == nId) ||
-                (nName.isNotEmpty && b.toLowerCase() == nName));
-            tx.update(userRef, {
-              'blockedUsers': blocked,
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-          }).timeout(const Duration(seconds: 5));
-        } catch (e) {
-          debugPrint('unblock tx error: $e');
-        }
-      }
-
-      await _refreshPeerRadarStatuses();
       unawaited(_persistAndSync(syncCloud: true));
+      unawaited(_refreshPeerRadarStatuses());
       _setLookupNotice('تم فك الحظر عن ${name.isNotEmpty ? name : id}');
     });
   }
@@ -1542,7 +1894,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _runLocked('visibility', () async {
       if (!mounted) return;
       setState(() => _visibilityMode = mode);
-      await _persistAndSync();
+      await _persistAndSync(syncCloud: true);
       _setLookupNotice('تم تغيير وضع الظهور إلى: ${_visibilityLabel(mode)}');
     });
   }
@@ -1558,9 +1910,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Widget _buildAvatarBadge(String label, {Color borderColor = _accentCyan}) {
-    final clean = label.trim();
-    final initial = clean.isNotEmpty ? clean.characters.first : '?';
+  Widget _buildAccountAvatar({
+    required String label,
+    String? photoUrl,
+    double radius = 20,
+    Color borderColor = _accentCyan,
+  }) {
+    final cleanUrl = (photoUrl ?? '').trim();
+    final cleanLabel = label.trim();
+    final initial = cleanLabel.isNotEmpty ? cleanLabel.characters.first : '?';
     return Container(
       padding: const EdgeInsets.all(1.5),
       decoration: BoxDecoration(
@@ -1568,16 +1926,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         border: Border.all(color: borderColor.withOpacity(0.55), width: 1.2),
       ),
       child: CircleAvatar(
-        radius: 20,
+        radius: radius,
         backgroundColor: _accentBlue.withOpacity(0.22),
-        child: Text(
-          initial,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        backgroundImage: cleanUrl.isNotEmpty ? NetworkImage(cleanUrl) : null,
+        child: cleanUrl.isEmpty
+            ? Text(
+                initial,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              )
+            : null,
       ),
     );
   }
@@ -1634,7 +1995,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'الرادار والخصوصية • ${_visibilityLabel(_visibilityMode)}',
+                      _pendingQueueCount > 0
+                          ? 'الرادار • ${_visibilityLabel(_visibilityMode)} • بانتظار المزامنة ($_pendingQueueCount)'
+                          : 'الرادار والخصوصية • ${_visibilityLabel(_visibilityMode)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -1710,6 +2073,67 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildSearchSuggestionsBox() {
+    if (_addQuery.isEmpty || _searchSuggestions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      constraints: const BoxConstraints(maxHeight: 210),
+      decoration: BoxDecoration(
+        color: _surfaceDark,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _accentCyan.withOpacity(0.32)),
+      ),
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        itemCount: _searchSuggestions.length,
+        separatorBuilder: (_, __) =>
+            const Divider(height: 1, color: Colors.white10),
+        itemBuilder: (_, i) {
+          final acc = _searchSuggestions[i];
+          final name = (acc['name'] ?? '').toString();
+          final id = (acc['id'] ?? '').toString();
+          final photoUrl = (acc['photoUrl'] ?? '').toString();
+          final inFriends = acc['inFriends'] == true;
+          return ListTile(
+            dense: true,
+            leading: _buildAccountAvatar(
+              label: name.isNotEmpty ? name : id,
+              photoUrl: photoUrl,
+              radius: 17,
+            ),
+            title: Text(
+              name.isNotEmpty ? name : id,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: Text(
+              id.isNotEmpty ? id : 'حساب مؤكد',
+              style: const TextStyle(color: _accentCyan, fontSize: 11),
+            ),
+            trailing: inFriends
+                ? _buildMetricChip('صديق', _accentGreen)
+                : TextButton(
+                    onPressed: () => unawaited(_sendFriendRequestToAccount(acc)),
+                    child: const Text(
+                      'إرسال طلب',
+                      style: TextStyle(color: _accentBlue, fontSize: 11.5),
+                    ),
+                  ),
+            onTap: () => unawaited(_showFoundAccountDialog(acc)),
+          );
+        },
       ),
     );
   }
@@ -1815,7 +2239,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             : 'لا توجد حسابات مطابقة',
         subtitle: onlyRadarOpen
             ? 'فعّل السماح لصديق أو غيّر وضع الظهور إلى الجميع.'
-            : 'أرسل طلب صداقة من الحقل العلوي لبدء الربط.',
+            : 'ابحث عن حساب مؤكد من الحقل العلوي لإرسال طلب صداقة.',
         actionLabel: onlyRadarOpen ? 'إعدادات الرادار' : null,
         onAction: onlyRadarOpen
             ? () => setState(() => _radarSettingsExpanded = true)
@@ -1831,6 +2255,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final item = items[idx];
         final name = (item['name'] ?? '').toString();
         final id = (item['id'] ?? '').toString();
+        final photoUrl = (item['photoUrl'] ?? '').toString();
         final allowOn = item['radarOpen'] == true;
         final ddmOn = item['deadManSwitchEnabled'] == true;
         final msgCount =
@@ -1855,8 +2280,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             children: [
               Row(
                 children: [
-                  _buildAvatarBadge(
-                    name,
+                  _buildAccountAvatar(
+                    label: name,
+                    photoUrl: photoUrl,
                     borderColor: ddmOn ? _accentAmber : _accentCyan,
                   ),
                   const SizedBox(width: 10),
@@ -2039,6 +2465,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final req = items[idx];
         final name = (req['name'] ?? '').toString();
         final id = (req['id'] ?? '').toString();
+        final photoUrl = (req['photoUrl'] ?? '').toString();
 
         return Container(
           padding: const EdgeInsets.all(12),
@@ -2053,8 +2480,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
           child: Row(
             children: [
-              _buildAvatarBadge(
-                name,
+              _buildAccountAvatar(
+                label: name,
+                photoUrl: photoUrl,
                 borderColor: outgoingOnly ? Colors.white38 : _accentBlue,
               ),
               const SizedBox(width: 10),
@@ -2182,7 +2610,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
           child: Row(
             children: [
-              _buildAvatarBadge(label, borderColor: _accentRed),
+              _buildAccountAvatar(label: label, borderColor: _accentRed),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -2251,12 +2679,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           elevation: 0,
           actions: [
             IconButton(
-              tooltip: 'تحديث حالة الرادار',
+              tooltip: 'مزامنة وتحديث',
               icon: const Icon(Icons.refresh, color: _accentCyan),
               onPressed: () async {
                 setState(() => _loading = true);
+                await _syncOfflineQueue(silent: false);
                 await _refreshPeerRadarStatuses();
-                await _persistAndSync(syncCloud: false);
+                await _persistAndSync(syncCloud: true);
                 if (mounted) setState(() => _loading = false);
               },
             ),
@@ -2313,7 +2742,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                           const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: 'بحث في القائمة بالاسم أو المعرّف...',
+                        hintText: 'تصفية القائمة بالاسم أو المعرّف...',
                         hintStyle: const TextStyle(color: Colors.white38),
                         prefixIcon:
                             const Icon(Icons.search, color: Colors.white54),
@@ -2344,13 +2773,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                           child: TextField(
                             controller: _quickAddCtrl,
                             textInputAction: TextInputAction.search,
+                            onChanged: _onAddQueryChanged,
                             onSubmitted: (val) =>
                                 unawaited(_lookupAccountOnEnter(val)),
                             style: const TextStyle(
                                 color: Colors.white, fontSize: 13),
                             decoration: InputDecoration(
                               isDense: true,
-                              hintText: 'إرسال طلب صداقة (اسم أو معرّف)...',
+                              hintText: 'بحث عن حساب مؤكد (اسم أو معرّف)...',
                               hintStyle:
                                   const TextStyle(color: Colors.white38),
                               filled: true,
@@ -2394,6 +2824,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ],
                     ),
                   ),
+                  _buildSearchSuggestionsBox(),
                   if (_lookupBanner != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
@@ -2454,7 +2885,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 }
 
 // ============================================================
-// شاشة المحادثة
+// شاشة المحادثة (أونلاين + Mesh أوفلاين + طابور مزامنة)
 // ============================================================
 
 class _PeerChatScreen extends StatefulWidget {
@@ -2474,8 +2905,9 @@ class _PeerChatScreen extends StatefulWidget {
   final void Function(
           String threadKey, List> messages)
       onMessagesUpdated;
+  final void Function(Map<String, dynamic> op) onQueueCloudMessage;
   final void Function(String msg, {bool isError}) onNotice;
-  final Widget Function(String label) avatarBuilder;
+  final Widget Function({required String label}) avatarBuilder;
   final void Function(
     void Function(String threadKey, Map<String, dynamic> message)? cb,
   )? registerIncomingMeshCallback;
@@ -2495,6 +2927,7 @@ class _PeerChatScreen extends StatefulWidget {
     required this.initialLocalMessages,
     required this.isBlockedCheck,
     required this.onMessagesUpdated,
+    required this.onQueueCloudMessage,
     required this.onNotice,
     required this.avatarBuilder,
     this.registerIncomingMeshCallback,
@@ -2542,7 +2975,17 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
     }
     for (final m in b) {
       final k = _fingerprint(m);
-      if (!map.containsKey(k)) map[k] = Map<String, dynamic>.from(m);
+      final incoming = Map<String, dynamic>.from(m)..['pendingCloud'] = false;
+      if (!map.containsKey(k)) {
+        map[k] = incoming;
+      } else {
+        final existing = map[k]!;
+        existing['pendingCloud'] = false;
+        if ((existing['via'] ?? '').toString().isEmpty &&
+            (incoming['via'] ?? '').toString().isNotEmpty) {
+          existing['via'] = incoming['via'];
+        }
+      }
     }
     final list = map.values.toList();
     list.sort((x, y) => ((x['timestampMs'] ?? 0) as int)
@@ -2673,6 +3116,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
       'fromName': widget.accountName,
       'time': timeLabel,
       'timestampMs': nowMs,
+      'pendingCloud': true,
     };
 
     if (mounted) {
@@ -2715,22 +3159,35 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
           'timeLabel': timeLabel,
           'timestampMs': nowMs,
           'createdAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
+        }, SetOptions(merge: true)).timeout(const Duration(seconds: 4));
         cloudOk = true;
+        entry['pendingCloud'] = false;
       }
-    } catch (e) {
-      debugPrint('_PeerChatScreen send error: $e');
+    } catch (_) {
+      cloudOk = false;
     }
 
-    if (!cloudOk && !meshOk && _canUseCloud) {
-      widget.onNotice('تعذر إرسال الرسالة سحابياً، تم حفظها محلياً',
-          isError: true);
+    if (!cloudOk && _canUseCloud) {
+      widget.onQueueCloudMessage({
+        'type': 'chat_message',
+        'dedupeKey': 'msg_$messageId',
+        'threadId': _threadId,
+        'messageId': messageId,
+        'text': text,
+        'fromId': widget.accountId,
+        'fromName': widget.accountName,
+        'timeLabel': timeLabel,
+        'timestampMs': nowMs,
+      });
     }
 
-    if (meshOk || cloudOk) {
-      widget.onNotice(
-        'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}',
-      );
+    widget.onMessagesUpdated(widget.threadKey, _messages);
+    if (cloudOk) {
+      widget.onNotice('تم إرسال الرسالة سحابياً');
+    } else if (meshOk) {
+      widget.onNotice('تم الإرسال عبر Mesh محلياً وستُزامن سحابياً تلقائياً');
+    } else {
+      widget.onNotice('حُفظت الرسالة محلياً وستُرسل عند توفر الإنترنت');
     }
     if (mounted) setState(() => _sending = false);
   }
@@ -2755,7 +3212,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
           ),
           title: Row(
             children: [
-              widget.avatarBuilder(titleText),
+              widget.avatarBuilder(label: titleText),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -2829,6 +3286,8 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
                                   .toString()
                                   .toUpperCase() ==
                               widget.accountId.toUpperCase();
+                          final pending = m['pendingCloud'] == true;
+                          final viaMesh = (m['via'] ?? '') == 'mesh';
                           return Align(
                             alignment: fromMe
                                 ? Alignment.centerLeft
@@ -2864,12 +3323,35 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
                                     ),
                                   ),
                                   const SizedBox(height: 4),
-                                  Text(
-                                    (m['time'] ?? '').toString(),
-                                    style: const TextStyle(
-                                      color: Colors.white54,
-                                      fontSize: 10.5,
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        (m['time'] ?? '').toString(),
+                                        style: const TextStyle(
+                                          color: Colors.white54,
+                                          fontSize: 10.5,
+                                        ),
+                                      ),
+                                      if (fromMe && viaMesh) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Mesh',
+                                          style: TextStyle(
+                                            color: widget.accentCyan,
+                                            fontSize: 10,
+                                          ),
+                                        ),
+                                      ],
+                                      if (fromMe && pending) ...[
+                                        const SizedBox(width: 6),
+                                        const Icon(
+                                          Icons.schedule,
+                                          size: 11,
+                                          color: Colors.white54,
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ],
                               ),
