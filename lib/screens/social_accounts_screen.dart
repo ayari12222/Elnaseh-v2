@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
-// ✅ المسارات الصحيحة بناءً على هيكل المشروع الفعلي
 import '../services/freind_sync.dart';
 import '../services/friend_crypto_service.dart';
 import '../mesh/mesh_service.dart';
@@ -43,6 +45,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const Duration _requestMaxAge = Duration(days: 30);
   static const String _offlineQueueKey = 'elnaseh_offline_queue_v1';
   static const String _knownAccountsCacheKey = 'elnaseh_known_accounts_v1';
+
+  // ✅ إضافات جديدة
+  static const String _friendsEncryptedFile = 'elnaseh_friends.enc';
+  static const String _fileKeyStorageKey = 'elnaseh_friends_file_key_v1';
+  static const Duration _persistDebounceDuration = Duration(milliseconds: 500);
+  static const Duration _keyRotationNoticeCooldown = Duration(minutes: 5);
 
   static final RegExp _diacriticsRegex = RegExp(
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
@@ -87,27 +95,31 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _bannerTimer;
   Timer? _searchDebounce;
 
-  final List> _friends = [];
-  final List> _friendRequests = [];
-  final List> _blocked = [];
-  final Map<String, List>> _messagesByPeer = {};
-  final List> _offlineQueue = [];
+  // ✅ حقول debounce + key rotation
+  Timer? _persistDebounce;
+  bool _persistCloudPending = false;
+  final Map<String, DateTime> _keyRotationNotifiedAt = {};
+  final Map<String, void Function(String, Map<String, dynamic>)>
+      _meshCallbacksByThread = {};
+
+  final List<Map<String, dynamic>> _friends = [];
+  final List<Map<String, dynamic>> _friendRequests = [];
+  final List<Map<String, dynamic>> _blocked = [];
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
+  final List<Map<String, dynamic>> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List> _searchSuggestions = [];
+  final List<Map<String, dynamic>> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot>>? _requestsSub;
-  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
-  StreamSubscription<QuerySnapshot>>? _acceptsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  void Function(String threadKey, Map<String, dynamic> message)?
-      _onIncomingMeshForOpenChat;
-
-  List> get _incomingRequests =>
+  List<Map<String, dynamic>> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List> get _outgoingRequests =>
+  List<Map<String, dynamic>> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   @override
@@ -142,6 +154,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _bannerTimer?.cancel();
     _searchDebounce?.cancel();
+    _persistDebounce?.cancel(); // ✅ إلغاء debounce
     unawaited(_requestsSub?.cancel());
     unawaited(_incomingReqSub?.cancel());
     unawaited(_acceptsSub?.cancel());
@@ -150,6 +163,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchCtrl.dispose();
     _quickAddCtrl.dispose();
     super.dispose();
+  }
+
+  // ✅ debounce للـ persist
+  void _schedulePersist({bool syncCloud = false}) {
+    _persistCloudPending = _persistCloudPending || syncCloud;
+    _persistDebounce?.cancel();
+    _persistDebounce = Timer(_persistDebounceDuration, () {
+      final cloud = _persistCloudPending;
+      _persistCloudPending = false;
+      unawaited(_persistAndSync(syncCloud: cloud));
+    });
   }
 
   Future<bool> _hasInternetReachability() async {
@@ -215,7 +239,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       int synced = 0;
 
       try {
@@ -223,7 +247,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final cryptoSvc = FriendCryptoService.instance;
         await cryptoSvc.ensureInitialized();
 
-        for (final op in List>.from(_offlineQueue)) {
+        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -424,9 +448,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List> _mergeMessages(
-    List> primary,
-    List> secondary,
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -456,6 +480,47 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return list;
   }
 
+  // ✅ دالة حفظ آمن لمفاتيح القرين
+  Future<bool> _trySavePeerKeysSafely({
+    required String peerId,
+    required String x25519PubB64,
+    required String ed25519PubB64,
+    required String peerName,
+  }) async {
+    if (peerId.isEmpty || x25519PubB64.isEmpty || ed25519PubB64.isEmpty) {
+      return false;
+    }
+    final cryptoSvc = FriendCryptoService.instance;
+    await cryptoSvc.ensureInitialized();
+
+    try {
+      await cryptoSvc.savePeerKeys(
+        peerId: peerId,
+        x25519PubB64: x25519PubB64,
+        ed25519PubB64: ed25519PubB64,
+      );
+      return true;
+    } on StateError catch (e) {
+      if (e.message != 'KEY_CHANGED_MITM_WARNING') {
+        debugPrint('_trySavePeerKeysSafely unexpected: $e');
+        return false;
+      }
+      final now = DateTime.now();
+      final lastNotified = _keyRotationNotifiedAt[peerId];
+      if (lastNotified != null &&
+          now.difference(lastNotified) < _keyRotationNoticeCooldown) {
+        return false;
+      }
+      _keyRotationNotifiedAt[peerId] = now;
+      _setLookupNotice(
+        'تحذير أمني: تغيّر مفتاح ${peerName.isNotEmpty ? peerName : peerId} — قد يكون هناك اعتراض. لم يُقبل المفتاح الجديد.',
+        isError: true,
+        duration: const Duration(seconds: 8),
+      );
+      return false;
+    }
+  }
+
   void _startMeshChatListener() {
     unawaited(_meshChatSub?.cancel());
     _meshChatSub = FriendSyncService.instance.meshMessages.listen((msg) async {
@@ -482,12 +547,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             final cryptoSvc = FriendCryptoService.instance;
             await cryptoSvc.ensureInitialized();
             if (fromId.isNotEmpty && peerX.isNotEmpty) {
-              await cryptoSvc.savePeerKeys(
+              final saved = await _trySavePeerKeysSafely(
                 peerId: fromId,
                 x25519PubB64: peerX,
                 ed25519PubB64: peerEd,
-                allowSilentRotate: true,
+                peerName: fromName,
               );
+              if (!saved) {
+                debugPrint('[Mesh] rejected key from $fromId');
+                return;
+              }
             }
             final decrypted = await cryptoSvc.tryDecryptEnvelope(
               peerId: fromId,
@@ -525,9 +594,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       existing.add(entry);
       _messagesByPeer[tKey] = existing;
-      unawaited(_persistAndSync(syncCloud: false));
+      _schedulePersist(syncCloud: false);
 
-      final cb = _onIncomingMeshForOpenChat;
+      final cb = _meshCallbacksByThread[tKey];
       if (cb != null) {
         cb(tKey, entry);
       } else if (mounted) {
@@ -578,14 +647,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           sigB64: sig,
           expectedTargetKey: myId,
         );
-        if (!ok) continue;
+        if (!ok) {
+          debugPrint('[Accepts] invalid handshake from $peerId');
+          continue;
+        }
 
-        await cryptoSvc.savePeerKeys(
+        final saved = await _trySavePeerKeysSafely(
           peerId: peerId,
           x25519PubB64: peerX,
           ed25519PubB64: peerEd,
-          allowSilentRotate: true,
+          peerName: peerName,
         );
+        if (!saved) {
+          debugPrint('[Accepts] pinning rejected for $peerId');
+          continue;
+        }
 
         final existsFriend = _friends.any(
           (f) => (f['id'] ?? '').toString().toUpperCase() == peerId,
@@ -614,7 +690,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
             .compareTo(_normKey((b['name'] ?? '').toString())));
         setState(() {});
-        unawaited(_persistAndSync(syncCloud: true));
+        _schedulePersist(syncCloud: true);
       }
     }, onError: (Object e) {
       debugPrint('_startFriendAcceptsListener error: $e');
@@ -627,6 +703,78 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await dir.create(recursive: true);
     }
     return File('${dir.path}/elnaseh_friends.json');
+  }
+
+  // ✅ ملف أصدقاء مشفّر
+  Future<File> _friendsEncryptedFileHandle() async {
+    final dir = await getApplicationDocumentsDirectory();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return File('${dir.path}/$_friendsEncryptedFile');
+  }
+
+  Future<String> _getOrCreateFileKey() async {
+    const storage = FlutterSecureStorage();
+    try {
+      final existing = await storage.read(key: _fileKeyStorageKey);
+      if (existing != null && existing.isNotEmpty) return existing;
+    } catch (_) {}
+
+    final random = Random.secure();
+    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    final keyB64 = base64Encode(bytes);
+    try {
+      await storage.write(key: _fileKeyStorageKey, value: keyB64);
+    } catch (e) {
+      debugPrint('_getOrCreateFileKey storage write failed: $e');
+    }
+    return keyB64;
+  }
+
+  Future<void> _writeFriendsFileEncrypted(String jsonPayload) async {
+    final keyB64 = await _getOrCreateFileKey();
+    final key = SecretKey(base64Decode(keyB64));
+    final aes = AesGcm.with256bits();
+    final nonce = aes.newNonce();
+    final box = await aes.encrypt(
+      utf8.encode(jsonPayload),
+      secretKey: key,
+      nonce: nonce,
+    );
+    final file = await _friendsEncryptedFileHandle();
+    final blob = <String, dynamic>{
+      'v': 1,
+      'nonce': base64Encode(box.nonce),
+      'ct': base64Encode(box.cipherText),
+      'mac': base64Encode(box.mac.bytes),
+    };
+    await file.writeAsString(jsonEncode(blob), flush: true);
+  }
+
+  Future<String?> _readFriendsFileEncrypted() async {
+    try {
+      final file = await _friendsEncryptedFileHandle();
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      if ((decoded['v'] ?? 0) != 1) return null;
+      final keyB64 = await _getOrCreateFileKey();
+      final key = SecretKey(base64Decode(keyB64));
+      final aes = AesGcm.with256bits();
+      final box = SecretBox(
+        base64Decode(decoded['ct'].toString()),
+        nonce: base64Decode(decoded['nonce'].toString()),
+        mac: Mac(base64Decode(decoded['mac'].toString())),
+      );
+      final clear = await aes.decrypt(box, secretKey: key);
+      return utf8.decode(clear);
+    } catch (e) {
+      debugPrint('_readFriendsFileEncrypted error: $e');
+      return null;
+    }
   }
 
   String _normKey(String raw) {
@@ -931,11 +1079,26 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final Map<String, Map<String, dynamic>> merged = {};
       int ddmKept = 0;
 
-      final fFile = await _friendsJsonFile();
-      if (await fFile.exists()) {
-        final raw = await fFile.readAsString();
-        if (raw.trim().isNotEmpty) {
-          final decoded = jsonDecode(raw);
+      // ✅ قراءة الملف المشفّر مع fallback للقديم
+      String? rawFriendsJson = await _readFriendsFileEncrypted();
+
+      if (rawFriendsJson == null) {
+        try {
+          final legacy = await _friendsJsonFile();
+          if (await legacy.exists()) {
+            rawFriendsJson = await legacy.readAsString();
+            if ((rawFriendsJson ?? '').trim().isNotEmpty) {
+              debugPrint('[SocialAccounts] migrating legacy friends JSON');
+            }
+          }
+        } catch (e) {
+          debugPrint('_loadData legacy read error: $e');
+        }
+      }
+
+      if (rawFriendsJson != null && rawFriendsJson.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawFriendsJson);
           if (decoded is Iterable) {
             for (final item in decoded) {
               if (item is Map) {
@@ -972,6 +1135,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               }
             }
           }
+        } catch (e) {
+          debugPrint('_loadData friends json corrupt: $e');
         }
       }
 
@@ -1015,33 +1180,41 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final rawRequests = prefs.getString('elnaseh_friend_requests_v1');
       _friendRequests.clear();
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
-        final decodedReq = jsonDecode(rawRequests);
-        if (decodedReq is Iterable) {
-          for (final m in decodedReq) {
-            if (m is Map) {
-              final copy = Map<String, dynamic>.from(m);
-              copy['createdAtMs'] ??= DateTime.now().millisecondsSinceEpoch;
-              if (!_isExpiredRequest(copy)) {
-                _friendRequests.add(copy);
+        try {
+          final decodedReq = jsonDecode(rawRequests);
+          if (decodedReq is Iterable) {
+            for (final m in decodedReq) {
+              if (m is Map) {
+                final copy = Map<String, dynamic>.from(m);
+                copy['createdAtMs'] ??= DateTime.now().millisecondsSinceEpoch;
+                if (!_isExpiredRequest(copy)) {
+                  _friendRequests.add(copy);
+                }
               }
             }
           }
+        } catch (e) {
+          debugPrint('_loadData friend requests decode error: $e');
         }
       }
 
       final rawMessages = prefs.getString('elnaseh_peer_messages_v1');
       _messagesByPeer.clear();
       if (rawMessages != null && rawMessages.trim().isNotEmpty) {
-        final decodedMsgs = jsonDecode(rawMessages);
-        if (decodedMsgs is Map) {
-          decodedMsgs.forEach((k, v) {
-            if (v is Iterable) {
-              _messagesByPeer[k.toString()] = v
-                  .whereType()
-                  .map((item) => Map<String, dynamic>.from(item))
-                  .toList();
-            }
-          });
+        try {
+          final decodedMsgs = jsonDecode(rawMessages);
+          if (decodedMsgs is Map) {
+            decodedMsgs.forEach((k, v) {
+              if (v is Iterable) {
+                _messagesByPeer[k.toString()] = v
+                    .whereType<Map>()
+                    .map((item) => Map<String, dynamic>.from(item))
+                    .toList();
+              }
+            });
+          }
+        } catch (e) {
+          debugPrint('_loadData peer messages decode error: $e');
         }
       }
 
@@ -1092,13 +1265,33 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
         final peerX = (data['fromPubKeyX25519'] ?? '').toString().trim();
         final peerEd = (data['fromPubKeyEd25519'] ?? '').toString().trim();
+
         if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
-          await cryptoSvc.savePeerKeys(
+          final sig = (data['handshakeSig'] ?? '').toString().trim();
+          if (sig.isNotEmpty) {
+            final ok = await cryptoSvc.verifyHandshake(
+              fromId: fromId,
+              targetKey: docKey,
+              x25519PubB64: peerX,
+              ed25519PubB64: peerEd,
+              sigB64: sig,
+              expectedTargetKey: docKey,
+            );
+            if (!ok) {
+              debugPrint('[Incoming] bad handshake from $fromId, skipping');
+              continue;
+            }
+          }
+          final saved = await _trySavePeerKeysSafely(
             peerId: fromId,
             x25519PubB64: peerX,
             ed25519PubB64: peerEd,
-            allowSilentRotate: true,
+            peerName: fromName,
           );
+          if (!saved) {
+            debugPrint('[Incoming] pinning rejected for $fromId');
+            continue;
+          }
         }
 
         final exists = _friendRequests.any((r) =>
@@ -1106,6 +1299,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             (fromId.isNotEmpty &&
                 (r['id'] ?? '').toString().toUpperCase() == fromId));
         if (!exists) {
+          final createdAt = data['createdAt'];
+          final createdAtMs = createdAt is Timestamp
+              ? createdAt.millisecondsSinceEpoch
+              : DateTime.now().millisecondsSinceEpoch;
           _friendRequests.add({
             'id': fromId,
             'name': fromName,
@@ -1114,14 +1311,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             'fromPubKeyEd25519': peerEd,
             'handshakeSig': (data['handshakeSig'] ?? '').toString().trim(),
             'outgoing': false,
-            'createdAtMs': DateTime.now().millisecondsSinceEpoch,
+            'createdAtMs': createdAtMs,
           });
           changed = true;
         }
       }
       if (changed) {
         setState(() {});
-        unawaited(_persistAndSync(syncCloud: false));
+        _schedulePersist(syncCloud: false);
       }
     }, onError: (Object e) {
       debugPrint('_startIncomingRequestsListener error: $e');
@@ -1148,7 +1345,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1157,11 +1354,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
         final reqName = (req['name'] ?? '').toString().trim();
         final reqId = (req['id'] ?? '').toString().trim().toUpperCase();
-        final stillPending = activeTargetKeys.contains(_normKey(reqName));
+        final storedDocKey = _normKey((req['targetDocKey'] ?? '').toString());
+        final stillPending = storedDocKey.isNotEmpty
+            ? activeTargetKeys.contains(storedDocKey)
+            : activeTargetKeys.contains(_normKey(reqName));
         final hasPendingSendOp = _offlineQueue.any((op) =>
             (op['type'] ?? '') == 'friend_request_send' &&
             _normKey((op['targetDocKey'] ?? '').toString()) ==
-                _normKey(reqName));
+                (storedDocKey.isNotEmpty ? storedDocKey : _normKey(reqName)));
 
         if (!stillPending &&
             !hasPendingSendOp &&
@@ -1197,7 +1397,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
             .compareTo(_normKey((b['name'] ?? '').toString())));
         if (mounted) setState(() {});
-        unawaited(_persistAndSync(syncCloud: true));
+        _schedulePersist(syncCloud: true);
       }
     }, onError: (Object e) {
       debugPrint('_startOutgoingRequestsListener error: $e');
@@ -1231,7 +1431,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setString(
           'elnaseh_peer_messages_v1', jsonEncode(_messagesByPeer));
 
-      final fFile = await _friendsJsonFile();
+      // ✅ ملف أصدقاء مشفّر
       final jsonList = _friends
           .map((e) => {
                 'id': e['id'],
@@ -1245,7 +1445,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 'blocked': false,
               })
           .toList();
-      await fFile.writeAsString(jsonEncode(jsonList), flush: true);
+      await _writeFriendsFileEncrypted(jsonEncode(jsonList));
+
+      // حذف الملف القديم بعد ترقية ناجحة
+      try {
+        final legacy = await _friendsJsonFile();
+        if (await legacy.exists()) await legacy.delete();
+      } catch (_) {}
 
       final syncSvc = FriendSyncService.instance;
       if (_accountId.isNotEmpty || _accountName.isNotEmpty) {
@@ -1288,7 +1494,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<List>> _searchVerifiedAccounts(
+  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -1456,6 +1662,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     required String peerName,
     required String peerId,
   }) async {
+    if (!mounted) return; // ✅
     final cleanName = peerName.trim();
     final cleanId = peerId.trim().toUpperCase();
     if (_isBlockedLocally(cleanName, cleanId)) {
@@ -1480,16 +1687,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           accentRed: _accentRed,
           threadKey: tKey,
           initialLocalMessages:
-              List>.from(_messagesByPeer[tKey] ?? const []),
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List>.from(updatedMessages),
+              List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
-            unawaited(_persistAndSync(syncCloud: false));
+            _schedulePersist(syncCloud: false);
           },
           onQueueCloudMessage: (op) => unawaited(_enqueueOfflineOp(op)),
           onNotice: (msg, {bool isError = false}) {
@@ -1498,16 +1705,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           avatarBuilder: ({required String label}) =>
               _buildAccountAvatar(label: label),
           registerIncomingMeshCallback: (cb) {
-            _onIncomingMeshForOpenChat = cb;
+            if (cb == null) {
+              _meshCallbacksByThread.remove(tKey);
+            } else {
+              _meshCallbacksByThread[tKey] = cb;
+            }
           },
         ),
       ),
     );
-    _onIncomingMeshForOpenChat = null;
+    _meshCallbacksByThread.remove(tKey);
     if (mounted) setState(() {});
   }
 
   Future<void> _showFoundAccountDialog(Map<String, dynamic> found) async {
+    if (!mounted) return;
     final name = (found['name'] ?? '').toString().trim();
     final id = (found['id'] ?? '').toString().trim().toUpperCase();
     final photoUrl = (found['photoUrl'] ?? '').toString().trim();
@@ -1565,7 +1777,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
+              onPressed: () {
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
               child: const Text(
                 'إغلاق',
                 style: TextStyle(color: Colors.white54),
@@ -1573,7 +1787,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             ),
             TextButton(
               onPressed: () async {
-                Navigator.pop(ctx);
+                if (ctx.mounted) Navigator.pop(ctx);
                 await _openPeerChatSheet(peerName: name, peerId: id);
               },
               child: const Text(
@@ -1585,7 +1799,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
                 onPressed: () async {
-                  Navigator.pop(ctx);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   await _sendFriendRequestToAccount(found);
                 },
                 child: const Text(
@@ -1619,6 +1833,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     if (results.isEmpty) {
       final online = await _hasInternetReachability();
+      if (!mounted) return;
       _setLookupNotice(
         online
             ? 'الحساب غير موجود على التطبيق'
@@ -1631,6 +1846,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final found = results.first;
     final foundName = (found['name'] ?? raw).toString();
     final foundId = (found['id'] ?? '').toString();
+    if (!mounted) return;
     _setLookupNotice(
       foundId.isNotEmpty
           ? 'تم العثور على الحساب: $foundName ($foundId)'
@@ -1641,6 +1857,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _sendFriendRequestToAccount(Map<String, dynamic> found) async {
+    if (!mounted) return;
     final resolvedName = (found['name'] ?? '').toString().trim();
     final resolvedId = (found['id'] ?? '').toString().trim().toUpperCase();
     final photoUrl = (found['photoUrl'] ?? '').toString().trim();
@@ -1679,6 +1896,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         : '';
 
     final online = await _hasInternetReachability();
+    if (!mounted) return;
     bool sentCloud = false;
     if (targetDocKey.isNotEmpty && _accountId.isNotEmpty && online) {
       try {
@@ -1714,11 +1932,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       });
     }
 
+    if (!mounted) return;
     setState(() {
       _friendRequests.add({
         'id': resolvedId,
         'name': resolvedName,
         'photoUrl': photoUrl,
+        'targetDocKey': targetDocKey, // ✅
         'outgoing': true,
         'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
@@ -1727,7 +1947,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _tabController.animateTo(3);
     });
     _quickAddCtrl.clear();
-    await _persistAndSync(syncCloud: false);
+    _schedulePersist(syncCloud: false);
     _setLookupNotice(
       sentCloud
           ? 'تم إرسال طلب صداقة إلى $resolvedName'
@@ -1762,6 +1982,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     if (results.isEmpty) {
       final online = await _hasInternetReachability();
+      if (!mounted) return;
       _setLookupNotice(
         online
             ? 'الحساب غير موجود على التطبيق'
@@ -1832,22 +2053,43 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
+      // ✅ تحقق صارم من المصافحة
       if (id.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
-        if (handshakeSig.isNotEmpty) {
-          await cryptoSvc.verifyHandshake(
-            fromId: id,
-            targetKey: myDocKey,
-            x25519PubB64: peerX,
-            ed25519PubB64: peerEd,
-            sigB64: handshakeSig,
+        if (handshakeSig.isEmpty) {
+          _setLookupNotice(
+            'لا يمكن قبول الطلب: توقيع المصافحة مفقود',
+            isError: true,
           );
+          return;
         }
-        await cryptoSvc.savePeerKeys(
+        final ok = await cryptoSvc.verifyHandshake(
+          fromId: id,
+          targetKey: myDocKey,
+          x25519PubB64: peerX,
+          ed25519PubB64: peerEd,
+          sigB64: handshakeSig,
+          expectedTargetKey: myDocKey,
+        );
+        if (!ok) {
+          _setLookupNotice(
+            'فشل التحقق من توقيع الطلب — قد يكون الطلب مزوّرًا',
+            isError: true,
+          );
+          return;
+        }
+        final saved = await _trySavePeerKeysSafely(
           peerId: id,
           x25519PubB64: peerX,
           ed25519PubB64: peerEd,
-          allowSilentRotate: true,
+          peerName: name,
         );
+        if (!saved) {
+          _setLookupNotice(
+            'تم رفض المفتاح — قد يكون هناك اعتراض على الاتصال',
+            isError: true,
+          );
+          return;
+        }
       }
 
       if (id.isNotEmpty && _accountId.isNotEmpty) {
@@ -1899,7 +2141,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .compareTo(_normKey((b['name'] ?? '').toString())));
         }
       });
-      unawaited(_persistAndSync(syncCloud: true));
+      _schedulePersist(syncCloud: true);
       _setLookupNotice('تمت إضافة $name إلى الأصدقاء');
     });
   }
@@ -1959,7 +2201,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       setState(() {
         _friendRequests.remove(req);
       });
-      unawaited(_persistAndSync(syncCloud: false));
+      _schedulePersist(syncCloud: false);
       _setLookupNotice(outgoing ? 'تم إلغاء الطلب الصادر' : 'تم رفض الطلب');
     });
   }
@@ -2026,7 +2268,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       setState(() {
         bound['deadManSwitchEnabled'] = !currentlyOn;
       });
-      unawaited(_persistAndSync(syncCloud: false));
+      _schedulePersist(syncCloud: false);
 
       final docKey = _normKey(_accountName);
       if (docKey.isNotEmpty) {
@@ -2094,7 +2336,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _blocked.add({'name': name, 'id': id});
         }
       });
-      unawaited(_persistAndSync(syncCloud: true));
+      _schedulePersist(syncCloud: true);
       _setLookupNotice('تم حظر $label');
     });
   }
@@ -2131,7 +2373,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           });
         }
       });
-      unawaited(_persistAndSync(syncCloud: true));
+      _schedulePersist(syncCloud: true);
       unawaited(_refreshPeerRadarStatuses());
       _setLookupNotice('تم فك الحظر عن ${name.isNotEmpty ? name : id}');
     });
@@ -2372,7 +2614,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             trailing: inFriends
                 ? _buildMetricChip('صديق', _accentGreen)
                 : TextButton(
-                    onPressed: () => unawaited(_sendFriendRequestToAccount(acc)),
+                    onPressed: () =>
+                        unawaited(_sendFriendRequestToAccount(acc)),
                     child: const Text(
                       'إرسال طلب',
                       style: TextStyle(color: _accentBlue, fontSize: 11.5),
@@ -3068,36 +3311,41 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   if (_lookupBanner != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-                      child: GestureDetector(
-                        onTap: () {
-                          _bannerTimer?.cancel();
-                          if (mounted) setState(() => _lookupBanner = null);
-                        },
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: (_lookupBannerError ? _accentRed : _accentGreen)
-                                .withOpacity(0.14),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () {
+                            _bannerTimer?.cancel();
+                            if (mounted) setState(() => _lookupBanner = null);
+                          },
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
                               color: (_lookupBannerError
                                       ? _accentRed
                                       : _accentGreen)
-                                  .withOpacity(0.42),
+                                  .withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: (_lookupBannerError
+                                        ? _accentRed
+                                        : _accentGreen)
+                                    .withOpacity(0.42),
+                              ),
                             ),
-                          ),
-                          child: Text(
-                            _lookupBanner!,
-                            style: TextStyle(
-                              color: _lookupBannerError
-                                  ? _accentRed
-                                  : _accentGreen,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                            child: Text(
+                              _lookupBanner!,
+                              style: TextStyle(
+                                color: _lookupBannerError
+                                    ? _accentRed
+                                    : _accentGreen,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ),
@@ -3117,619 +3365,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   ),
                 ],
               ),
-      ),
-    );
-  }
-}
-
-class _PeerChatScreen extends StatefulWidget {
-  final String accountId;
-  final String accountName;
-  final String peerName;
-  final String peerId;
-  final Color bgDark;
-  final Color surfaceDark;
-  final Color cardDark;
-  final Color accentBlue;
-  final Color accentCyan;
-  final Color accentRed;
-  final String threadKey;
-  final List> initialLocalMessages;
-  final bool Function() isBlockedCheck;
-  final void Function(String threadKey, List> messages)
-      onMessagesUpdated;
-  final void Function(Map<String, dynamic> op) onQueueCloudMessage;
-  final void Function(String msg, {bool isError}) onNotice;
-  final Widget Function({required String label}) avatarBuilder;
-  final void Function(
-    void Function(String threadKey, Map<String, dynamic> message)? cb,
-  )? registerIncomingMeshCallback;
-
-  const _PeerChatScreen({
-    required this.accountId,
-    required this.accountName,
-    required this.peerName,
-    required this.peerId,
-    required this.bgDark,
-    required this.surfaceDark,
-    required this.cardDark,
-    required this.accentBlue,
-    required this.accentCyan,
-    required this.accentRed,
-    required this.threadKey,
-    required this.initialLocalMessages,
-    required this.isBlockedCheck,
-    required this.onMessagesUpdated,
-    required this.onQueueCloudMessage,
-    required this.onNotice,
-    required this.avatarBuilder,
-    this.registerIncomingMeshCallback,
-  });
-
-  @override
-  State<_PeerChatScreen> createState() => _PeerChatScreenState();
-}
-
-class _PeerChatScreenState extends State<_PeerChatScreen>
-    with WidgetsBindingObserver {
-  final TextEditingController _inputCtrl = TextEditingController();
-  final ScrollController _scrollCtrl = ScrollController();
-  final List> _messages = [];
-  StreamSubscription<QuerySnapshot>>? _chatSub;
-  bool _sending = false;
-  bool _startingStream = false;
-  static const _uuid = Uuid();
-
-  bool get _canUseCloud =>
-      widget.peerId.trim().isNotEmpty && widget.accountId.trim().isNotEmpty;
-
-  String get _threadId {
-    final pair = [
-      widget.accountId.trim().toUpperCase(),
-      widget.peerId.trim().toUpperCase(),
-    ]..sort();
-    return pair.join('_');
-  }
-
-  String _fingerprint(Map<String, dynamic> m) {
-    final id = (m['id'] ?? '').toString().trim();
-    if (id.isNotEmpty) return 'id:$id';
-    final f = (m['fromId'] ?? '').toString().toUpperCase();
-    final t = (m['text'] ?? '').toString().trim();
-    final ts = (m['timestampMs'] ?? '').toString();
-    return 'fb:$f|$t|$ts';
-  }
-
-  List> _merge(
-    List> a,
-    List> b,
-  ) {
-    final map = <String, Map<String, dynamic>>{};
-    for (final m in a) {
-      map[_fingerprint(m)] = Map<String, dynamic>.from(m);
-    }
-    for (final m in b) {
-      final k = _fingerprint(m);
-      final incoming = Map<String, dynamic>.from(m)..['pendingCloud'] = false;
-      if (!map.containsKey(k)) {
-        map[k] = incoming;
-      } else {
-        final existing = map[k]!;
-        existing['pendingCloud'] = false;
-        if ((existing['via'] ?? '').toString().isEmpty &&
-            (incoming['via'] ?? '').toString().isNotEmpty) {
-          existing['via'] = incoming['via'];
-        }
-      }
-    }
-    final list = map.values.toList();
-    list.sort((x, y) => ((x['timestampMs'] ?? 0) as int)
-        .compareTo((y['timestampMs'] ?? 0) as int));
-    return list;
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _messages.addAll(widget.initialLocalMessages);
-    widget.registerIncomingMeshCallback?.call((threadKey, msg) {
-      if (!mounted) return;
-      final matchesPeer = threadKey == widget.threadKey ||
-          (widget.peerId.isNotEmpty &&
-              (msg['fromId'] ?? '').toString().toUpperCase() ==
-                  widget.peerId.toUpperCase());
-      if (!matchesPeer) return;
-      final incomingId = (msg['id'] ?? '').toString().trim();
-      if (incomingId.isNotEmpty &&
-          _messages.any((m) => (m['id'] ?? '').toString() == incomingId)) {
-        return;
-      }
-      setState(() {
-        _messages.add(msg);
-      });
-      widget.onMessagesUpdated(widget.threadKey, _messages);
-      _scrollToBottom();
-    });
-    unawaited(FriendCryptoService.instance.ensureInitialized());
-    _startChatStream();
-    _scrollToBottom();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      unawaited(_chatSub?.cancel());
-      _chatSub = null;
-    } else if (state == AppLifecycleState.resumed) {
-      if (_chatSub == null && _canUseCloud && !_startingStream) {
-        _startChatStream();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.registerIncomingMeshCallback?.call(null);
-    WidgetsBinding.instance.removeObserver(this);
-    unawaited(_chatSub?.cancel());
-    _inputCtrl.dispose();
-    _scrollCtrl.dispose();
-    super.dispose();
-  }
-
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
-  void _startChatStream() {
-    if (!_canUseCloud || _startingStream) return;
-    _startingStream = true;
-    unawaited(_chatSub?.cancel());
-    _chatSub = FirebaseFirestore.instance
-        .collection('elnaseh_chats')
-        .doc(_threadId)
-        .collection('messages')
-        .orderBy('createdAt', descending: false)
-        .snapshots()
-        .listen((snap) async {
-      if (!mounted) return;
-      final cryptoSvc = FriendCryptoService.instance;
-      await cryptoSvc.ensureInitialized();
-
-      final cloudMessages = >[];
-      for (final d in snap.docs) {
-        final m = d.data();
-        final fromId = (m['fromId'] ?? '').toString().trim().toUpperCase();
-        final peerX = (m['senderX25519'] ?? '').toString().trim();
-        final peerEd = (m['senderEdPub'] ?? '').toString().trim();
-        if (fromId.isNotEmpty && peerX.isNotEmpty) {
-          await cryptoSvc.savePeerKeys(
-            peerId: fromId,
-            x25519PubB64: peerX,
-            ed25519PubB64: peerEd,
-            allowSilentRotate: true,
-          );
-        }
-
-        final v = (m['v'] ?? 1) as int;
-        String plainText;
-        if (v == 2 || v == 3) {
-          final decrypted = await cryptoSvc.decryptFromPeer(
-            peerId: widget.peerId.isNotEmpty ? widget.peerId : fromId,
-            doc: {
-              ...m,
-              'timestampMs': m['timestampMs'] ?? 0,
-            },
-            threadId: _threadId,
-            messageId: d.id,
-          );
-          if (decrypted == null) continue;
-          plainText = decrypted;
-        } else {
-          plainText = (m['text'] ?? '').toString();
-        }
-
-        cloudMessages.add({
-          'id': d.id,
-          'text': plainText,
-          'fromId': fromId,
-          'fromName': (m['fromName'] ?? '').toString(),
-          'time': (m['timeLabel'] ?? '').toString(),
-          'timestampMs': m['timestampMs'] ?? 0,
-        });
-      }
-      final merged = _merge(_messages, cloudMessages);
-      _startingStream = false;
-      if (!mounted) return;
-      setState(() {
-        _messages
-          ..clear()
-          ..addAll(merged);
-      });
-      widget.onMessagesUpdated(widget.threadKey, _messages);
-      _scrollToBottom();
-    }, onError: (Object e) {
-      _startingStream = false;
-      debugPrint('_PeerChatScreen stream error: $e');
-    });
-  }
-
-  Future<void> _sendNow() async {
-    if (_sending) return;
-    final text = _inputCtrl.text.trim();
-    if (text.isEmpty) return;
-
-    if (widget.isBlockedCheck()) {
-      widget.onNotice('المراسلة متوقفة بسبب الحظر المتبادل', isError: true);
-      if (mounted) setState(() {});
-      return;
-    }
-
-    setState(() => _sending = true);
-    final messageId = _uuid.v4();
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final timeLabel = TimeOfDay.now().format(context);
-    final entry = <String, dynamic>{
-      'id': messageId,
-      'text': text,
-      'fromId': widget.accountId,
-      'fromName': widget.accountName,
-      'time': timeLabel,
-      'timestampMs': nowMs,
-      'pendingCloud': true,
-    };
-
-    if (mounted) {
-      setState(() => _messages.add(entry));
-    }
-    widget.onMessagesUpdated(widget.threadKey, _messages);
-    _scrollToBottom();
-    _inputCtrl.clear();
-
-    final cryptoSvc = FriendCryptoService.instance;
-    await cryptoSvc.ensureInitialized();
-
-    Map<String, dynamic> payloadFields;
-    String meshText;
-
-    if (cryptoSvc.hasPeerSessionKey(widget.peerId)) {
-      final enc = await cryptoSvc.encryptForPeer(
-        peerId: widget.peerId,
-        plaintext: text,
-        threadId: _threadId,
-        messageId: messageId,
-        timestampMs: nowMs,
-      );
-      payloadFields = {
-        ...enc,
-        'fromId': widget.accountId,
-        'fromName': widget.accountName,
-        'timeLabel': timeLabel,
-      };
-      meshText = jsonEncode(payloadFields);
-    } else {
-      payloadFields = {
-        'v': 1,
-        'text': text,
-        'fromId': widget.accountId,
-        'fromName': widget.accountName,
-        'senderX25519': cryptoSvc.myX25519PublicKeyB64,
-        'senderEd25519': cryptoSvc.myEd25519PublicKeyB64,
-        'timeLabel': timeLabel,
-        'timestampMs': nowMs,
-      };
-      meshText = text;
-    }
-
-    bool meshOk = false;
-    try {
-      if (widget.accountId.isNotEmpty || widget.accountName.isNotEmpty) {
-        FriendSyncService.instance.updateAccountIdentity(
-          accountId: widget.accountId,
-          accountName: widget.accountName,
-        );
-      }
-      meshOk = await FriendSyncService.instance.sendMeshMessage(
-        peerId: widget.peerId,
-        peerName: widget.peerName,
-        text: meshText,
-      );
-      if (meshOk) entry['via'] = 'mesh';
-    } catch (e) {
-      debugPrint('_PeerChatScreen mesh send error: $e');
-    }
-
-    bool cloudOk = false;
-    try {
-      if (_canUseCloud) {
-        await FirebaseFirestore.instance
-            .collection('elnaseh_chats')
-            .doc(_threadId)
-            .collection('messages')
-            .doc(messageId)
-            .set({
-          ...payloadFields,
-          'createdAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true)).timeout(const Duration(seconds: 4));
-        cloudOk = true;
-        entry['pendingCloud'] = false;
-      }
-    } catch (_) {
-      cloudOk = false;
-    }
-
-    if (!cloudOk && _canUseCloud) {
-      widget.onQueueCloudMessage({
-        'type': 'chat_message',
-        'dedupeKey': 'msg_$messageId',
-        'threadId': _threadId,
-        'messageId': messageId,
-        ...payloadFields,
-      });
-    }
-
-    widget.onMessagesUpdated(widget.threadKey, _messages);
-    if (cloudOk) {
-      widget.onNotice('تم إرسال الرسالة سحابياً', isError: false);
-    } else if (meshOk) {
-      widget.onNotice(
-        'تم الإرسال عبر Mesh محلياً وستُزامن سحابياً تلقائياً',
-        isError: false,
-      );
-    } else {
-      widget.onNotice(
-        'حُفظت الرسالة محلياً وستُرسل عند توفر الإنترنت',
-        isError: false,
-      );
-    }
-    if (mounted) setState(() => _sending = false);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final blockedNow = widget.isBlockedCheck();
-    final titleText =
-        widget.peerName.isNotEmpty ? widget.peerName : widget.peerId;
-
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        backgroundColor: widget.bgDark,
-        resizeToAvoidBottomInset: true,
-        appBar: AppBar(
-          backgroundColor: widget.surfaceDark,
-          elevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_forward, color: Colors.white),
-            onPressed: () => Navigator.pop(context),
-          ),
-          title: Row(
-            children: [
-              widget.avatarBuilder(label: titleText),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      titleText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (widget.peerId.isNotEmpty)
-                      Text(
-                        widget.peerId,
-                        style: TextStyle(
-                          color: widget.accentCyan,
-                          fontSize: 11,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        body: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              if (blockedNow)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  color: widget.accentRed.withOpacity(0.18),
-                  child: Text(
-                    'المراسلة متوقفة بسبب الحظر المتبادل',
-                    style: TextStyle(
-                      color: widget.accentRed,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              Expanded(
-                child: _messages.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'لا توجد رسائل سابقة مع هذا الحساب',
-                          style: TextStyle(
-                            color: Colors.white38,
-                            fontSize: 13,
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
-                        itemCount: _messages.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (_, idx) {
-                          final m = _messages[idx];
-                          final fromMe = (m['fromId'] ?? '')
-                                  .toString()
-                                  .toUpperCase() ==
-                              widget.accountId.toUpperCase();
-                          final pending = m['pendingCloud'] == true;
-                          final viaMesh = (m['via'] ?? '') == 'mesh';
-                          return Align(
-                            alignment: fromMe
-                                ? Alignment.centerLeft
-                                : Alignment.centerRight,
-                            child: Container(
-                              constraints: BoxConstraints(
-                                maxWidth:
-                                    MediaQuery.of(context).size.width * 0.78,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 9,
-                              ),
-                              decoration: BoxDecoration(
-                                color: fromMe
-                                    ? widget.accentBlue.withOpacity(0.26)
-                                    : widget.cardDark,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: fromMe
-                                      ? widget.accentBlue.withOpacity(0.45)
-                                      : Colors.white12,
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    (m['text'] ?? '').toString(),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13.5,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        (m['time'] ?? '').toString(),
-                                        style: const TextStyle(
-                                          color: Colors.white54,
-                                          fontSize: 10.5,
-                                        ),
-                                      ),
-                                      if (fromMe && viaMesh) ...[
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          'Mesh',
-                                          style: TextStyle(
-                                            color: widget.accentCyan,
-                                            fontSize: 10,
-                                          ),
-                                        ),
-                                      ],
-                                      if (fromMe && pending) ...[
-                                        const SizedBox(width: 6),
-                                        const Icon(
-                                          Icons.schedule,
-                                          size: 11,
-                                          color: Colors.white54,
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              Container(
-                color: widget.surfaceDark,
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _inputCtrl,
-                        enabled: !blockedNow && !_sending,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => unawaited(_sendNow()),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText:
-                              blockedNow ? 'المراسلة متوقفة' : 'اكتب رسالتك...',
-                          hintStyle: const TextStyle(color: Colors.white38),
-                          filled: true,
-                          fillColor: widget.cardDark,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: widget.accentBlue,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      onPressed: (blockedNow || _sending)
-                          ? null
-                          : () => unawaited(_sendNow()),
-                      child: _sending
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Text(
-                              'إرسال',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
