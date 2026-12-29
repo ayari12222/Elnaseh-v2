@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -137,17 +138,26 @@ class FriendCryptoService {
     required String peerId,
     required String x25519PubB64,
     required String ed25519PubB64,
+    bool allowSilentRotate = true,
   }) async {
     await ensureInitialized();
     final id = peerId.trim().toUpperCase();
     if (id.isEmpty || x25519PubB64.isEmpty) return;
 
     final existing = _peerKeysCache[id];
-    if (existing != null &&
+    if (!allowSilentRotate &&
+        existing != null &&
         (existing['ed25519'] ?? '').isNotEmpty &&
         ed25519PubB64.isNotEmpty &&
         existing['ed25519'] != ed25519PubB64) {
       throw StateError('KEY_CHANGED_MITM_WARNING');
+    }
+
+    if (existing != null &&
+        (existing['ed25519'] ?? '').isNotEmpty &&
+        ed25519PubB64.isNotEmpty &&
+        existing['ed25519'] != ed25519PubB64) {
+      debugPrint('[FriendCryptoService] Silent key rotation for $id');
     }
 
     _peerKeysCache[id] = {
@@ -237,6 +247,7 @@ class FriendCryptoService {
       'mac': macB64,
       'sig': base64Encode(sig.bytes),
       'senderEdPub': myEd25519PublicKeyB64,
+      'senderX25519': myX25519PublicKeyB64,
     };
   }
 
@@ -290,5 +301,21 @@ class FriendCryptoService {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<String?> tryDecryptEnvelope({
+    required String peerId,
+    required Map<String, dynamic> envelope,
+  }) async {
+    if ((envelope['v'] ?? 1) != 2) return null;
+    final threadId = (envelope['threadId'] ?? '').toString();
+    final messageId = (envelope['messageId'] ?? '').toString();
+    if (threadId.isEmpty || messageId.isEmpty) return null;
+    return decryptFromPeer(
+      peerId: peerId,
+      doc: envelope,
+      threadId: threadId,
+      messageId: messageId,
+    );
   }
 }
