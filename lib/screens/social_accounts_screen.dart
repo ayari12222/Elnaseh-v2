@@ -11,7 +11,6 @@ import 'package:uuid/uuid.dart';
 // ✅ المسارات الصحيحة بناءً على هيكل المشروع الفعلي
 import '../services/freind_sync.dart';
 import '../mesh/mesh_service.dart';
-import '../models/friend.dart';
 
 class SocialAccountsScreen extends StatefulWidget {
   final String? initialAccountId;
@@ -709,7 +708,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _visibilityMode =
           (prefs.getString('radarVisibilityMode') ?? 'all').trim();
 
-      // تحميل كاش الحسابات المؤكدة
       _knownAccountsCache.clear();
       final rawCache = prefs.getString(_knownAccountsCacheKey);
       if (rawCache != null && rawCache.trim().isNotEmpty) {
@@ -726,7 +724,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (_) {}
       }
 
-      // تحميل قائمة الانتظار المحلية (أوفلاين)
       _offlineQueue.clear();
       final rawQueue = prefs.getString(_offlineQueueKey);
       if (rawQueue != null && rawQueue.trim().isNotEmpty) {
@@ -1116,7 +1113,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  /// محرك بحث يبحث في الأصدقاء + الكاش المؤكد + Firestore (ويمنع الحسابات الوهمية)
   Future<List>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
@@ -1384,9 +1380,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             ],
           ),
           content: Text(
-            inFriends
-                ? 'حساب مؤكد ضمن قائمة الأصدقاء'
-                : 'حساب مؤكد على التطبيق',
+            inFriends ? 'حساب مؤكد ضمن قائمة الأصدقاء' : 'حساب مؤكد على التطبيق',
             style: const TextStyle(
               color: _accentGreen,
               fontSize: 12.5,
@@ -1789,8 +1783,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 .doc(docKey);
             final snap = await tx.get(userRef);
             if (!snap.exists) return;
-            final ddm =
-                List<String>.from(snap.data()?['ddmFriendIds'] ?? []);
+            final ddm = List<String>.from(snap.data()?['ddmFriendIds'] ?? []);
             if (!currentlyOn) {
               if (!ddm.contains(id)) ddm.add(id);
             } else {
@@ -2415,8 +2408,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ),
                     ),
                     onPressed: () => unawaited(_blockFriend(item)),
-                    icon:
-                        const Icon(Icons.block, size: 15, color: _accentRed),
+                    icon: const Icon(Icons.block, size: 15, color: _accentRed),
                     label: const Text(
                       'حظر',
                       style: TextStyle(
@@ -2448,9 +2440,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (items.isEmpty) {
       return _buildEmptyState(
         icon: outgoingOnly ? Icons.outbox_outlined : Icons.move_to_inbox,
-        title: outgoingOnly
-            ? 'لا توجد طلبات صادرة'
-            : 'لا توجد طلبات واردة',
+        title: outgoingOnly ? 'لا توجد طلبات صادرة' : 'لا توجد طلبات واردة',
         subtitle: outgoingOnly
             ? 'الطلبات التي ترسلها تظهر هنا حتى يتم قبولها أو إلغاؤها.'
             : 'الطلبات الواردة من الحسابات الأخرى ستظهر هنا.',
@@ -2663,8 +2653,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final openCount =
-        _friends.where((f) => _isFriendRadarOpenForMe(f)).length;
+    final openCount = _friends.where((f) => _isFriendRadarOpenForMe(f)).length;
     final incomingCount = _incomingRequests.length;
     final outgoingCount = _outgoingRequests.length;
     final ddmCount = _countActiveDdm();
@@ -2728,8 +2717,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           ),
         ),
         body: _loading
-            ? const Center(
-                child: CircularProgressIndicator(color: _accentCyan))
+            ? const Center(child: CircularProgressIndicator(color: _accentCyan))
             : Column(
                 children: [
                   _buildRadarPanel(ddmCount, sosCount),
@@ -2738,8 +2726,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     child: TextField(
                       controller: _searchCtrl,
                       onChanged: (v) => setState(() => _searchQuery = v),
-                      style:
-                          const TextStyle(color: Colors.white, fontSize: 13),
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
                         isDense: true,
                         hintText: 'تصفية القائمة بالاسم أو المعرّف...',
@@ -2781,8 +2768,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                             decoration: InputDecoration(
                               isDense: true,
                               hintText: 'بحث عن حساب مؤكد (اسم أو معرّف)...',
-                              hintStyle:
-                                  const TextStyle(color: Colors.white38),
+                              hintStyle: const TextStyle(color: Colors.white38),
                               filled: true,
                               fillColor: _cardDark,
                               border: OutlineInputBorder(
@@ -2840,9 +2826,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                             vertical: 8,
                           ),
                           decoration: BoxDecoration(
-                            color: (_lookupBannerError
-                                    ? _accentRed
-                                    : _accentGreen)
+                            color: (_lookupBannerError ? _accentRed : _accentGreen)
                                 .withOpacity(0.14),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
@@ -2884,10 +2868,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 }
 
-// ============================================================
-// شاشة المحادثة (أونلاين + Mesh أوفلاين + طابور مزامنة)
-// ============================================================
-
 class _PeerChatScreen extends StatefulWidget {
   final String accountId;
   final String accountName;
@@ -2902,8 +2882,7 @@ class _PeerChatScreen extends StatefulWidget {
   final String threadKey;
   final List> initialLocalMessages;
   final bool Function() isBlockedCheck;
-  final void Function(
-          String threadKey, List> messages)
+  final void Function(String threadKey, List> messages)
       onMessagesUpdated;
   final void Function(Map<String, dynamic> op) onQueueCloudMessage;
   final void Function(String msg, {bool isError}) onNotice;
@@ -2968,7 +2947,9 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
   }
 
   List> _merge(
-      List> a, List> b) {
+    List> a,
+    List> b,
+  ) {
     final map = <String, Map<String, dynamic>>{};
     for (final m in a) {
       map[_fingerprint(m)] = Map<String, dynamic>.from(m);
@@ -3183,11 +3164,17 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
 
     widget.onMessagesUpdated(widget.threadKey, _messages);
     if (cloudOk) {
-      widget.onNotice('تم إرسال الرسالة سحابياً');
+      widget.onNotice('تم إرسال الرسالة سحابياً', isError: false);
     } else if (meshOk) {
-      widget.onNotice('تم الإرسال عبر Mesh محلياً وستُزامن سحابياً تلقائياً');
+      widget.onNotice(
+        'تم الإرسال عبر Mesh محلياً وستُزامن سحابياً تلقائياً',
+        isError: false,
+      );
     } else {
-      widget.onNotice('حُفظت الرسالة محلياً وستُرسل عند توفر الإنترنت');
+      widget.onNotice(
+        'حُفظت الرسالة محلياً وستُرسل عند توفر الإنترنت',
+        isError: false,
+      );
     }
     if (mounted) setState(() => _sending = false);
   }
@@ -3278,8 +3265,7 @@ class _PeerChatScreenState extends State<_PeerChatScreen>
                         controller: _scrollCtrl,
                         padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
                         itemCount: _messages.length,
-                        separatorBuilder: (_, __) =>
-                            const SizedBox(height: 8),
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (_, idx) {
                           final m = _messages[idx];
                           final fromMe = (m['fromId'] ?? '')
