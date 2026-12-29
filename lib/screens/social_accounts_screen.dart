@@ -185,11 +185,39 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   String _extractPhotoUrl(Map<String, dynamic> d) {
-    for (final k in const ['photoUrl', 'avatarUrl', 'imageUrl', 'photo']) {
+    for (final k in const [
+      'photoUrl',
+      'avatarUrl',
+      'imageUrl',
+      'photo',
+      'avatarBase64',
+      'avatar_base64',
+      'avatar',
+    ]) {
       final v = (d[k] ?? '').toString().trim();
       if (v.isNotEmpty) return v;
     }
     return '';
+  }
+
+  ImageProvider? _resolveAvatarProvider(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+
+    if (s.startsWith('http://') || s.startsWith('https://')) {
+      return NetworkImage(s);
+    }
+
+    try {
+      final clean = s.contains(',') ? s.split(',').last.trim() : s;
+      final normalized = clean.replaceAll(RegExp(r'\s+'), '');
+      if (normalized.length < 32) return null;
+      final bytes = base64Decode(normalized);
+      if (bytes.isEmpty) return null;
+      return MemoryImage(bytes);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _saveKnownAccountCache(Map<String, dynamic> account) async {
@@ -197,10 +225,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final id = (account['id'] ?? '').toString().trim().toUpperCase();
     final key = id.isNotEmpty ? id : _normKey(name);
     if (key.isEmpty) return;
+    final photo = (account['photoUrl'] ?? '').toString().trim();
     _knownAccountsCache[key] = {
       'id': id,
       'name': name.isNotEmpty ? name : id,
-      'photoUrl': (account['photoUrl'] ?? '').toString().trim(),
+      'photoUrl': photo,
       'cachedAtMs': DateTime.now().millisecondsSinceEpoch,
     };
     try {
@@ -208,6 +237,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await prefs.setString(
           _knownAccountsCacheKey, jsonEncode(_knownAccountsCache));
     } catch (_) {}
+  }
+
+  Future<void> _clearStaleAccountCache() async {
+    _knownAccountsCache.clear();
+    _searchSuggestions.clear();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_knownAccountsCacheKey);
+    } catch (_) {}
+    if (mounted) {
+      setState(() {});
+      _setLookupNotice('تم مسح الكاش المحلي للحسابات');
+    }
   }
 
   Future<void> _enqueueOfflineOp(Map<String, dynamic> op) async {
@@ -239,6 +281,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _flushingQueue = true;
       final remaining = <Map<String, dynamic>>[];
       int synced = 0;
+      String? lastErr;
 
       try {
         final db = FirebaseFirestore.instance;
@@ -363,8 +406,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             } else {
               ok = true;
             }
-          } catch (_) {
+          } catch (e) {
             ok = false;
+            lastErr = e.toString();
           }
 
           if (ok) {
@@ -382,8 +426,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_offlineQueueKey, jsonEncode(_offlineQueue));
 
-        if (synced > 0 && !silent) {
-          _setLookupNotice('تمت مزامنة $synced عملية كانت بانتظار الاتصال');
+        if (!silent) {
+          if (synced > 0) {
+            _setLookupNotice('تمت مزامنة $synced عملية كانت بانتظار الاتصال');
+          } else if (lastErr != null && _pendingQueueCount > 0) {
+            _setLookupNotice('تعذرت المزامنة: $lastErr', isError: true);
+          }
         }
         if (mounted) setState(() {});
       } finally {
@@ -428,9 +476,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       'blockedUsers': _blocked
           .expand((b) => [
                 if ((b['name'] ?? '').toString().isNotEmpty)
-                  _normKey(b['name']! as String),
+                  _normKey((b['name'] ?? '').toString()),
                 if ((b['id'] ?? '').toString().isNotEmpty)
-                  _normKey(b['id']! as String),
+                  _normKey((b['id'] ?? '').toString()),
               ])
           .toList(),
       'sosFriendIds': sosIds,
@@ -1498,39 +1546,51 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     final Map<String, MapEntry<int, Map<String, dynamic>>> bestByKey = {};
 
-    void addCandidate(Map<String, dynamic> acc, {required bool inFriends}) {
+    void addCandidate(
+      Map<String, dynamic> acc, {
+      required bool inFriends,
+      required int sourceBoost,
+    }) {
       final name = (acc['name'] ?? '').toString().trim();
       final id = (acc['id'] ?? '').toString().trim().toUpperCase();
       if (name.isEmpty && id.isEmpty) return;
       if (_isBlockedLocally(name, id) || acc['friendBlockedMe'] == true) return;
       final score = _rankMatch(query: q, name: name, id: id);
       if (score < 0) return;
+
       final key = id.isNotEmpty ? id : _normKey(name);
+      final photo = (acc['photoUrl'] ?? '').toString().trim();
+      final totalScore = score + sourceBoost;
+
       final candidate = {
         'id': id,
         'name': name.isNotEmpty ? name : id,
-        'photoUrl': (acc['photoUrl'] ?? '').toString().trim(),
+        'photoUrl': photo,
         'inFriends': inFriends,
       };
       final prev = bestByKey[key];
-      if (prev == null || score > prev.key) {
-        bestByKey[key] = MapEntry(score, candidate);
+      if (prev == null) {
+        bestByKey[key] = MapEntry(totalScore, candidate);
+      } else {
+        final prevPhoto = (prev.value['photoUrl'] ?? '').toString().trim();
+        final mergedPhoto = photo.isNotEmpty ? photo : prevPhoto;
+        final merged = {
+          'id': prev.value['id'].toString().isNotEmpty ? prev.value['id'] : id,
+          'name': prev.value['name'].toString().isNotEmpty
+              ? prev.value['name']
+              : name,
+          'photoUrl': mergedPhoto,
+          'inFriends': (prev.value['inFriends'] == true) || inFriends,
+        };
+        bestByKey[key] = MapEntry(
+          totalScore > prev.key ? totalScore : prev.key,
+          merged,
+        );
       }
     }
 
     for (final f in _friends) {
-      addCandidate(f, inFriends: true);
-    }
-    for (final c in _knownAccountsCache.values) {
-      final id = (c['id'] ?? '').toString().trim().toUpperCase();
-      final name = (c['name'] ?? '').toString().trim();
-      final inFriends = _friends.any(
-        (f) =>
-            (id.isNotEmpty &&
-                (f['id'] ?? '').toString().toUpperCase() == id) ||
-            _normKey((f['name'] ?? '').toString()) == _normKey(name),
-      );
-      addCandidate(c, inFriends: inFriends);
+      addCandidate(f, inFriends: true, sourceBoost: 30);
     }
 
     final online = await _hasInternetReachability();
@@ -1570,7 +1630,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       (f['id'] ?? '').toString().toUpperCase() == id) ||
                   _normKey((f['name'] ?? '').toString()) == _normKey(name),
             );
-            addCandidate(acc, inFriends: inFriends);
+            addCandidate(acc, inFriends: inFriends, sourceBoost: 100);
           }
         }
 
@@ -1596,7 +1656,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     (f['id'] ?? '').toString().toUpperCase() == id) ||
                 _normKey((f['name'] ?? '').toString()) == _normKey(name),
           );
-          addCandidate(acc, inFriends: inFriends);
+          addCandidate(acc, inFriends: inFriends, sourceBoost: 90);
         }
 
         final byPrefix = await db
@@ -1623,10 +1683,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     (f['id'] ?? '').toString().toUpperCase() == id) ||
                 _normKey((f['name'] ?? '').toString()) == _normKey(name),
           );
-          addCandidate(acc, inFriends: inFriends);
+          addCandidate(acc, inFriends: inFriends, sourceBoost: 80);
         }
       } catch (e) {
         debugPrint('_searchVerifiedAccounts error: $e');
+      }
+    } else {
+      for (final c in _knownAccountsCache.values) {
+        final id = (c['id'] ?? '').toString().trim().toUpperCase();
+        final name = (c['name'] ?? '').toString().trim();
+        final inFriends = _friends.any(
+          (f) =>
+              (id.isNotEmpty &&
+                  (f['id'] ?? '').toString().toUpperCase() == id) ||
+              _normKey((f['name'] ?? '').toString()) == _normKey(name),
+        );
+        addCandidate(c, inFriends: inFriends, sourceBoost: 0);
       }
     }
 
@@ -2386,9 +2458,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     double radius = 20,
     Color borderColor = _accentCyan,
   }) {
-    final cleanUrl = (photoUrl ?? '').trim();
     final cleanLabel = label.trim();
     final initial = cleanLabel.isNotEmpty ? cleanLabel[0] : '?';
+    final provider = _resolveAvatarProvider(photoUrl ?? '');
+
     return Container(
       padding: const EdgeInsets.all(1.5),
       decoration: BoxDecoration(
@@ -2398,8 +2471,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       child: CircleAvatar(
         radius: radius,
         backgroundColor: _accentBlue.withOpacity(0.22),
-        backgroundImage: cleanUrl.isNotEmpty ? NetworkImage(cleanUrl) : null,
-        child: cleanUrl.isEmpty
+        backgroundImage: provider,
+        onBackgroundImageError: provider != null ? (_, __) {} : null,
+        child: provider == null
             ? Text(
                 initial,
                 style: const TextStyle(
@@ -2536,6 +2610,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                           icon: Icons.block,
                         ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () => unawaited(_clearStaleAccountCache()),
+                      icon: const Icon(Icons.cleaning_services_outlined,
+                          size: 15, color: Colors.white70),
+                      label: const Text(
+                        'مسح كاش الحسابات المحلي',
+                        style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                      ),
                     ),
                   ),
                 ],
