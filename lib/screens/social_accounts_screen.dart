@@ -101,24 +101,24 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
-  final List> _friends = [];
-  final List> _friendRequests = [];
-  final List> _blocked = [];
-  final Map<String, List>> _messagesByPeer = {};
-  final List> _offlineQueue = [];
+  final List<Map<String, dynamic>> _friends = [];
+  final List<Map<String, dynamic>> _friendRequests = [];
+  final List<Map<String, dynamic>> _blocked = [];
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
+  final List<Map<String, dynamic>> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List> _searchSuggestions = [];
+  final List<Map<String, dynamic>> _searchSuggestions = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot>>? _requestsSub;
-  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
-  StreamSubscription<QuerySnapshot>>? _acceptsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  List> get _incomingRequests =>
+  List<Map<String, dynamic>> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List> get _outgoingRequests =>
+  List<Map<String, dynamic>> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   @override
@@ -237,7 +237,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       int synced = 0;
 
       try {
@@ -245,7 +245,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final cryptoSvc = FriendCryptoService.instance;
         await cryptoSvc.ensureInitialized();
 
-        for (final op in List>.from(_offlineQueue)) {
+        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -427,8 +427,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       'allowedRadarFriendNames': openNames.map((e) => _normKey(e)).toList(),
       'blockedUsers': _blocked
           .expand((b) => [
-                if ((b['name'] ?? '').isNotEmpty) _normKey(b['name']!),
-                if ((b['id'] ?? '').isNotEmpty) _normKey(b['id']!),
+                if ((b['name'] ?? '').toString().isNotEmpty)
+                  _normKey(b['name']! as String),
+                if ((b['id'] ?? '').toString().isNotEmpty)
+                  _normKey(b['id']! as String),
               ])
           .toList(),
       'sosFriendIds': sosIds,
@@ -446,9 +448,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List> _mergeMessages(
-    List> primary,
-    List> secondary,
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -851,8 +853,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final iKey = _normKey(id);
     if (nKey.isEmpty && iKey.isEmpty) return false;
     for (final b in _blocked) {
-      final bName = _normKey(b['name'] ?? '');
-      final bId = _normKey(b['id'] ?? '');
+      final bName = _normKey((b['name'] ?? '').toString());
+      final bId = _normKey((b['id'] ?? '').toString());
       if (nKey.isNotEmpty && (bName == nKey || bId == nKey)) return true;
       if (iKey.isNotEmpty && (bName == iKey || bId == iKey)) return true;
     }
@@ -1202,7 +1204,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             decodedMsgs.forEach((k, v) {
               if (v is Iterable) {
                 _messagesByPeer[k.toString()] = v
-                    .whereType()
+                    .whereType<Map>()
                     .map((item) => Map<String, dynamic>.from(item))
                     .toList();
               }
@@ -1340,7 +1342,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1487,7 +1489,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<List>> _searchVerifiedAccounts(
+  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -1674,13 +1676,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           peerId: cleanId,
           threadKey: tKey,
           initialLocalMessages:
-              List>.from(_messagesByPeer[tKey] ?? const []),
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
-              List>.from(updatedMessages),
+              List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             _schedulePersist(syncCloud: false);
@@ -2095,8 +2097,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       setState(() {
         _friendRequests.remove(req);
         _blocked.removeWhere((b) =>
-            _normKey(b['name'] ?? '') == _normKey(name) ||
-            (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
+            _normKey((b['name'] ?? '').toString()) == _normKey(name) ||
+            (id.isNotEmpty &&
+                _normKey((b['id'] ?? '').toString()) == _normKey(id)));
         final exists = _friends.any(
           (f) =>
               _normKey((f['name'] ?? '').toString()) == _normKey(name) ||
@@ -2307,8 +2310,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         bound['deadManSwitchEnabled'] = false;
         if (idx >= 0) _friends.removeAt(idx);
         final already = _blocked.any((b) =>
-            _normKey(b['name'] ?? '') == _normKey(name) ||
-            (id.isNotEmpty && _normKey(b['id'] ?? '') == _normKey(id)));
+            _normKey((b['name'] ?? '').toString()) == _normKey(name) ||
+            (id.isNotEmpty &&
+                _normKey((b['id'] ?? '').toString()) == _normKey(id)));
         if (!already && (name.isNotEmpty || id.isNotEmpty)) {
           _blocked.add({'name': name, 'id': id});
         }
@@ -2326,8 +2330,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!mounted) return;
       setState(() {
         _blocked.removeWhere((b) =>
-            _normKey(b['name'] ?? '') == _normKey(name) &&
-            _normKey(b['id'] ?? '') == _normKey(id));
+            _normKey((b['name'] ?? '').toString()) == _normKey(name) &&
+            _normKey((b['id'] ?? '').toString()) == _normKey(id));
         final displayName = name.isNotEmpty ? name : id;
         if (displayName.isEmpty) return;
         final exists = _friends.any(
@@ -2384,7 +2388,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }) {
     final cleanUrl = (photoUrl ?? '').trim();
     final cleanLabel = label.trim();
-    final initial = cleanLabel.isNotEmpty ? cleanLabel.characters.first : '?';
+    final initial = cleanLabel.isNotEmpty ? cleanLabel[0] : '?';
     return Container(
       padding: const EdgeInsets.all(1.5),
       decoration: BoxDecoration(
@@ -3043,8 +3047,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final q = _searchQuery.trim();
     final items = _blocked.where((b) {
       if (q.isEmpty) return true;
-      final name = (b['name'] ?? '');
-      final id = (b['id'] ?? '');
+      final name = (b['name'] ?? '').toString();
+      final id = (b['id'] ?? '').toString();
       return _rankMatch(query: q, name: name, id: id) >= 0;
     }).toList();
 
