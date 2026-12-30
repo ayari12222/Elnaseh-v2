@@ -56,6 +56,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const String _fileKeyStorageKey = 'elnaseh_friends_file_key_v1';
   static const Duration _persistDebounceDuration = Duration(milliseconds: 500);
   static const Duration _keyRotationNoticeCooldown = Duration(minutes: 5);
+  static const Duration _internetCacheTtl = Duration(seconds: 30);
 
   static final RegExp _diacriticsRegex = RegExp(
     r'[\u064B-\u065F\u0670\u06D6-\u06ED]',
@@ -87,6 +88,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   String _accountId = '';
   String _accountName = '';
+  // 🔧 FIX #1: معرّف مثبّت يُستخدم في _scopedKey لمنع التضارب أثناء التبديل
+  String _persistedAccountId = '';
+
   String _searchQuery = '';
   String _addQuery = '';
   String? _lookupBanner;
@@ -103,11 +107,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Timer? _persistDebounce;
   bool _persistCloudPending = false;
+
+  // 🔧 FIX #6: cache لنتيجة فحص الإنترنت
+  DateTime? _lastInternetCheckAt;
+  bool _lastInternetCheckResult = false;
+
   final Map<String, DateTime> _keyRotationNotifiedAt = {};
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
-  // ✅ إصلاح: Generic types كاملة
   final List<Map<String, dynamic>> _friends = [];
   final List<Map<String, dynamic>> _friendRequests = [];
   final List<Map<String, dynamic>> _blocked = [];
@@ -118,7 +126,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final List<Map<String, dynamic>> _testAccounts = [];
   String _visibilityMode = 'all';
 
-  // ✅ إصلاح: StreamSubscription types كاملة
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
@@ -184,22 +191,42 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
+  // 🔧 FIX #4: التقاط المعرّف لحظة الجدولة لمنع الكتابة تحت حساب خاطئ
   void _schedulePersist({bool syncCloud = false}) {
     _persistCloudPending = _persistCloudPending || syncCloud;
     _persistDebounce?.cancel();
+    final capturedAccountId = _accountId;
     _persistDebounce = Timer(_persistDebounceDuration, () {
+      // إذا تغيّر الحساب قبل تنفيذ المؤقت، تجاهل هذه العملية
+      if (_accountId != capturedAccountId) {
+        debugPrint(
+            '[Persist] skipping stale persist: captured=$capturedAccountId current=$_accountId');
+        return;
+      }
       final cloud = _persistCloudPending;
       _persistCloudPending = false;
       unawaited(_persistAndSync(syncCloud: cloud));
     });
   }
 
-  Future<bool> _hasInternetReachability() async {
+  // 🔧 FIX #6: cache لفحص الإنترنت
+  Future<bool> _hasInternetReachability({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _lastInternetCheckAt != null &&
+        now.difference(_lastInternetCheckAt!) < _internetCacheTtl) {
+      return _lastInternetCheckResult;
+    }
     try {
       final res = await InternetAddress.lookup('firestore.googleapis.com')
           .timeout(const Duration(seconds: 3));
-      return res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+      final ok = res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+      _lastInternetCheckAt = now;
+      _lastInternetCheckResult = ok;
+      return ok;
     } catch (_) {
+      _lastInternetCheckAt = now;
+      _lastInternetCheckResult = false;
       return false;
     }
   }
@@ -240,10 +267,43 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  /// مفاتيح معزولة تماماً لكل حساب حتى لا تختلط البيانات على نفس الهاتف.
+  /// 🔧 FIX #2: _scopedKey يستخدم _persistedAccountId المثبّت
   String _scopedKey(String baseKey) {
-    final id = _accountId.trim().toUpperCase();
+    final id = _persistedAccountId.trim().toUpperCase();
     return id.isEmpty ? baseKey : '${baseKey}_$id';
+  }
+
+  // 🔧 FIX #3: مسح كامل يشمل مفتاح الملف في FlutterSecureStorage
+  Future<void> _wipeScopedAccountData(String accountId) async {
+    final upper = accountId.trim().toUpperCase();
+    if (upper.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final keys = [
+      'radarVisibilityMode_$upper',
+      'elnaseh_friends_list_v1_$upper',
+      'elnaseh_radar_open_friends_v1_$upper',
+      'allowedRadarFriendIds_$upper',
+      'elnaseh_blocked_users_v2_$upper',
+      'elnaseh_friend_requests_v1_$upper',
+      'elnaseh_peer_messages_v1_$upper',
+      '${_knownAccountsCacheKey}_$upper',
+      '${_offlineQueueKey}_$upper',
+    ];
+    for (final k in keys) {
+      await prefs.remove(k);
+    }
+    // 🔧 FIX #3: مسح مفتاح التشفير من التخزين الآمن
+    try {
+      const storage = FlutterSecureStorage();
+      await storage.delete(key: '${_fileKeyStorageKey}_$upper');
+    } catch (_) {}
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final encFile = File('${dir.path}/${_friendsEncryptedFile}_$upper');
+      if (await encFile.exists()) {
+        await encFile.delete();
+      }
+    } catch (_) {}
   }
 
   Future<void> _saveTestAccountToList(String id, String name) async {
@@ -260,6 +320,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {}
   }
 
+  // 🔧 FIX #5: تبديل آمن — إلغاء persist المعلّق، انتظار الجاري، ثم تبديل
   Future<void> _switchTestAccount({
     required String newId,
     required String newName,
@@ -274,8 +335,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final cleanName = newName.trim().isNotEmpty ? newName.trim() : cleanId;
     if (cleanId.isEmpty) return;
 
-    await _persistAndSync(syncCloud: false);
+    // 1. إلغاء أي persist معلّق
+    _persistDebounce?.cancel();
+    _persistDebounce = null;
+    _persistCloudPending = false;
 
+    // 2. انتظار أي persist جارٍ + كتابة بيانات الحساب القديم تحت معرّفه
+    await _runLocked('persist', () async {
+      await _persistAndSync(syncCloud: false);
+    });
+
+    // 3. إلغاء الـ listeners القديمة
     await _requestsSub?.cancel();
     await _incomingReqSub?.cancel();
     await _acceptsSub?.cancel();
@@ -289,8 +359,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _saveTestAccountToList(cleanId, cleanName);
 
     if (!mounted) return;
+    // 4. تبديل _accountId + _persistedAccountId معاً
     setState(() {
       _accountId = cleanId;
+      _persistedAccountId = cleanId; // 🔧 FIX
       _accountName = cleanName;
       _loading = true;
       _visibilityMode = 'all';
@@ -305,6 +377,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchCtrl.clear();
     _quickAddCtrl.clear();
 
+    // 5. تحميل بيانات الحساب الجديد
     await _loadData(fromAccountSwitch: true);
     _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
   }
@@ -431,6 +504,37 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       ),
                     ),
                   ),
+                  if (_accountId.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final targetId = _accountId;
+                        Navigator.of(dialogCtx).pop();
+                        await _wipeScopedAccountData(targetId);
+                        if (!mounted) return;
+                        setState(() {
+                          _friends.clear();
+                          _friendRequests.clear();
+                          _blocked.clear();
+                          _messagesByPeer.clear();
+                          _knownAccountsCache.clear();
+                          _offlineQueue.clear();
+                          _pendingQueueCount = 0;
+                          _visibilityMode = 'all';
+                        });
+                        await _persistAndSync(syncCloud: false);
+                        _setLookupNotice(
+                          'تم تصفير بيانات الحساب $targetId بالكامل',
+                        );
+                      },
+                      icon: const Icon(Icons.delete_sweep_outlined,
+                          size: 16, color: _accentRed),
+                      label: const Text(
+                        'تصفير بيانات الحساب الحالي فقط',
+                        style: TextStyle(color: _accentRed, fontSize: 12),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -541,7 +645,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      // ✅ إصلاح: Generic type كامل
       final remaining = <Map<String, dynamic>>[];
       int synced = 0;
       String? lastErr;
@@ -760,7 +863,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  // ✅ إصلاح: Generic types كاملة
+  // 🔧 FIX #7: معالجة timestampMs بأمان (قد يكون Timestamp أو double)
   List<Map<String, dynamic>> _mergeMessages(
     List<Map<String, dynamic>> primary,
     List<Map<String, dynamic>> secondary,
@@ -785,9 +888,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
     }
     final list = unique.values.toList();
+    int toInt(dynamic v) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      if (v is Timestamp) return v.millisecondsSinceEpoch;
+      return int.tryParse('$v') ?? 0;
+    }
+
     list.sort((a, b) {
-      final ta = (a['timestampMs'] ?? 0) as int;
-      final tb = (b['timestampMs'] ?? 0) as int;
+      final ta = toInt(a['timestampMs']);
+      final tb = toInt(b['timestampMs']);
       return ta.compareTo(tb);
     });
     return list;
@@ -839,6 +949,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!mounted) return;
       if (msg.type != 'chat') return;
 
+      // 🔧 FIX #8: التحقق من الحساب الحالي قبل معالجة الرسالة
+      final capturedAccountId = _accountId;
+      if (capturedAccountId.isEmpty) return;
+
       final fromId = msg.fromId.trim().toUpperCase();
       final fromName = msg.fromName.trim();
       final rawText = msg.text.trim();
@@ -883,6 +997,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (_) {}
       }
 
+      // 🔧 FIX #8: تجاهل الرسالة إذا تغيّر الحساب أثناء المعالجة
+      if (_accountId != capturedAccountId) {
+        debugPrint('[Mesh] account changed during processing, dropping message');
+        return;
+      }
+
       final tKey = _peerThreadKey(name: fromName, id: fromId);
       final existing = _messagesByPeer[tKey] ?? [];
 
@@ -925,6 +1045,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (_accountId.trim().isEmpty) return;
     final myId = _accountId.trim().toUpperCase();
     final myNameKey = _normKey(_accountName);
+    final capturedAccountId = _accountId;
 
     _acceptsSub = FirebaseFirestore.instance
         .collection('elnaseh_usernames')
@@ -932,12 +1053,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .collection('friend_accepts')
         .snapshots()
         .listen((snap) async {
+      // 🔧 FIX #9: تجاهل إذا تغيّر الحساب
+      if (_accountId != capturedAccountId) return;
       if (!mounted) return;
       final cryptoSvc = FriendCryptoService.instance;
       await cryptoSvc.ensureInitialized();
       bool changed = false;
 
       for (final change in snap.docChanges) {
+        if (_accountId != capturedAccountId) return;
         if (change.type == DocumentChangeType.removed) continue;
         final data = change.doc.data();
         if (data == null) continue;
@@ -989,6 +1113,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           continue;
         }
 
+        if (_accountId != capturedAccountId) return;
+
         final existsFriend = _friends.any(
           (f) => (f['id'] ?? '').toString().toUpperCase() == peerId,
         );
@@ -1012,7 +1138,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         changed = true;
       }
 
-      if (changed && mounted) {
+      if (changed && mounted && _accountId == capturedAccountId) {
         _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
             .compareTo(_normKey((b['name'] ?? '').toString())));
         setState(() {});
@@ -1248,12 +1374,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return false;
   }
 
+  // 🔧 FIX #10: التحقق من الحساب أثناء المعالجة
   Future<void> _refreshPeerRadarStatuses() async {
+    final capturedAccountId = _accountId;
     final online = await _hasInternetReachability();
     if (!online) return;
     try {
       final db = FirebaseFirestore.instance;
+      final Map<String, Map<String, dynamic>> cacheBatch = {};
+
       for (final friend in _friends) {
+        if (_accountId != capturedAccountId) return;
         final name = (friend['name'] ?? '').toString().trim();
         final id = (friend['id'] ?? '').toString().trim().toUpperCase();
         if (_isSelfAccount(name, id)) continue;
@@ -1265,6 +1396,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .doc(docKey)
             .get()
             .timeout(const Duration(seconds: 4));
+
+        if (_accountId != capturedAccountId) return;
 
         if (snap.exists && snap.data() != null) {
           final data = snap.data()!;
@@ -1315,10 +1448,29 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             friend['sosEnabled'] = false;
             friend['deadManSwitchEnabled'] = false;
           }
-          unawaited(_saveKnownAccountCache(friend));
+
+          // 🔧 FIX #11: جمع الكاش في batch واحد بدل N استدعاءات
+          cacheBatch[id.isNotEmpty ? id : _normKey(name)] = {
+            'id': id,
+            'name': name.isNotEmpty ? name : id,
+            'photoUrl': photoUrl,
+            'cachedAtMs': DateTime.now().millisecondsSinceEpoch,
+          };
         }
       }
-      if (mounted) setState(() {});
+
+      // 🔧 FIX #11: كتابة الكاش دفعة واحدة
+      if (_accountId == capturedAccountId && cacheBatch.isNotEmpty) {
+        cacheBatch.forEach((k, v) => _knownAccountsCache[k] = v);
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+              _scopedKey(_knownAccountsCacheKey),
+              jsonEncode(_knownAccountsCache));
+        } catch (_) {}
+      }
+
+      if (mounted && _accountId == capturedAccountId) setState(() {});
     } catch (e) {
       debugPrint('_refreshPeerRadarStatuses error: $e');
     }
@@ -1328,7 +1480,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     try {
       await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
-      _accountLocked = prefs.getBool(_accountLockedKey) ?? true;
+
+      // 🔧 FIX #12: تحديث _accountLocked بشكل صحيح
+      if (!prefs.containsKey(_accountLockedKey)) {
+        // أول تشغيل — فتح القفل افتراضياً (يمكن للمستخدم التبديل)
+        await prefs.setBool(_accountLockedKey, false);
+      }
+      _accountLocked = prefs.getBool(_accountLockedKey) ?? false;
 
       if (!fromAccountSwitch) {
         final prefName = (prefs.getString('elnaseh_user_name_v1') ??
@@ -1343,7 +1501,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .trim()
             .toUpperCase();
         if (prefId.isNotEmpty) _accountId = prefId;
+
+        // 🔧 FIX #13: احترام initialAccountId إذا كان محدداً
+        if (widget.initialAccountId != null &&
+            widget.initialAccountId!.trim().isNotEmpty &&
+            _accountId.isEmpty) {
+          _accountId = widget.initialAccountId!.trim().toUpperCase();
+        }
+        if (widget.initialAccountName != null &&
+            widget.initialAccountName!.trim().isNotEmpty &&
+            _accountName.isEmpty) {
+          _accountName = widget.initialAccountName!.trim();
+        }
       }
+
+      // 🔧 FIX #2: تثبيت المعرّف قبل أي قراءة/كتابة
+      _persistedAccountId = _accountId.trim().toUpperCase();
 
       if (_accountId.isNotEmpty) {
         await _saveTestAccountToList(_accountId, _accountName);
@@ -1368,7 +1541,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (_) {}
       }
 
-      final hasScopedId = _accountId.trim().isNotEmpty;
+      final hasScopedId = _persistedAccountId.isNotEmpty;
 
       _visibilityMode =
           (prefs.getString(_scopedKey('radarVisibilityMode')) ??
@@ -1410,10 +1583,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _pendingQueueCount = _offlineQueue.length;
 
       _blocked.clear();
-      final rawBlocked = prefs.getString(_scopedKey('elnaseh_blocked_users_v2')) ??
-          (hasScopedId
-              ? null
-              : prefs.getString('elnaseh_blocked_users_v2'));
+      final rawBlocked =
+          prefs.getString(_scopedKey('elnaseh_blocked_users_v2')) ??
+              (hasScopedId
+                  ? null
+                  : prefs.getString('elnaseh_blocked_users_v2'));
       if (rawBlocked != null && rawBlocked.trim().isNotEmpty) {
         try {
           final decoded = jsonDecode(rawBlocked);
@@ -1454,6 +1628,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       String? rawFriendsJson = await _readFriendsFileEncrypted();
 
+      // 🔧 FIX #14: الترحيل من الملف القديم فقط إذا لم يكن هناك حساب معزول
       if (rawFriendsJson == null && !hasScopedId) {
         try {
           final legacy = await _friendsJsonFile();
@@ -1461,6 +1636,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             rawFriendsJson = await legacy.readAsString();
             if (rawFriendsJson.trim().isNotEmpty) {
               debugPrint('[SocialAccounts] migrating legacy friends JSON');
+              // حذف الملف القديم بعد الترحيل الناجح
+              try {
+                await legacy.delete();
+                debugPrint('[SocialAccounts] legacy file deleted');
+              } catch (_) {}
             }
           }
         } catch (e) {
@@ -1538,7 +1718,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // لا ندمج radarFriendIds العامة عند التبديل حتى يبقى كل حساب معزولاً بالكامل.
       if (!fromAccountSwitch && !hasScopedId) {
         final syncSvc = FriendSyncService.instance;
         for (final rawId in syncSvc.radarFriendIds) {
@@ -1601,7 +1780,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               final threadKey = k.toString();
               if (_isSelfAccount(threadKey, threadKey)) return;
               if (v is Iterable) {
-                // ✅ إصلاح: whereType<Map>()
                 _messagesByPeer[threadKey] = v
                     .whereType<Map>()
                     .map((item) => Map<String, dynamic>.from(item))
@@ -1616,9 +1794,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       _friends
         ..clear()
-        ..addAll(merged.values)
-        ..sort((a, b) => _normKey((a['name'] ?? '').toString())
-            .compareTo(_normKey((b['name'] ?? '').toString())));
+        ..addAll(merged.values);
+
+      _friends.removeWhere((f) {
+        final fname = (f['name'] ?? '').toString();
+        final fid = (f['id'] ?? '').toString();
+        return _isSelfAccount(fname, fid) || fname.trim().startsWith('FR-');
+      });
+      _friendRequests.removeWhere((r) {
+        return _isSelfAccount(
+          (r['name'] ?? '').toString(),
+          (r['id'] ?? '').toString(),
+        );
+      });
+      _messagesByPeer.removeWhere((key, _) => _isSelfAccount(key, key));
+
+      _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
+          .compareTo(_normKey((b['name'] ?? '').toString())));
 
       for (final f in _friends) {
         unawaited(_saveKnownAccountCache(f));
@@ -1641,6 +1833,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   void _startIncomingRequestsListener() {
     final docKey = _normKey(_accountName);
     if (docKey.isEmpty) return;
+    final capturedAccountId = _accountId;
     unawaited(_incomingReqSub?.cancel());
     _incomingReqSub = FirebaseFirestore.instance
         .collection('elnaseh_usernames')
@@ -1648,11 +1841,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .collection('friend_requests')
         .snapshots()
         .listen((snap) async {
+      // 🔧 FIX #9: تجاهل إذا تغيّر الحساب
+      if (_accountId != capturedAccountId) return;
       if (!mounted) return;
       final cryptoSvc = FriendCryptoService.instance;
       await cryptoSvc.ensureInitialized();
       bool changed = false;
       for (final doc in snap.docs) {
+        if (_accountId != capturedAccountId) return;
         final data = doc.data();
         final fromId = (data['fromId'] ?? '').toString().trim().toUpperCase();
         final fromName = (data['fromName'] ?? '').toString().trim();
@@ -1691,6 +1887,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           }
         }
 
+        if (_accountId != capturedAccountId) return;
+
         final exists = _friendRequests.any((r) =>
             _normKey((r['name'] ?? '').toString()) == _normKey(fromName) ||
             (fromId.isNotEmpty &&
@@ -1713,7 +1911,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           changed = true;
         }
       }
-      if (changed) {
+      if (changed && _accountId == capturedAccountId) {
         setState(() {});
         _schedulePersist(syncCloud: false);
       }
@@ -1722,16 +1920,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
+  // 🔧 FIX #15: إزالة القبول التلقائي الخطير
   void _startOutgoingRequestsListener() {
     unawaited(_requestsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
     final myUpperId = _accountId.trim().toUpperCase();
+    final capturedAccountId = _accountId;
 
     _requestsSub = FirebaseFirestore.instance
         .collectionGroup('friend_requests')
         .where('fromId', isEqualTo: myUpperId)
         .snapshots()
         .listen((snap) {
+      if (_accountId != capturedAccountId) return;
       if (!mounted) return;
       final activeTargetKeys = <String>{};
       for (final doc in snap.docs) {
@@ -1742,7 +1943,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      // ✅ إصلاح: Generic type كامل
       final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
@@ -1762,142 +1962,122 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _normKey((op['targetDocKey'] ?? '').toString()) ==
                 (storedDocKey.isNotEmpty ? storedDocKey : _normKey(reqName)));
 
-        if (!stillPending &&
-            !hasPendingSendOp &&
-            (reqName.isNotEmpty || reqId.isNotEmpty)) {
-          final alreadyFriend = _friends.any(
-            (f) =>
-                (reqId.isNotEmpty &&
-                    (f['id'] ?? '').toString().toUpperCase() == reqId) ||
-                _normKey((f['name'] ?? '').toString()) == _normKey(reqName),
-          );
-          if (!alreadyFriend &&
-              !_isSelfAccount(reqName, reqId) &&
-              !_isBlockedLocally(reqName, reqId)) {
-            _friends.add({
-              'id': reqId,
-              'name': reqName.isNotEmpty ? reqName : reqId,
-              'photoUrl': (req['photoUrl'] ?? '').toString().trim(),
-              'radarOpen': true,
-              'friendAllowedMe': true,
-              'friendBlockedMe': false,
-              'sosEnabled': false,
-              'deadManSwitchEnabled': false,
-            });
-          }
+        // 🔧 FIX #15: إذا اختفى الطلب، احذفه من القائمة فقط — لا تُضِف كصديق تلقائياً
+        if (!stillPending && !hasPendingSendOp) {
+          // الطلب لم يعد موجوداً — قد يكون قُبل (سيأتي عبر friend_accepts)
+          // أو رُفض/انتهت صلاحيته — في كل الأحوال لا نضيفه كصديق هنا
           changed = true;
         } else {
           remaining.add(req);
         }
       }
 
-      if (changed) {
+      if (changed && _accountId == capturedAccountId) {
         _friendRequests
           ..clear()
           ..addAll(remaining);
-        _friends.sort((a, b) => _normKey((a['name'] ?? '').toString())
-            .compareTo(_normKey((b['name'] ?? '').toString())));
         if (mounted) setState(() {});
-        _schedulePersist(syncCloud: true);
+        _schedulePersist(syncCloud: false);
       }
     }, onError: (Object e) {
       debugPrint('_startOutgoingRequestsListener error: $e');
     });
   }
 
+  // 🔧 FIX #16: استخدام _runLocked('persist') لمنع التزامن
   Future<void> _persistAndSync({bool syncCloud = true}) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final names = _friends
-          .map((e) => (e['name'] ?? '').toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final openNames = _friends
-          .where((e) => e['radarOpen'] == true)
-          .map((e) => (e['name'] ?? '').toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final allowedIds = _friends
-          .where((e) => e['radarOpen'] == true)
-          .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
-          .where((e) => e.isNotEmpty)
-          .toList();
-
-      await prefs.setString(_scopedKey('radarVisibilityMode'), _visibilityMode);
-      await prefs.setStringList(
-          _scopedKey('elnaseh_friends_list_v1'), names);
-      await prefs.setStringList(
-          _scopedKey('elnaseh_radar_open_friends_v1'), openNames);
-      await prefs.setString(_scopedKey('allowedRadarFriendIds'), jsonEncode(allowedIds));
-      await prefs.setString(
-          _scopedKey('elnaseh_blocked_users_v2'), jsonEncode(_blocked));
-      await prefs.setString(
-          _scopedKey('elnaseh_friend_requests_v1'), jsonEncode(_friendRequests));
-      await prefs.setString(
-          _scopedKey('elnaseh_peer_messages_v1'), jsonEncode(_messagesByPeer));
-
-      final jsonList = _friends
-          .map((e) => {
-                'id': e['id'],
-                'name': e['name'],
-                'photoUrl': (e['photoUrl'] ?? '').toString().trim(),
-                'canSeeMeOnRadar': e['radarOpen'] == true,
-                'friendAllowedMe': e['friendAllowedMe'] != false,
-                'friendBlockedMe': e['friendBlockedMe'] == true,
-                'sosEnabled': e['sosEnabled'] == true,
-                'deadManSwitchEnabled': e['deadManSwitchEnabled'] == true,
-                'blocked': false,
-              })
-          .toList();
-      await _writeFriendsFileEncrypted(jsonEncode(jsonList));
-
+    return _runLocked('persist', () async {
       try {
-        final legacy = await _friendsJsonFile();
-        if (await legacy.exists()) await legacy.delete();
-      } catch (_) {}
+        final prefs = await SharedPreferences.getInstance();
+        final names = _friends
+            .map((e) => (e['name'] ?? '').toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        final openNames = _friends
+            .where((e) => e['radarOpen'] == true)
+            .map((e) => (e['name'] ?? '').toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        final allowedIds = _friends
+            .where((e) => e['radarOpen'] == true)
+            .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+            .where((e) => e.isNotEmpty)
+            .toList();
 
-      final syncSvc = FriendSyncService.instance;
-      if (_accountId.isNotEmpty || _accountName.isNotEmpty) {
-        syncSvc.updateAccountIdentity(
-          accountId: _accountId,
-          accountName: _accountName,
+        await prefs.setString(
+            _scopedKey('radarVisibilityMode'), _visibilityMode);
+        await prefs.setStringList(
+            _scopedKey('elnaseh_friends_list_v1'), names);
+        await prefs.setStringList(
+            _scopedKey('elnaseh_radar_open_friends_v1'), openNames);
+        await prefs.setString(
+            _scopedKey('allowedRadarFriendIds'), jsonEncode(allowedIds));
+        await prefs.setString(
+            _scopedKey('elnaseh_blocked_users_v2'), jsonEncode(_blocked));
+        await prefs.setString(_scopedKey('elnaseh_friend_requests_v1'),
+            jsonEncode(_friendRequests));
+        await prefs.setString(_scopedKey('elnaseh_peer_messages_v1'),
+            jsonEncode(_messagesByPeer));
+
+        final jsonList = _friends
+            .map((e) => {
+                  'id': e['id'],
+                  'name': e['name'],
+                  'photoUrl': (e['photoUrl'] ?? '').toString().trim(),
+                  'canSeeMeOnRadar': e['radarOpen'] == true,
+                  'friendAllowedMe': e['friendAllowedMe'] != false,
+                  'friendBlockedMe': e['friendBlockedMe'] == true,
+                  'sosEnabled': e['sosEnabled'] == true,
+                  'deadManSwitchEnabled': e['deadManSwitchEnabled'] == true,
+                  'blocked': false,
+                })
+            .toList();
+        await _writeFriendsFileEncrypted(jsonEncode(jsonList));
+
+        // 🔧 FIX #14: لم يعد يحذف الملف القديم في كل مرة — تم في _loadData فقط
+
+        final syncSvc = FriendSyncService.instance;
+        if (_accountId.isNotEmpty || _accountName.isNotEmpty) {
+          syncSvc.updateAccountIdentity(
+            accountId: _accountId,
+            accountName: _accountName,
+          );
+        }
+        final payload = _friends.map((e) {
+          final id = (e['id'] ?? '').toString().toUpperCase();
+          final visibleNow = _isFriendRadarOpenForMe(e);
+          return {
+            'id': id,
+            'name': e['name'],
+            'radarVisible': visibleNow,
+            'friendAllowedMe': e['friendAllowedMe'] != false,
+            'sosEnabled': e['sosEnabled'] == true,
+            'deadManSwitchEnabled': e['deadManSwitchEnabled'] == true,
+          };
+        }).toList();
+        await syncSvc.syncFriendsToRadar(
+          externalFriends: payload.isEmpty ? null : payload,
         );
-      }
-      final payload = _friends.map((e) {
-        final id = (e['id'] ?? '').toString().toUpperCase();
-        final visibleNow = _isFriendRadarOpenForMe(e);
-        return {
-          'id': id,
-          'name': e['name'],
-          'radarVisible': visibleNow,
-          'friendAllowedMe': e['friendAllowedMe'] != false,
-          'sosEnabled': e['sosEnabled'] == true,
-          'deadManSwitchEnabled': e['deadManSwitchEnabled'] == true,
-        };
-      }).toList();
-      await syncSvc.syncFriendsToRadar(
-        externalFriends: payload.isEmpty ? null : payload,
-      );
 
-      if (syncCloud) {
-        final docKey = _normKey(_accountName);
-        if (docKey.isNotEmpty) {
-          try {
-            await _writeProfileDoc(docKey);
-          } catch (_) {
-            await _enqueueOfflineOp({
-              'type': 'profile_sync',
-              'dedupeKey': 'profile_sync_$docKey',
-            });
+        if (syncCloud) {
+          final docKey = _normKey(_accountName);
+          if (docKey.isNotEmpty) {
+            try {
+              await _writeProfileDoc(docKey);
+            } catch (_) {
+              await _enqueueOfflineOp({
+                'type': 'profile_sync',
+                'dedupeKey': 'profile_sync_$docKey',
+              });
+            }
           }
         }
+      } catch (e) {
+        debugPrint('_persistAndSync error: $e');
       }
-    } catch (e) {
-      debugPrint('_persistAndSync error: $e');
-    }
+    });
   }
 
-  // ✅ إصلاح: Generic type كامل
   Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
@@ -2115,15 +2295,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           threadKey: tKey,
           peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
           peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
-          // ✅ إصلاح: Generic type كامل
-          initialLocalMessages:
-              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+          initialLocalMessages: List<Map<String, dynamic>>.from(
+              _messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
-              _messagesByPeer[threadKey] ?? [],
-              // ✅ إصلاح: Generic type كامل
+              _messagesByPeer[threadKey] ?? <Map<String, dynamic>>[],
               List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
@@ -2388,15 +2566,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
+  // 🔧 FIX #17: نقل _lastRequestActionAt بعد التحقق
   Future<void> _sendFriendRequest() async {
     if (_lookupBusy) return;
-    final now = DateTime.now();
-    if (_lastRequestActionAt != null &&
-        now.difference(_lastRequestActionAt!) <
-            const Duration(milliseconds: 900)) {
-      return;
-    }
-    _lastRequestActionAt = now;
 
     final raw = _quickAddCtrl.text.trim();
     if (raw.isEmpty) {
@@ -2411,6 +2583,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _setLookupNotice('الحساب محظور محلياً', isError: true);
       return;
     }
+
+    final now = DateTime.now();
+    if (_lastRequestActionAt != null &&
+        now.difference(_lastRequestActionAt!) <
+            const Duration(milliseconds: 900)) {
+      return;
+    }
+    _lastRequestActionAt = now;
 
     setState(() => _lookupBusy = true);
     final results = await _searchVerifiedAccounts(raw);
@@ -2921,8 +3101,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         children: [
           InkWell(
             borderRadius: BorderRadius.circular(16),
-            onTap: () =>
-                setState(() => _radarSettingsExpanded = !_radarSettingsExpanded),
+            onTap: () => setState(
+                () => _radarSettingsExpanded = !_radarSettingsExpanded),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
