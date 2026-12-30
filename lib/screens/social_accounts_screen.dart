@@ -107,6 +107,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
+  // ✅ إصلاح: Generic types كاملة
   final List<Map<String, dynamic>> _friends = [];
   final List<Map<String, dynamic>> _friendRequests = [];
   final List<Map<String, dynamic>> _blocked = [];
@@ -117,6 +118,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final List<Map<String, dynamic>> _testAccounts = [];
   String _visibilityMode = 'all';
 
+  // ✅ إصلاح: StreamSubscription types كاملة
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
@@ -129,6 +131,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   bool get _canSwitchAccount => kAllowTestAccountSwitch || !_accountLocked;
+
+  bool _isSelfAccount(String name, String id) {
+    final upperId = id.trim().toUpperCase();
+    final myId = _accountId.trim().toUpperCase();
+    if (upperId.isNotEmpty && myId.isNotEmpty && upperId == myId) return true;
+    final normName = _normKey(name);
+    final myNorm = _normKey(_accountName);
+    return normName.isNotEmpty && myNorm.isNotEmpty && normName == myNorm;
+  }
 
   @override
   void initState() {
@@ -229,7 +240,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  /// مفاتيح معزولة لحساب التجريب حتى لا تختلط بيانات الحسابات على نفس الهاتف.
+  /// مفاتيح معزولة تماماً لكل حساب حتى لا تختلط البيانات على نفس الهاتف.
   String _scopedKey(String baseKey) {
     final id = _accountId.trim().toUpperCase();
     return id.isEmpty ? baseKey : '${baseKey}_$id';
@@ -282,13 +293,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _accountId = cleanId;
       _accountName = cleanName;
       _loading = true;
+      _visibilityMode = 'all';
       _friends.clear();
       _friendRequests.clear();
       _blocked.clear();
       _messagesByPeer.clear();
+      _searchSuggestions.clear();
+      _searchQuery = '';
+      _addQuery = '';
     });
+    _searchCtrl.clear();
+    _quickAddCtrl.clear();
 
-    await _loadData();
+    await _loadData(fromAccountSwitch: true);
     _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
   }
 
@@ -296,161 +313,177 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (!_canSwitchAccount || !mounted) return;
     final idCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
+    String? errorText;
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          backgroundColor: _cardDark,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: _accentAmber.withOpacity(0.45)),
-          ),
-          title: const Row(
-            children: [
-              Icon(Icons.science_outlined, color: _accentAmber, size: 20),
-              SizedBox(width: 8),
-              Text(
-                'مبدّل حسابات التجريب',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      barrierDismissible: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            backgroundColor: _cardDark,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: _accentAmber.withOpacity(0.45)),
+            ),
+            title: const Row(
               children: [
-                if (_testAccounts.isNotEmpty) ...[
-                  const Text(
-                    'الحسابات المحفوظة:',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  ..._testAccounts.map((acc) {
-                    final aid = (acc['id'] ?? '').toUpperCase();
-                    final aname = acc['name'] ?? aid;
-                    final isCurrent = aid == _accountId.toUpperCase();
-                    return ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        isCurrent
-                            ? Icons.radio_button_checked
-                            : Icons.account_circle_outlined,
-                        color: isCurrent ? _accentGreen : _accentCyan,
-                        size: 20,
-                      ),
-                      title: Text(
-                        aname,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Text(
-                        aid,
-                        style: const TextStyle(
-                          color: _accentCyan,
-                          fontSize: 11,
-                        ),
-                      ),
-                      onTap: () {
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        unawaited(
-                          _switchTestAccount(newId: aid, newName: aname),
-                        );
-                      },
-                    );
-                  }),
-                  const Divider(color: Colors.white12),
-                ],
-                const Text(
-                  'إضافة / التبديل إلى حساب تجريبي:',
-                  style: TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: nameCtrl,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: 'اسم الحساب (مثال: سمير)',
-                    hintStyle: const TextStyle(color: Colors.white38),
-                    filled: true,
-                    fillColor: _surfaceDark,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: idCtrl,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: 'المعرّف (مثال: NS-3904)',
-                    hintStyle: const TextStyle(color: Colors.white38),
-                    filled: true,
-                    fillColor: _surfaceDark,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                Icon(Icons.science_outlined, color: _accentAmber, size: 20),
+                SizedBox(width: 8),
+                Text(
+                  'مبدّل حسابات التجريب',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text(
-                'إغلاق',
-                style: TextStyle(color: Colors.white54),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_testAccounts.isNotEmpty) ...[
+                    const Text(
+                      'الحسابات المحفوظة:',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    ..._testAccounts.map((acc) {
+                      final aid = (acc['id'] ?? '').toString().toUpperCase();
+                      final aname = (acc['name'] ?? aid).toString();
+                      final isCurrent = aid == _accountId.toUpperCase();
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          isCurrent
+                              ? Icons.radio_button_checked
+                              : Icons.account_circle_outlined,
+                          color: isCurrent ? _accentGreen : _accentCyan,
+                          size: 20,
+                        ),
+                        title: Text(
+                          aname,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          aid,
+                          style: const TextStyle(
+                            color: _accentCyan,
+                            fontSize: 11,
+                          ),
+                        ),
+                        onTap: () {
+                          Navigator.of(dialogCtx).pop();
+                          Future.microtask(() {
+                            if (!mounted) return;
+                            unawaited(
+                              _switchTestAccount(newId: aid, newName: aname),
+                            );
+                          });
+                        },
+                      );
+                    }),
+                    const Divider(color: Colors.white12),
+                  ],
+                  const Text(
+                    'إضافة / التبديل إلى حساب تجريبي:',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: nameCtrl,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'اسم الحساب (مثال: سمير)',
+                      hintStyle: const TextStyle(color: Colors.white38),
+                      filled: true,
+                      fillColor: _surfaceDark,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: idCtrl,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'المعرّف (مثال: NS-3904)',
+                      hintStyle: const TextStyle(color: Colors.white38),
+                      errorText: errorText,
+                      filled: true,
+                      fillColor: _surfaceDark,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: _accentAmber),
-              onPressed: () {
-                final newId = idCtrl.text.trim().toUpperCase();
-                final newName = nameCtrl.text.trim();
-                if (newId.isEmpty) return;
-                if (ctx.mounted) Navigator.pop(ctx);
-                unawaited(
-                  _switchTestAccount(
-                    newId: newId,
-                    newName: newName.isNotEmpty ? newName : newId,
-                  ),
-                );
-              },
-              child: const Text(
-                'تبديل',
-                style: TextStyle(
-                  color: Colors.black,
-                  fontWeight: FontWeight.bold,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: const Text(
+                  'إغلاق',
+                  style: TextStyle(color: Colors.white54),
                 ),
               ),
-            ),
-          ],
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _accentAmber),
+                onPressed: () {
+                  final newId = idCtrl.text.trim().toUpperCase();
+                  final newName = nameCtrl.text.trim();
+                  if (newId.isEmpty) {
+                    setDialogState(() => errorText = 'أدخل المعرّف أولاً');
+                    return;
+                  }
+                  Navigator.of(dialogCtx).pop();
+                  Future.microtask(() {
+                    if (!mounted) return;
+                    unawaited(
+                      _switchTestAccount(
+                        newId: newId,
+                        newName: newName.isNotEmpty ? newName : newId,
+                      ),
+                    );
+                  });
+                },
+                child: const Text(
+                  'تبديل',
+                  style: TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
+
+    idCtrl.dispose();
+    nameCtrl.dispose();
   }
 
   Future<void> _saveKnownAccountCache(Map<String, dynamic> account) async {
     final name = (account['name'] ?? '').toString().trim();
     final id = (account['id'] ?? '').toString().trim().toUpperCase();
+    if (_isSelfAccount(name, id)) return;
     final key = id.isNotEmpty ? id : _normKey(name);
     if (key.isEmpty) return;
     final photo = (account['photoUrl'] ?? '').toString().trim();
@@ -463,7 +496,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
-          _knownAccountsCacheKey, jsonEncode(_knownAccountsCache));
+          _scopedKey(_knownAccountsCacheKey), jsonEncode(_knownAccountsCache));
     } catch (_) {}
   }
 
@@ -472,11 +505,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchSuggestions.clear();
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_knownAccountsCacheKey);
+      await prefs.remove(_scopedKey(_knownAccountsCacheKey));
     } catch (_) {}
     if (mounted) {
       setState(() {});
-      _setLookupNotice('تم مسح الكاش المحلي للحسابات');
+      _setLookupNotice('تم مسح الكاش المحلي للحساب الحالي');
     }
   }
 
@@ -492,7 +525,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_offlineQueueKey, jsonEncode(_offlineQueue));
+      await prefs.setString(
+          _scopedKey(_offlineQueueKey), jsonEncode(_offlineQueue));
     } catch (e) {
       debugPrint('_enqueueOfflineOp error: $e');
     }
@@ -507,6 +541,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
+      // ✅ إصلاح: Generic type كامل
       final remaining = <Map<String, dynamic>>[];
       int synced = 0;
       String? lastErr;
@@ -652,7 +687,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         _pendingQueueCount = _offlineQueue.length;
 
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_offlineQueueKey, jsonEncode(_offlineQueue));
+        await prefs.setString(
+            _scopedKey(_offlineQueueKey), jsonEncode(_offlineQueue));
 
         if (!silent) {
           if (synced > 0) {
@@ -724,6 +760,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
+  // ✅ إصلاح: Generic types كاملة
   List<Map<String, dynamic>> _mergeMessages(
     List<Map<String, dynamic>> primary,
     List<Map<String, dynamic>> secondary,
@@ -806,6 +843,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final fromName = msg.fromName.trim();
       final rawText = msg.text.trim();
       if (rawText.isEmpty) return;
+      if (_isSelfAccount(fromName, fromId)) return;
       if (_isBlockedLocally(fromName, fromId)) return;
 
       String displayText = rawText;
@@ -908,6 +946,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .trim()
             .toUpperCase();
         final peerName = (data['acceptedByName'] ?? peerId).toString().trim();
+        if (_isSelfAccount(peerName, peerId)) continue;
+
         final peerX = (data['pubKeyX25519'] ?? '').toString().trim();
         final peerEd = (data['pubKeyEd25519'] ?? '').toString().trim();
         final sig = (data['handshakeSig'] ?? '').toString().trim();
@@ -1153,6 +1193,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (_visibilityMode == 'none') return false;
     final name = (friend['name'] ?? '').toString();
     final id = (friend['id'] ?? '').toString();
+    if (_isSelfAccount(name, id)) return false;
     if (_isBlockedLocally(name, id)) return false;
     if (friend['friendBlockedMe'] == true) return false;
     final friendAllowsMe = friend['friendAllowedMe'] != false;
@@ -1166,6 +1207,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     for (final f in _friends) {
       final name = (f['name'] ?? '').toString();
       final id = (f['id'] ?? '').toString();
+      if (_isSelfAccount(name, id)) continue;
       if (_isBlockedLocally(name, id) || f['friendBlockedMe'] == true) {
         continue;
       }
@@ -1181,6 +1223,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     for (final f in _friends) {
       final name = (f['name'] ?? '').toString();
       final id = (f['id'] ?? '').toString().trim().toUpperCase();
+      if (_isSelfAccount(name, id)) continue;
       if (excludeId != null && id == excludeId) continue;
       if (_isBlockedLocally(name, id) || f['friendBlockedMe'] == true) {
         continue;
@@ -1213,6 +1256,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       for (final friend in _friends) {
         final name = (friend['name'] ?? '').toString().trim();
         final id = (friend['id'] ?? '').toString().trim().toUpperCase();
+        if (_isSelfAccount(name, id)) continue;
         final docKey = _normKey(name.isNotEmpty ? name : id);
         if (docKey.isEmpty) continue;
 
@@ -1280,24 +1324,26 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool fromAccountSwitch = false}) async {
     try {
       await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
       _accountLocked = prefs.getBool(_accountLockedKey) ?? true;
 
-      final prefName = (prefs.getString('elnaseh_user_name_v1') ??
-              prefs.getString('userName') ??
-              '')
-          .trim();
-      if (prefName.isNotEmpty) _accountName = prefName;
+      if (!fromAccountSwitch) {
+        final prefName = (prefs.getString('elnaseh_user_name_v1') ??
+                prefs.getString('userName') ??
+                '')
+            .trim();
+        if (prefName.isNotEmpty) _accountName = prefName;
 
-      final prefId = (prefs.getString('elnaseh_user_id_v1') ??
-              prefs.getString('userId') ??
-              '')
-          .trim()
-          .toUpperCase();
-      if (prefId.isNotEmpty) _accountId = prefId;
+        final prefId = (prefs.getString('elnaseh_user_id_v1') ??
+                prefs.getString('userId') ??
+                '')
+            .trim()
+            .toUpperCase();
+        if (prefId.isNotEmpty) _accountId = prefId;
+      }
 
       if (_accountId.isNotEmpty) {
         await _saveTestAccountToList(_accountId, _accountName);
@@ -1322,14 +1368,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (_) {}
       }
 
+      final hasScopedId = _accountId.trim().isNotEmpty;
+
       _visibilityMode =
           (prefs.getString(_scopedKey('radarVisibilityMode')) ??
-                  prefs.getString('radarVisibilityMode') ??
-                  'all')
+                  (hasScopedId
+                      ? 'all'
+                      : (prefs.getString('radarVisibilityMode') ?? 'all')))
               .trim();
 
       _knownAccountsCache.clear();
-      final rawCache = prefs.getString(_knownAccountsCacheKey);
+      final rawCache = prefs.getString(_scopedKey(_knownAccountsCacheKey)) ??
+          (hasScopedId ? null : prefs.getString(_knownAccountsCacheKey));
       if (rawCache != null && rawCache.trim().isNotEmpty) {
         try {
           final decodedC = jsonDecode(rawCache);
@@ -1345,7 +1395,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       _offlineQueue.clear();
-      final rawQueue = prefs.getString(_offlineQueueKey);
+      final rawQueue = prefs.getString(_scopedKey(_offlineQueueKey)) ??
+          (hasScopedId ? null : prefs.getString(_offlineQueueKey));
       if (rawQueue != null && rawQueue.trim().isNotEmpty) {
         try {
           final decodedQ = jsonDecode(rawQueue);
@@ -1359,9 +1410,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _pendingQueueCount = _offlineQueue.length;
 
       _blocked.clear();
-      final rawBlocked =
-          prefs.getString(_scopedKey('elnaseh_blocked_users_v2')) ??
-              prefs.getString('elnaseh_blocked_users_v2');
+      final rawBlocked = prefs.getString(_scopedKey('elnaseh_blocked_users_v2')) ??
+          (hasScopedId
+              ? null
+              : prefs.getString('elnaseh_blocked_users_v2'));
       if (rawBlocked != null && rawBlocked.trim().isNotEmpty) {
         try {
           final decoded = jsonDecode(rawBlocked);
@@ -1371,6 +1423,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 final name = (m['name'] ?? '').toString().trim();
                 final id = (m['id'] ?? '').toString().trim();
                 if (name.isEmpty && id.isEmpty) continue;
+                if (_isSelfAccount(name, id)) continue;
                 _blocked.add({'name': name, 'id': id});
               }
             }
@@ -1378,28 +1431,30 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (e) {
           debugPrint('_loadData blocked decode error: $e');
         }
-      } else {
+      } else if (!hasScopedId) {
         final legacy = prefs.getStringList('elnaseh_blocked_users_v1') ?? [];
         for (final b in legacy) {
           final label = b.toString().trim();
-          if (label.isEmpty) continue;
+          if (label.isEmpty || _isSelfAccount(label, label)) continue;
           _blocked.add({'name': label, 'id': ''});
         }
       }
 
-      final openRadar =
-          (prefs.getStringList(_scopedKey('elnaseh_radar_open_friends_v1')) ??
-                  prefs.getStringList('elnaseh_radar_open_friends_v1') ??
-                  [])
-              .map((e) => _normKey(e.toString()))
-              .toSet();
+      final openRadar = (prefs.getStringList(
+                  _scopedKey('elnaseh_radar_open_friends_v1')) ??
+              (hasScopedId
+                  ? const <String>[]
+                  : (prefs.getStringList('elnaseh_radar_open_friends_v1') ??
+                      const <String>[])))
+          .map((e) => _normKey(e.toString()))
+          .toSet();
 
       final Map<String, Map<String, dynamic>> merged = {};
       int ddmKept = 0;
 
       String? rawFriendsJson = await _readFriendsFileEncrypted();
 
-      if (rawFriendsJson == null) {
+      if (rawFriendsJson == null && !hasScopedId) {
         try {
           final legacy = await _friendsJsonFile();
           if (await legacy.exists()) {
@@ -1422,6 +1477,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 final id = (item['id'] ?? '').toString().trim().toUpperCase();
                 final name = (item['name'] ?? id).toString().trim();
                 if (id.isEmpty && name.isEmpty) continue;
+                if (_isSelfAccount(name, id)) continue;
                 final key = (id.isNotEmpty ? id : name).toUpperCase();
                 final blockedLocally = _isBlockedLocally(name, id);
                 final wantsDdm = item['deadManSwitchEnabled'] == true;
@@ -1459,12 +1515,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       final prefFriends =
           prefs.getStringList(_scopedKey('elnaseh_friends_list_v1')) ??
-              prefs.getStringList('elnaseh_friends_list_v1') ??
-              [];
+              (hasScopedId
+                  ? const <String>[]
+                  : (prefs.getStringList('elnaseh_friends_list_v1') ??
+                      const <String>[]));
       for (final rawFriend in prefFriends) {
         final name = rawFriend.toString().trim();
         if (name.isEmpty) continue;
         final key = name.toUpperCase();
+        if (_isSelfAccount(name, key)) continue;
         if (!merged.containsKey(key) && !_isBlockedLocally(name, key)) {
           merged[key] = {
             'id': key.startsWith('NS-') ? key : 'FR-$key',
@@ -1479,27 +1538,32 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      final syncSvc = FriendSyncService.instance;
-      for (final rawId in syncSvc.radarFriendIds) {
-        final id = rawId.toString().trim().toUpperCase();
-        if (id.isEmpty) continue;
-        if (!merged.containsKey(id) && !_isBlockedLocally(id, id)) {
-          merged[id] = {
-            'id': id,
-            'name': id,
-            'photoUrl': '',
-            'radarOpen': true,
-            'friendAllowedMe': true,
-            'friendBlockedMe': false,
-            'sosEnabled': false,
-            'deadManSwitchEnabled': false,
-          };
+      // لا ندمج radarFriendIds العامة عند التبديل حتى يبقى كل حساب معزولاً بالكامل.
+      if (!fromAccountSwitch && !hasScopedId) {
+        final syncSvc = FriendSyncService.instance;
+        for (final rawId in syncSvc.radarFriendIds) {
+          final id = rawId.toString().trim().toUpperCase();
+          if (id.isEmpty || _isSelfAccount(id, id)) continue;
+          if (!merged.containsKey(id) && !_isBlockedLocally(id, id)) {
+            merged[id] = {
+              'id': id,
+              'name': id,
+              'photoUrl': '',
+              'radarOpen': true,
+              'friendAllowedMe': true,
+              'friendBlockedMe': false,
+              'sosEnabled': false,
+              'deadManSwitchEnabled': false,
+            };
+          }
         }
       }
 
       final rawRequests =
           prefs.getString(_scopedKey('elnaseh_friend_requests_v1')) ??
-              prefs.getString('elnaseh_friend_requests_v1');
+              (hasScopedId
+                  ? null
+                  : prefs.getString('elnaseh_friend_requests_v1'));
       _friendRequests.clear();
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
         try {
@@ -1508,6 +1572,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             for (final m in decodedReq) {
               if (m is Map) {
                 final copy = Map<String, dynamic>.from(m);
+                final rName = (copy['name'] ?? '').toString();
+                final rId = (copy['id'] ?? '').toString();
+                if (_isSelfAccount(rName, rId)) continue;
                 copy['createdAtMs'] ??= DateTime.now().millisecondsSinceEpoch;
                 if (!_isExpiredRequest(copy)) {
                   _friendRequests.add(copy);
@@ -1522,15 +1589,20 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       final rawMessages =
           prefs.getString(_scopedKey('elnaseh_peer_messages_v1')) ??
-              prefs.getString('elnaseh_peer_messages_v1');
+              (hasScopedId
+                  ? null
+                  : prefs.getString('elnaseh_peer_messages_v1'));
       _messagesByPeer.clear();
       if (rawMessages != null && rawMessages.trim().isNotEmpty) {
         try {
           final decodedMsgs = jsonDecode(rawMessages);
           if (decodedMsgs is Map) {
             decodedMsgs.forEach((k, v) {
+              final threadKey = k.toString();
+              if (_isSelfAccount(threadKey, threadKey)) return;
               if (v is Iterable) {
-                _messagesByPeer[k.toString()] = v
+                // ✅ إصلاح: whereType<Map>()
+                _messagesByPeer[threadKey] = v
                     .whereType<Map>()
                     .map((item) => Map<String, dynamic>.from(item))
                     .toList();
@@ -1585,6 +1657,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final fromId = (data['fromId'] ?? '').toString().trim().toUpperCase();
         final fromName = (data['fromName'] ?? '').toString().trim();
         if (fromName.isEmpty && fromId.isEmpty) continue;
+        if (_isSelfAccount(fromName, fromId)) continue;
         if (_isBlockedLocally(fromName, fromId)) continue;
 
         final peerX = (data['fromPubKeyX25519'] ?? '').toString().trim();
@@ -1669,6 +1742,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
+      // ✅ إصلاح: Generic type كامل
       final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
@@ -1678,6 +1752,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
         final reqName = (req['name'] ?? '').toString().trim();
         final reqId = (req['id'] ?? '').toString().trim().toUpperCase();
+        if (_isSelfAccount(reqName, reqId)) continue;
         final storedDocKey = _normKey((req['targetDocKey'] ?? '').toString());
         final stillPending = storedDocKey.isNotEmpty
             ? activeTargetKeys.contains(storedDocKey)
@@ -1696,7 +1771,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     (f['id'] ?? '').toString().toUpperCase() == reqId) ||
                 _normKey((f['name'] ?? '').toString()) == _normKey(reqName),
           );
-          if (!alreadyFriend && !_isBlockedLocally(reqName, reqId)) {
+          if (!alreadyFriend &&
+              !_isSelfAccount(reqName, reqId) &&
+              !_isBlockedLocally(reqName, reqId)) {
             _friends.add({
               'id': reqId,
               'name': reqName.isNotEmpty ? reqName : reqId,
@@ -1751,7 +1828,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           _scopedKey('elnaseh_friends_list_v1'), names);
       await prefs.setStringList(
           _scopedKey('elnaseh_radar_open_friends_v1'), openNames);
-      await prefs.setStringList('allowedRadarFriendIds', allowedIds);
+      await prefs.setString(_scopedKey('allowedRadarFriendIds'), jsonEncode(allowedIds));
       await prefs.setString(
           _scopedKey('elnaseh_blocked_users_v2'), jsonEncode(_blocked));
       await prefs.setString(
@@ -1820,6 +1897,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
+  // ✅ إصلاح: Generic type كامل
   Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
@@ -1837,6 +1915,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final name = (acc['name'] ?? '').toString().trim();
       final id = (acc['id'] ?? '').toString().trim().toUpperCase();
       if (name.isEmpty && id.isEmpty) return;
+      if (_isSelfAccount(name, id)) return;
       if (_isBlockedLocally(name, id) || acc['friendBlockedMe'] == true) return;
       final score = _rankMatch(query: q, name: name, id: id);
       if (score < 0) return;
@@ -1845,7 +1924,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final photo = (acc['photoUrl'] ?? '').toString().trim();
       final totalScore = score + sourceBoost;
 
-      final candidate = {
+      final candidate = <String, dynamic>{
         'id': id,
         'name': name.isNotEmpty ? name : id,
         'photoUrl': photo,
@@ -1857,7 +1936,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       } else {
         final prevPhoto = (prev.value['photoUrl'] ?? '').toString().trim();
         final mergedPhoto = photo.isNotEmpty ? photo : prevPhoto;
-        final merged = {
+        final merged = <String, dynamic>{
           'id': prev.value['id'].toString().isNotEmpty ? prev.value['id'] : id,
           'name': prev.value['name'].toString().isNotEmpty
               ? prev.value['name']
@@ -1901,7 +1980,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   (_normKey(_accountId).isNotEmpty &&
                       blockedNames.contains(_normKey(_accountId)));
           if (!blockedByPeer) {
-            final acc = {
+            final acc = <String, dynamic>{
               'id': id,
               'name': name.isNotEmpty ? name : q,
               'photoUrl': _extractPhotoUrl(d),
@@ -1927,7 +2006,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           final d = doc.data();
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
           final name = (d['displayName'] ?? q).toString().trim();
-          final acc = {
+          final acc = <String, dynamic>{
             'id': id,
             'name': name.isNotEmpty ? name : q,
             'photoUrl': _extractPhotoUrl(d),
@@ -1954,7 +2033,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           final d = doc.data();
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
           final name = (d['displayName'] ?? '').toString().trim();
-          final acc = {
+          final acc = <String, dynamic>{
             'id': id,
             'name': name.isNotEmpty ? name : id,
             'photoUrl': _extractPhotoUrl(d),
@@ -2036,6 +2115,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           threadKey: tKey,
           peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
           peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
+          // ✅ إصلاح: Generic type كامل
           initialLocalMessages:
               List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
@@ -2043,6 +2123,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             if (!mounted) return;
             final merged = _mergeMessages(
               _messagesByPeer[threadKey] ?? [],
+              // ✅ إصلاح: Generic type كامل
               List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
@@ -2210,6 +2291,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final resolvedId = (found['id'] ?? '').toString().trim().toUpperCase();
     final photoUrl = (found['photoUrl'] ?? '').toString().trim();
     if (resolvedName.isEmpty && resolvedId.isEmpty) return;
+    if (_isSelfAccount(resolvedName, resolvedId)) {
+      _setLookupNotice('لا يمكنك إرسال طلب صداقة لحسابك الحالي', isError: true);
+      return;
+    }
 
     final alreadyFriend = _friends.any(
       (f) =>
@@ -2318,6 +2403,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _setLookupNotice('أدخل اسم أو معرّف الحساب', isError: true);
       return;
     }
+    if (_isSelfAccount(raw, raw)) {
+      _setLookupNotice('لا يمكنك إرسال طلب صداقة لحسابك الحالي', isError: true);
+      return;
+    }
     if (_isBlockedLocally(raw, raw.toUpperCase())) {
       _setLookupNotice('الحساب محظور محلياً', isError: true);
       return;
@@ -2347,6 +2436,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final name = (req['name'] ?? '').toString().trim();
     final id = (req['id'] ?? '').toString().trim().toUpperCase();
     if (name.isEmpty && id.isEmpty) return;
+    if (_isSelfAccount(name, id)) return;
 
     await _runLocked('friend_req_$id', () async {
       final myDocKey = _normKey(_accountName);
@@ -2673,6 +2763,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final bound = idx >= 0 ? _friends[idx] : friend;
     final name = (bound['name'] ?? '').toString().trim();
     final id = (bound['id'] ?? '').toString().trim().toUpperCase();
+    if (_isSelfAccount(name, id)) return;
     final label = name.isNotEmpty ? name : id;
 
     await _runLocked('block_$id', () async {
@@ -2706,7 +2797,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _normKey((b['name'] ?? '').toString()) == _normKey(name) &&
             _normKey((b['id'] ?? '').toString()) == _normKey(id));
         final displayName = name.isNotEmpty ? name : id;
-        if (displayName.isEmpty) return;
+        if (displayName.isEmpty || _isSelfAccount(displayName, id)) return;
         final exists = _friends.any(
           (f) =>
               _normKey((f['name'] ?? '').toString()) ==
@@ -3068,6 +3159,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     for (final f in _friends) {
       final name = (f['name'] ?? '').toString();
       final id = (f['id'] ?? '').toString();
+      if (_isSelfAccount(name, id)) continue;
       if (_isBlockedLocally(name, id) || f['friendBlockedMe'] == true) {
         continue;
       }
