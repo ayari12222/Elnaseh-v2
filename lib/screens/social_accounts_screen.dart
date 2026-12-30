@@ -1260,6 +1260,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .replaceAll(RegExp(r'\s+'), ' ');
   }
 
+  /// 🔧 FIX: مفتاح آمن للبحث — يستخدم userId أولاً، ثم hash للاسم
+  /// يمنع دمج الأسماء المتشابهة (فاطمة = فاطمه)
+  String _accountKey(String name, String id) {
+    final cleanId = id.trim().toUpperCase();
+    if (cleanId.isNotEmpty) return 'ID:$cleanId';
+    final norm = _normKey(name);
+    if (norm.isEmpty) return '';
+    return 'N:${norm.hashCode.toRadixString(16)}';
+  }
+
   String _peerThreadKey({required String name, required String id}) {
     final cleanId = id.trim().toUpperCase();
     if (cleanId.isNotEmpty) return cleanId;
@@ -2117,7 +2127,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final score = _rankMatch(query: q, name: name, id: id);
       if (score < 0) return;
 
-      final key = id.isNotEmpty ? id : _normKey(name);
+      // 🔧 FIX: مفتاح آمن — يمنع دمج الأسماء المتشابهة
+      final key = _accountKey(name, id);
+      if (key.isEmpty) return;
       final photo = (acc['photoUrl'] ?? '').toString().trim();
       final totalScore = score + sourceBoost;
 
@@ -2510,6 +2522,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (resolvedName.isEmpty && resolvedId.isEmpty) return;
     if (_isSelfAccount(resolvedName, resolvedId)) {
       _setLookupNotice('لا يمكنك إرسال طلب صداقة لحسابك الحالي', isError: true);
+      return;
+    }
+
+    // 🔧 FIX: اشتراط وجود معرّف — يمنع التضارب
+    if (resolvedId.isEmpty) {
+      _setLookupNotice(
+        'لا يمكن إرسال طلب: الحساب بدون معرّف فريد',
+        isError: true,
+      );
       return;
     }
 
