@@ -88,7 +88,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   String _accountId = '';
   String _accountName = '';
-  // 🔧 FIX #1: معرّف مثبّت يُستخدم في _scopedKey لمنع التضارب أثناء التبديل
+  // 🔧 معرّف مثبّت يُستخدم في _scopedKey لمنع التضارب أثناء التبديل
   String _persistedAccountId = '';
 
   String _searchQuery = '';
@@ -108,7 +108,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _persistDebounce;
   bool _persistCloudPending = false;
 
-  // 🔧 FIX #6: cache لنتيجة فحص الإنترنت
+  // 🔧 cache لنتيجة فحص الإنترنت
   DateTime? _lastInternetCheckAt;
   bool _lastInternetCheckResult = false;
 
@@ -191,13 +191,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
-  // 🔧 FIX #4: التقاط المعرّف لحظة الجدولة لمنع الكتابة تحت حساب خاطئ
+  // 🔧 التقاط المعرّف لحظة الجدولة لمنع الكتابة تحت حساب خاطئ
   void _schedulePersist({bool syncCloud = false}) {
     _persistCloudPending = _persistCloudPending || syncCloud;
     _persistDebounce?.cancel();
     final capturedAccountId = _accountId;
     _persistDebounce = Timer(_persistDebounceDuration, () {
-      // إذا تغيّر الحساب قبل تنفيذ المؤقت، تجاهل هذه العملية
       if (_accountId != capturedAccountId) {
         debugPrint(
             '[Persist] skipping stale persist: captured=$capturedAccountId current=$_accountId');
@@ -209,7 +208,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 FIX #6: cache لفحص الإنترنت
+  // 🔧 cache لفحص الإنترنت
   Future<bool> _hasInternetReachability({bool forceRefresh = false}) async {
     final now = DateTime.now();
     if (!forceRefresh &&
@@ -267,13 +266,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  /// 🔧 FIX #2: _scopedKey يستخدم _persistedAccountId المثبّت
+  /// 🔧 _scopedKey يستخدم _persistedAccountId المثبّت
   String _scopedKey(String baseKey) {
     final id = _persistedAccountId.trim().toUpperCase();
     return id.isEmpty ? baseKey : '${baseKey}_$id';
   }
 
-  // 🔧 FIX #3: مسح كامل يشمل مفتاح الملف في FlutterSecureStorage
+  /// 🔧 مسح كامل يشمل مفتاح الملف في FlutterSecureStorage
   Future<void> _wipeScopedAccountData(String accountId) async {
     final upper = accountId.trim().toUpperCase();
     if (upper.isEmpty) return;
@@ -292,7 +291,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     for (final k in keys) {
       await prefs.remove(k);
     }
-    // 🔧 FIX #3: مسح مفتاح التشفير من التخزين الآمن
     try {
       const storage = FlutterSecureStorage();
       await storage.delete(key: '${_fileKeyStorageKey}_$upper');
@@ -307,20 +305,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   Future<void> _saveTestAccountToList(String id, String name) async {
-    final cleanId = id.trim().toUpperCase();
-    final cleanName = name.trim().isNotEmpty ? name.trim() : cleanId;
-    if (cleanId.isEmpty) return;
+    return _runLocked('test_accounts', () async {
+      final cleanId = id.trim().toUpperCase();
+      final cleanName = name.trim().isNotEmpty ? name.trim() : cleanId;
+      if (cleanId.isEmpty) return;
 
-    _testAccounts.removeWhere((e) => (e['id'] ?? '').toUpperCase() == cleanId);
-    _testAccounts.insert(0, {'id': cleanId, 'name': cleanName});
+      _testAccounts
+          .removeWhere((e) => (e['id'] ?? '').toUpperCase() == cleanId);
+      _testAccounts.insert(0, {'id': cleanId, 'name': cleanName});
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_testAccountsKey, jsonEncode(_testAccounts));
-    } catch (_) {}
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_testAccountsKey, jsonEncode(_testAccounts));
+      } catch (_) {}
+    });
   }
 
-  // 🔧 FIX #5: تبديل آمن — إلغاء persist المعلّق، انتظار الجاري، ثم تبديل
+  // 🔧 تبديل آمن — إلغاء persist المعلّق، انتظار الجاري، ثم تبديل
   Future<void> _switchTestAccount({
     required String newId,
     required String newName,
@@ -335,17 +336,33 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final cleanName = newName.trim().isNotEmpty ? newName.trim() : cleanId;
     if (cleanId.isEmpty) return;
 
-    // 1. إلغاء أي persist معلّق
+    // 🔧 1. إلغاء أي persist معلّق
     _persistDebounce?.cancel();
     _persistDebounce = null;
     _persistCloudPending = false;
 
-    // 2. انتظار أي persist جارٍ + كتابة بيانات الحساب القديم تحت معرّفه
+    // 🔧 2. محاولة مزامنة/حفظ offline queue قبل التبديل
+    if (_offlineQueue.isNotEmpty) {
+      final online = await _hasInternetReachability();
+      if (online) {
+        await _syncOfflineQueue(silent: true);
+      } else {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+            _scopedKey(_offlineQueueKey),
+            jsonEncode(_offlineQueue),
+          );
+        } catch (_) {}
+      }
+    }
+
+    // 🔧 3. انتظار أي persist جارٍ + كتابة بيانات الحساب القديم
     await _runLocked('persist', () async {
       await _persistAndSync(syncCloud: false);
     });
 
-    // 3. إلغاء الـ listeners القديمة
+    // 🔧 4. إلغاء الـ listeners القديمة
     await _requestsSub?.cancel();
     await _incomingReqSub?.cancel();
     await _acceptsSub?.cancel();
@@ -359,10 +376,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _saveTestAccountToList(cleanId, cleanName);
 
     if (!mounted) return;
-    // 4. تبديل _accountId + _persistedAccountId معاً
+    // 🔧 5. تبديل _accountId + _persistedAccountId معاً
     setState(() {
       _accountId = cleanId;
-      _persistedAccountId = cleanId; // 🔧 FIX
+      _persistedAccountId = cleanId;
       _accountName = cleanName;
       _loading = true;
       _visibilityMode = 'all';
@@ -377,7 +394,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchCtrl.clear();
     _quickAddCtrl.clear();
 
-    // 5. تحميل بيانات الحساب الجديد
+    // 🔧 6. تحميل بيانات الحساب الجديد
     await _loadData(fromAccountSwitch: true);
     _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
   }
@@ -863,7 +880,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  // 🔧 FIX #7: معالجة timestampMs بأمان (قد يكون Timestamp أو double)
+  // 🔧 معالجة timestampMs بأمان
   List<Map<String, dynamic>> _mergeMessages(
     List<Map<String, dynamic>> primary,
     List<Map<String, dynamic>> secondary,
@@ -949,8 +966,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!mounted) return;
       if (msg.type != 'chat') return;
 
-      // 🔧 FIX #8: التحقق من الحساب الحالي قبل معالجة الرسالة
       final capturedAccountId = _accountId;
+      final capturedPersistedId = _persistedAccountId;
       if (capturedAccountId.isEmpty) return;
 
       final fromId = msg.fromId.trim().toUpperCase();
@@ -997,8 +1014,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         } catch (_) {}
       }
 
-      // 🔧 FIX #8: تجاهل الرسالة إذا تغيّر الحساب أثناء المعالجة
-      if (_accountId != capturedAccountId) {
+      if (_accountId != capturedAccountId ||
+          _persistedAccountId != capturedPersistedId) {
         debugPrint('[Mesh] account changed during processing, dropping message');
         return;
       }
@@ -1053,7 +1070,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .collection('friend_accepts')
         .snapshots()
         .listen((snap) async {
-      // 🔧 FIX #9: تجاهل إذا تغيّر الحساب
       if (_accountId != capturedAccountId) return;
       if (!mounted) return;
       final cryptoSvc = FriendCryptoService.instance;
@@ -1374,7 +1390,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return false;
   }
 
-  // 🔧 FIX #10: التحقق من الحساب أثناء المعالجة
+  // 🔧 التحقق من الحساب أثناء المعالجة
   Future<void> _refreshPeerRadarStatuses() async {
     final capturedAccountId = _accountId;
     final online = await _hasInternetReachability();
@@ -1449,7 +1465,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             friend['deadManSwitchEnabled'] = false;
           }
 
-          // 🔧 FIX #11: جمع الكاش في batch واحد بدل N استدعاءات
           cacheBatch[id.isNotEmpty ? id : _normKey(name)] = {
             'id': id,
             'name': name.isNotEmpty ? name : id,
@@ -1459,8 +1474,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // 🔧 FIX #11: كتابة الكاش دفعة واحدة
+      // 🔧 كتابة الكاش دفعة واحدة
       if (_accountId == capturedAccountId && cacheBatch.isNotEmpty) {
+        if (_persistedAccountId != capturedAccountId) {
+          debugPrint('[Refresh] persisted id changed, skipping cache write');
+          return;
+        }
         cacheBatch.forEach((k, v) => _knownAccountsCache[k] = v);
         try {
           final prefs = await SharedPreferences.getInstance();
@@ -1481,9 +1500,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
 
-      // 🔧 FIX #12: تحديث _accountLocked بشكل صحيح
+      // 🔧 تحديث _accountLocked بشكل صحيح
       if (!prefs.containsKey(_accountLockedKey)) {
-        // أول تشغيل — فتح القفل افتراضياً (يمكن للمستخدم التبديل)
         await prefs.setBool(_accountLockedKey, false);
       }
       _accountLocked = prefs.getBool(_accountLockedKey) ?? false;
@@ -1502,7 +1520,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .toUpperCase();
         if (prefId.isNotEmpty) _accountId = prefId;
 
-        // 🔧 FIX #13: احترام initialAccountId إذا كان محدداً
+        // 🔧 احترام initialAccountId إذا كان محدداً
         if (widget.initialAccountId != null &&
             widget.initialAccountId!.trim().isNotEmpty &&
             _accountId.isEmpty) {
@@ -1515,7 +1533,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // 🔧 FIX #2: تثبيت المعرّف قبل أي قراءة/كتابة
+      // 🔧 تثبيت المعرّف قبل أي قراءة/كتابة
       _persistedAccountId = _accountId.trim().toUpperCase();
 
       if (_accountId.isNotEmpty) {
@@ -1628,20 +1646,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       String? rawFriendsJson = await _readFriendsFileEncrypted();
 
-      // 🔧 FIX #14: الترحيل من الملف القديم فقط إذا لم يكن هناك حساب معزول
-      if (rawFriendsJson == null && !hasScopedId) {
+      // 🔧 الترحيل من الملف القديم فقط إذا لم يكن هناك حساب معزول
+      if (rawFriendsJson == null && !hasScopedId && _accountId.isEmpty) {
         try {
           final legacy = await _friendsJsonFile();
           if (await legacy.exists()) {
             rawFriendsJson = await legacy.readAsString();
             if (rawFriendsJson.trim().isNotEmpty) {
               debugPrint('[SocialAccounts] migrating legacy friends JSON');
-              // حذف الملف القديم بعد الترحيل الناجح
-              try {
-                await legacy.delete();
-                debugPrint('[SocialAccounts] legacy file deleted');
-              } catch (_) {}
             }
+            try {
+              await legacy.delete();
+              debugPrint('[SocialAccounts] legacy file deleted');
+            } catch (_) {}
           }
         } catch (e) {
           debugPrint('_loadData legacy read error: $e');
@@ -1841,7 +1858,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .collection('friend_requests')
         .snapshots()
         .listen((snap) async {
-      // 🔧 FIX #9: تجاهل إذا تغيّر الحساب
       if (_accountId != capturedAccountId) return;
       if (!mounted) return;
       final cryptoSvc = FriendCryptoService.instance;
@@ -1920,7 +1936,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 FIX #15: إزالة القبول التلقائي الخطير
+  // 🔧 إزالة القبول التلقائي الخطير
   void _startOutgoingRequestsListener() {
     unawaited(_requestsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
@@ -1962,10 +1978,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _normKey((op['targetDocKey'] ?? '').toString()) ==
                 (storedDocKey.isNotEmpty ? storedDocKey : _normKey(reqName)));
 
-        // 🔧 FIX #15: إذا اختفى الطلب، احذفه من القائمة فقط — لا تُضِف كصديق تلقائياً
+        // 🔧 إذا اختفى الطلب، احذفه من القائمة فقط — لا تُضِف كصديق تلقائياً
         if (!stillPending && !hasPendingSendOp) {
-          // الطلب لم يعد موجوداً — قد يكون قُبل (سيأتي عبر friend_accepts)
-          // أو رُفض/انتهت صلاحيته — في كل الأحوال لا نضيفه كصديق هنا
           changed = true;
         } else {
           remaining.add(req);
@@ -1984,10 +1998,15 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 FIX #16: استخدام _runLocked('persist') لمنع التزامن
+  // 🔧 استخدام _runLocked('persist') لمنع التزامن
   Future<void> _persistAndSync({bool syncCloud = true}) async {
     return _runLocked('persist', () async {
       try {
+        final capturedId = _persistedAccountId;
+        if (capturedId.isEmpty) {
+          debugPrint('[Persist] skipped: no persisted account id');
+          return;
+        }
         final prefs = await SharedPreferences.getInstance();
         final names = _friends
             .map((e) => (e['name'] ?? '').toString().trim())
@@ -2033,8 +2052,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 })
             .toList();
         await _writeFriendsFileEncrypted(jsonEncode(jsonList));
-
-        // 🔧 FIX #14: لم يعد يحذف الملف القديم في كل مرة — تم في _loadData فقط
 
         final syncSvc = FriendSyncService.instance;
         if (_accountId.isNotEmpty || _accountName.isNotEmpty) {
@@ -2140,11 +2157,30 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       try {
         final db = FirebaseFirestore.instance;
 
-        final byDoc = await db
-            .collection('elnaseh_usernames')
-            .doc(norm)
-            .get()
-            .timeout(const Duration(seconds: 4));
+        // 🔧 تشغيل 3 استعلامات بالتوازي
+        final results = await Future.wait([
+          db.collection('elnaseh_usernames').doc(norm).get()
+              .timeout(const Duration(seconds: 4)),
+          db
+              .collection('elnaseh_usernames')
+              .where('userId', isEqualTo: upper)
+              .limit(3)
+              .get()
+              .timeout(const Duration(seconds: 4)),
+          db
+              .collection('elnaseh_usernames')
+              .orderBy('normalizedName')
+              .startAt([norm])
+              .endAt(['$norm\uf8ff'])
+              .limit(6)
+              .get()
+              .timeout(const Duration(seconds: 4)),
+        ]);
+
+        final byDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
+        final byId = results[1] as QuerySnapshot<Map<String, dynamic>>;
+        final byPrefix = results[2] as QuerySnapshot<Map<String, dynamic>>;
+
         if (byDoc.exists && byDoc.data() != null) {
           final d = byDoc.data()!;
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
@@ -2176,12 +2212,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           }
         }
 
-        final byId = await db
-            .collection('elnaseh_usernames')
-            .where('userId', isEqualTo: upper)
-            .limit(3)
-            .get()
-            .timeout(const Duration(seconds: 4));
         for (final doc in byId.docs) {
           final d = doc.data();
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
@@ -2201,14 +2231,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           addCandidate(acc, inFriends: inFriends, sourceBoost: 90);
         }
 
-        final byPrefix = await db
-            .collection('elnaseh_usernames')
-            .orderBy('normalizedName')
-            .startAt([norm])
-            .endAt(['$norm\uf8ff'])
-            .limit(6)
-            .get()
-            .timeout(const Duration(seconds: 4));
         for (final doc in byPrefix.docs) {
           final d = doc.data();
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
@@ -2295,8 +2317,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           threadKey: tKey,
           peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
           peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
-          initialLocalMessages: List<Map<String, dynamic>>.from(
-              _messagesByPeer[tKey] ?? const []),
+          initialLocalMessages:
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
@@ -2314,6 +2336,23 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             label: label,
             photoUrl: peerPhotoUrl,
           ),
+          // 🔧 تمرير onSendMeshMessage لتشغيل الإرسال عبر Mesh
+          onSendMeshMessage: ({
+            required String peerId,
+            required String peerName,
+            required String text,
+          }) async {
+            try {
+              return await FriendSyncService.instance.sendMeshMessage(
+                peerId: peerId,
+                peerName: peerName,
+                text: text,
+              );
+            } catch (e) {
+              debugPrint('[SocialAccounts] sendMeshMessage error: $e');
+              return false;
+            }
+          },
         ),
       ),
     );
@@ -2566,7 +2605,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  // 🔧 FIX #17: نقل _lastRequestActionAt بعد التحقق
+  // 🔧 نقل _lastRequestActionAt بعد التحقق
   Future<void> _sendFriendRequest() async {
     if (_lookupBusy) return;
 
