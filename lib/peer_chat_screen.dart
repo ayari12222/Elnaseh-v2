@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -10,10 +13,12 @@ class PeerChatScreen extends StatefulWidget {
   final String accountName;
   final String peerName;
   final String peerId;
+  final String? peerPhotoUrl;
+  final String? peerAvatarBase64;
   final String threadKey;
-  final List<Map<String, dynamic>> initialLocalMessages;
+  final List> initialLocalMessages;
   final bool Function() isBlockedCheck;
-  final void Function(String threadKey, List<Map<String, dynamic>> messages)
+  final void Function(String threadKey, List> messages)
       onMessagesUpdated;
   final void Function(String msg, {bool isError}) onNotice;
   final Widget Function(String label)? avatarBuilder;
@@ -29,6 +34,8 @@ class PeerChatScreen extends StatefulWidget {
     required this.accountName,
     required this.peerName,
     required this.peerId,
+    this.peerPhotoUrl,
+    this.peerAvatarBase64,
     required this.threadKey,
     required this.initialLocalMessages,
     required this.isBlockedCheck,
@@ -45,14 +52,12 @@ class PeerChatScreen extends StatefulWidget {
 class _PeerChatScreenState extends State<PeerChatScreen>
     with WidgetsBindingObserver {
   // ===== الألوان =====
-  static const Color _bgDark = Color(0xFF121212);
   static const Color _surfaceDark = Color(0xFF181818);
   static const Color _cardDark = Color(0xFF1E1E1E);
   static const Color _accentBlue = Color(0xFF1E88E5);
   static const Color _accentCyan = Color(0xFF00E5FF);
   static const Color _accentRed = Color(0xFFFE2C55);
   static const Color _accentAmber = Color(0xFFFFB300);
-  static const Color _accentGreen = Color(0xFF2ECC71);
 
   // ===== لوحة ألوان الفقاعات =====
   static const List<Color> _bubblePalette = [
@@ -92,9 +97,9 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   final TextEditingController _inputCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final List<Map<String, dynamic>> _messages = [];
+  final List> _messages = [];
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
+  StreamSubscription<QuerySnapshot>>? _chatSub;
 
   Map<String, dynamic>? _replyTarget;
   Color _myBubbleColor = _bubblePalette[0];
@@ -109,6 +114,14 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   final Set<String> _locallyDeletedIds = {};
   bool _selectionMode = false;
   final Set<int> _selectedIndices = {};
+
+  // ===== إشعار داخلي عائم =====
+  String? _inAppBannerTitle;
+  String? _inAppBannerBody;
+  bool _inAppBannerError = false;
+  Timer? _bannerTimer;
+  bool _initialStreamLoaded = false;
+  final Set<String> _seenStreamIds = {};
 
   bool get _canUseCloud =>
       widget.peerId.trim().isNotEmpty && widget.accountId.trim().isNotEmpty;
@@ -214,6 +227,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _bannerTimer?.cancel();
     unawaited(_chatSub?.cancel());
     _inputCtrl.dispose();
     _searchCtrl.dispose();
@@ -226,10 +240,33 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
       }
+    });
+  }
+
+  void _showInAppBanner({
+    required String title,
+    required String body,
+    bool isError = false,
+    Duration duration = const Duration(seconds: 3),
+  }) {
+    if (!mounted) return;
+    _bannerTimer?.cancel();
+    setState(() {
+      _inAppBannerTitle = title;
+      _inAppBannerBody = body;
+      _inAppBannerError = isError;
+    });
+    _bannerTimer = Timer(duration, () {
+      if (!mounted) return;
+      setState(() {
+        _inAppBannerTitle = null;
+        _inAppBannerBody = null;
+        _inAppBannerError = false;
+      });
     });
   }
 
@@ -245,25 +282,59 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         .listen((snap) {
       if (!mounted) return;
 
-      final synced = <Map<String, dynamic>>[];
+      final synced = >[];
+      final unreadFromPeer = <DocumentReference>>[];
+      final myIdUpper = widget.accountId.trim().toUpperCase();
+
       for (final d in snap.docs) {
         if (_locallyDeletedIds.contains(d.id)) continue;
         final m = d.data();
+        final fromId = (m['fromId'] ?? '').toString();
+        final text = (m['text'] ?? '').toString();
+        final isRead = m['readAt'] != null || m['status'] == 'read';
+        final isDelivered =
+            isRead || m['deliveredAt'] != null || m['status'] == 'delivered';
+
+        if (fromId.toUpperCase() != myIdUpper && !isRead) {
+          unreadFromPeer.add(d.reference);
+        }
+
+        final isNewFromPeer = _initialStreamLoaded &&
+            fromId.toUpperCase() != myIdUpper &&
+            !_seenStreamIds.contains(d.id);
+
+        if (isNewFromPeer && !_muted && text.trim().isNotEmpty) {
+          final senderLabel = (m['fromName'] ?? '').toString().trim().isNotEmpty
+              ? (m['fromName'] ?? '').toString().trim()
+              : (widget.peerName.isNotEmpty ? widget.peerName : widget.peerId);
+          _showInAppBanner(
+            title: 'رسالة جديدة من $senderLabel',
+            body: text.trim(),
+          );
+        }
+        _seenStreamIds.add(d.id);
+
         synced.add({
           'id': d.id,
-          'text': (m['text'] ?? '').toString(),
-          'fromId': (m['fromId'] ?? '').toString(),
+          'text': text,
+          'fromId': fromId,
           'fromName': (m['fromName'] ?? '').toString(),
           'time': (m['timeLabel'] ?? '').toString(),
           'replyToText': (m['replyToText'] ?? '').toString(),
+          'replyToLine': (m['replyToLine'] ?? '').toString(),
           'pinned': _locallyPinnedIds.contains(d.id) || (m['pinned'] == true),
           'reaction': (m['reaction'] ?? '').toString(),
           'edited': m['edited'] == true,
           'deletedForMe': false,
+          'status': isRead ? 'read' : (isDelivered ? 'delivered' : 'sent'),
         });
       }
 
-      final localOnly = <Map<String, dynamic>>[];
+      if (unreadFromPeer.isNotEmpty) {
+        unawaited(_markPeerMessagesRead(unreadFromPeer));
+      }
+
+      final localOnly = >[];
       for (final m in _messages) {
         final id = (m['id'] ?? '').toString();
         final isLocal = id.isEmpty || id.startsWith('local_');
@@ -278,12 +349,29 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           ..addAll(synced)
           ..addAll(localOnly);
         _selectedIndices.removeWhere((i) => i >= _messages.length);
+        _initialStreamLoaded = true;
       });
       widget.onMessagesUpdated(widget.threadKey, _messages);
       _scrollToBottom();
     }, onError: (Object e) {
       debugPrint('PeerChatScreen stream error: $e');
     });
+  }
+
+  Future<void> _markPeerMessagesRead(
+    List<DocumentReference>> refs,
+  ) async {
+    for (final ref in refs.take(25)) {
+      try {
+        await ref.update({
+          'status': 'read',
+          'deliveredAt': FieldValue.serverTimestamp(),
+          'readAt': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('_markPeerMessagesRead error: $e');
+      }
+    }
   }
 
   void _appendLocalEntry(Map<String, dynamic> entry) {
@@ -301,6 +389,11 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     if (text.isEmpty) return;
 
     if (widget.isBlockedCheck()) {
+      _showInAppBanner(
+        title: 'تعذر الإرسال',
+        body: 'المراسلة متوقفة بسبب الحظر المتبادل',
+        isError: true,
+      );
       widget.onNotice('المراسلة متوقفة بسبب الحظر المتبادل', isError: true);
       if (mounted) setState(() {});
       return;
@@ -318,10 +411,12 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       'fromName': widget.accountName,
       'time': timeLabel,
       'replyToText': replyText,
+      'replyToLine': replyText,
       'pinned': false,
       'reaction': '',
       'edited': false,
       'deletedForMe': false,
+      'status': 'pending',
     };
 
     bool sentCloud = false;
@@ -340,9 +435,11 @@ class _PeerChatScreenState extends State<PeerChatScreen>
             'fromName': widget.accountName,
             'timeLabel': timeLabel,
             'replyToText': replyText,
+            'replyToLine': replyText,
             'pinned': false,
             'reaction': '',
             'edited': false,
+            'status': 'sent',
             'createdAt': FieldValue.serverTimestamp(),
           }).timeout(const Duration(seconds: 5));
           sentCloud = true;
@@ -364,25 +461,179 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       }
 
       if (!sentCloud) {
+        entry['status'] = sentMesh ? 'delivered' : 'pending';
         _appendLocalEntry(entry);
-      } else {
-        if (mounted && _replyTarget != null) {
-          setState(() => _replyTarget = null);
-        }
+      } else if (mounted && _replyTarget != null) {
+        setState(() => _replyTarget = null);
       }
 
       _inputCtrl.clear();
       _scrollToBottom();
-      widget.onNotice(
-        sentCloud
-            ? 'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}'
-            : sentMesh
-                ? 'تم إرسال الرسالة عبر الشبكة المحلية'
-                : 'تم حفظ الرسالة محلياً',
-      );
+      final noticeMsg = sentCloud
+          ? 'تم إرسال الرسالة إلى ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}'
+          : sentMesh
+              ? 'تم إرسال الرسالة عبر الشبكة المحلية'
+              : 'تم حفظ الرسالة محلياً';
+      widget.onNotice(noticeMsg);
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  // ===== صورة الطرف الآخر =====
+  Widget _peerAvatar(String label, {double radius = 20}) {
+    final photoUrl = (widget.peerPhotoUrl ?? '').trim();
+    if (photoUrl.isNotEmpty) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: _myBubbleColor.withOpacity(0.28),
+        backgroundImage: NetworkImage(photoUrl),
+        onBackgroundImageError: (_, __) {},
+      );
+    }
+
+    final b64 = (widget.peerAvatarBase64 ?? '').trim();
+    if (b64.isNotEmpty) {
+      try {
+        final clean = b64.contains(',') ? b64.split(',').last : b64;
+        final Uint8List bytes = base64Decode(clean);
+        return CircleAvatar(
+          radius: radius,
+          backgroundColor: _myBubbleColor.withOpacity(0.28),
+          backgroundImage: MemoryImage(bytes),
+        );
+      } catch (_) {}
+    }
+
+    if (widget.avatarBuilder != null) {
+      return widget.avatarBuilder!(label);
+    }
+
+    final initial =
+        label.trim().isNotEmpty ? label.trim().characters.first : '?';
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: _myBubbleColor.withOpacity(0.28),
+      child: Text(
+        initial,
+        style:
+            const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+
+  // ===== أيقونة حالة الرسالة =====
+  Widget _statusIcon(String status) {
+    switch (status) {
+      case 'read':
+        return const Icon(Icons.done_all, size: 13, color: _accentCyan);
+      case 'delivered':
+        return const Icon(Icons.done_all, size: 13, color: Colors.white70);
+      case 'sent':
+        return const Icon(Icons.done, size: 13, color: Colors.white60);
+      default:
+        return const Icon(Icons.schedule, size: 12, color: _accentAmber);
+    }
+  }
+
+  // ===== اختيار سطر محدد للرد عليه =====
+  Future<void> _openReplyPicker(Map<String, dynamic> msg) async {
+    final fullText = (msg['text'] ?? '').toString();
+    final lines = fullText
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+
+    if (lines.length <= 1) {
+      setState(() => _replyTarget = Map<String, dynamic>.from(msg));
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _cardDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'اختر السطر الذي تريد الرد عليه',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  dense: true,
+                  tileColor: _surfaceDark,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  leading:
+                      const Icon(Icons.forum_outlined, color: _accentCyan),
+                  title: const Text(
+                    'الرد على الرسالة كاملة',
+                    style: TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(
+                        () => _replyTarget = Map<String, dynamic>.from(msg));
+                  },
+                ),
+                const SizedBox(height: 8),
+                ...List.generate(lines.length, (i) {
+                  final line = lines[i];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: ListTile(
+                      dense: true,
+                      tileColor: _surfaceDark,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: const BorderSide(color: Colors.white12),
+                      ),
+                      leading: Text(
+                        '${i + 1}',
+                        style: const TextStyle(
+                          color: _accentAmber,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      title: Text(
+                        line,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        final copy = Map<String, dynamic>.from(msg);
+                        copy['text'] = line;
+                        copy['replyToLine'] = line;
+                        setState(() => _replyTarget = copy);
+                      },
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // ===== قائمة الإجراءات =====
@@ -410,8 +661,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   margin: const EdgeInsets.fromLTRB(16, 12, 16, 6),
                   decoration: BoxDecoration(
                     color: _surfaceDark,
@@ -447,12 +698,11 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 const Divider(color: Colors.white12, height: 1),
                 ListTile(
                   leading: const Icon(Icons.reply, color: _accentCyan),
-                  title: const Text('رد على الرسالة',
+                  title: const Text('رد على الرسالة / سطر',
                       style: TextStyle(color: Colors.white)),
                   onTap: () {
                     Navigator.pop(sheetCtx);
-                    setState(
-                        () => _replyTarget = Map<String, dynamic>.from(msg));
+                    unawaited(_openReplyPicker(msg));
                   },
                 ),
                 ListTile(
@@ -500,15 +750,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   },
                 ),
                 ListTile(
-                  leading: const Icon(Icons.translate, color: _accentCyan),
-                  title: const Text('ترجمة (تجريبي)',
-                      style: TextStyle(color: Colors.white)),
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _showTranslationDialog(text);
-                  },
-                ),
-                ListTile(
                   leading: const Icon(Icons.palette, color: _accentAmber),
                   title: const Text('لون الفقاعة',
                       style: TextStyle(color: Colors.white)),
@@ -532,8 +773,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 ),
                 ListTile(
                   leading: const Icon(Icons.delete_outline, color: _accentRed),
-                  title: const Text('حذف',
-                      style: TextStyle(color: _accentRed)),
+                  title:
+                      const Text('حذف', style: TextStyle(color: _accentRed)),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     unawaited(_confirmDeleteMessage(msg, index, fromMe));
@@ -559,8 +800,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
             .doc(_threadId)
             .collection('messages')
             .doc(msgId)
-            .update({'reaction': emoji})
-            .timeout(const Duration(seconds: 4));
+            .update({'reaction': emoji}).timeout(const Duration(seconds: 4));
       } catch (e) {
         debugPrint('_setReaction cloud error: $e');
       }
@@ -570,7 +810,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         emoji.isEmpty ? 'تم إزالة التفاعل' : 'تم إضافة التفاعل $emoji');
   }
 
-  // ===== حذف رسالة مع تأكيد =====
   Future<void> _confirmDeleteMessage(
       Map<String, dynamic> msg, int index, bool isFromMe) async {
     final msgId = (msg['id'] ?? '').toString();
@@ -591,8 +830,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'cancel'),
-              child: const Text('إلغاء',
-                  style: TextStyle(color: Colors.white54)),
+              child:
+                  const Text('إلغاء', style: TextStyle(color: Colors.white54)),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'local'),
@@ -666,7 +905,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     widget.onNotice('تم حذف الرسالة للجميع');
   }
 
-  // ===== حذف رسائل محددة (تحديد متعدد) =====
   Future<void> _deleteSelectedMessages() async {
     if (_selectedIndices.isEmpty) return;
     final count = _selectedIndices.length;
@@ -683,13 +921,13 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'cancel'),
-              child: const Text('إلغاء',
-                  style: TextStyle(color: Colors.white54)),
+              child:
+                  const Text('إلغاء', style: TextStyle(color: Colors.white54)),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'local'),
-              child: const Text('لدي فقط',
-                  style: TextStyle(color: _accentAmber)),
+              child:
+                  const Text('لدي فقط', style: TextStyle(color: _accentAmber)),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
@@ -715,15 +953,18 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       final fromMe = (m['fromId'] ?? '').toString().toUpperCase() ==
           widget.accountId.toUpperCase();
 
-      if (result == 'everyone' && fromMe && _canUseCloud &&
-          id.isNotEmpty && !id.startsWith('local_')) {
+      if (result == 'everyone' &&
+          fromMe &&
+          _canUseCloud &&
+          id.isNotEmpty &&
+          !id.startsWith('local_')) {
         toDeleteCloud.add(id);
       }
       if (id.isNotEmpty) deletedMsgIds.add(id);
     }
 
     setState(() {
-      final keep = <Map<String, dynamic>>[];
+      final keep = >[];
       for (int i = 0; i < _messages.length; i++) {
         if (!_selectedIndices.contains(i)) keep.add(_messages[i]);
       }
@@ -755,45 +996,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     widget.onNotice('تم حذف $count رسالة');
   }
 
-  Future<void> _showTranslationDialog(String text) async {
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          backgroundColor: _cardDark,
-          title: const Text('ترجمة (تجريبي)',
-              style: TextStyle(color: Colors.white, fontSize: 15)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('النص الأصلي:',
-                  style: TextStyle(color: Colors.white54, fontSize: 11)),
-              const SizedBox(height: 4),
-              Text(text,
-                  style: const TextStyle(color: Colors.white, fontSize: 13)),
-              const SizedBox(height: 12),
-              const Divider(color: Colors.white12),
-              const SizedBox(height: 8),
-              const Text(
-                'ملاحظة: الترجمة الفعلية تتطلب دمج API ترجمة خارجي (مثل Google Translate).',
-                style: TextStyle(color: _accentAmber, fontSize: 11),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إغلاق',
-                  style: TextStyle(color: _accentCyan)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _showForwardDialog(String text) async {
     await showDialog<void>(
       context: context,
@@ -804,7 +1006,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           title: const Text('تحويل الرسالة',
               style: TextStyle(color: Colors.white, fontSize: 15)),
           content: Text(
-            'الرسالة:\n"$text"\n\nالتحويل الفعلي يتطلب اختيار محادثة أخرى. يمكنك نسخ النص واستخدامه في محادثة أخرى.',
+            'الرسالة:\n"$text"\n\nيمكنك نسخ النص واستخدامه في محادثة أخرى.',
             style: const TextStyle(color: Colors.white70, fontSize: 12.5),
           ),
           actions: [
@@ -814,13 +1016,12 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 if (ctx.mounted) Navigator.pop(ctx);
                 widget.onNotice('تم نسخ النص للتحويل');
               },
-              child: const Text('نسخ',
-                  style: TextStyle(color: _accentCyan)),
+              child: const Text('نسخ', style: TextStyle(color: _accentCyan)),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('إغلاق',
-                  style: TextStyle(color: Colors.white54)),
+              child:
+                  const Text('إغلاق', style: TextStyle(color: Colors.white54)),
             ),
           ],
         ),
@@ -828,7 +1029,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     );
   }
 
-  // ===== منتقي الألوان =====
   void _openBubbleColorPicker() {
     showModalBottomSheet<void>(
       context: context,
@@ -882,165 +1082,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   }).toList(),
                 ),
               ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ===== إعدادات المحادثة =====
-  void _openChatSettings() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: _cardDark,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        widget.avatarBuilder != null
-                            ? widget.avatarBuilder!(widget.peerName.isNotEmpty
-                                ? widget.peerName
-                                : widget.peerId)
-                            : _defaultAvatar(widget.peerName.isNotEmpty
-                                ? widget.peerName
-                                : widget.peerId),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.peerName.isNotEmpty
-                                    ? widget.peerName
-                                    : widget.peerId,
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold),
-                              ),
-                              if (widget.peerId.isNotEmpty)
-                                Text(widget.peerId,
-                                    style: const TextStyle(
-                                        color: _accentCyan, fontSize: 12)),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(color: Colors.white12, height: 1),
-                  ListTile(
-                    leading: const Icon(Icons.palette, color: _accentAmber),
-                    title: const Text('لون الفقاعة',
-                        style: TextStyle(color: Colors.white)),
-                    trailing: Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: _myBubbleColor,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
-                      ),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _openBubbleColorPicker();
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.wallpaper, color: _accentCyan),
-                    title: const Text('خلفية المحادثة',
-                        style: TextStyle(color: Colors.white)),
-                    trailing: Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: Color(_wallpaperColor),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
-                      ),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _openWallpaperPicker();
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.text_fields, color: _accentCyan),
-                    title: const Text('حجم الخط',
-                        style: TextStyle(color: Colors.white)),
-                    subtitle: Text('${(_fontScale * 100).round()}%',
-                        style: const TextStyle(
-                            color: Colors.white54, fontSize: 11)),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _openFontSizePicker();
-                    },
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.notifications_off,
-                        color: _accentAmber),
-                    title: const Text('كتم الإشعارات',
-                        style: TextStyle(color: Colors.white)),
-                    value: _muted,
-                    activeColor: _accentAmber,
-                    onChanged: (v) {
-                      setSheetState(() => _muted = v);
-                      setState(() {});
-                      unawaited(_saveChatPreferences());
-                      widget.onNotice(v ? 'تم كتم المحادثة' : 'تم إلغاء الكتم');
-                    },
-                  ),
-                  SwitchListTile(
-                    secondary:
-                        const Icon(Icons.push_pin, color: _accentAmber),
-                    title: const Text('تثبيت المحادثة',
-                        style: TextStyle(color: Colors.white)),
-                    value: _pinnedChat,
-                    activeColor: _accentAmber,
-                    onChanged: (v) {
-                      setSheetState(() => _pinnedChat = v);
-                      setState(() {});
-                      unawaited(_saveChatPreferences());
-                      widget.onNotice(
-                          v ? 'تم تثبيت المحادثة' : 'تم إلغاء التثبيت');
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.search, color: _accentCyan),
-                    title: const Text('البحث في المحادثة',
-                        style: TextStyle(color: Colors.white)),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      setState(() => _searching = true);
-                    },
-                  ),
-                  ListTile(
-                    leading:
-                        const Icon(Icons.cleaning_services, color: _accentRed),
-                    title: const Text('مسح المحادثة المحلية',
-                        style: TextStyle(color: _accentRed)),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _confirmClearLocal();
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
-              ),
             ),
           ),
         ),
@@ -1188,8 +1229,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء',
-                  style: TextStyle(color: Colors.white54)),
+              child:
+                  const Text('إلغاء', style: TextStyle(color: Colors.white54)),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: _accentRed),
@@ -1209,8 +1250,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 widget.onMessagesUpdated(widget.threadKey, _messages);
                 widget.onNotice('تم مسح المحادثة المحلية');
               },
-              child: const Text('مسح',
-                  style: TextStyle(color: Colors.white)),
+              child: const Text('مسح', style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
@@ -1218,15 +1258,193 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     );
   }
 
-  Widget _defaultAvatar(String label) {
-    final initial =
-        label.trim().isNotEmpty ? label.trim().characters.first : '?';
-    return CircleAvatar(
-      radius: 20,
-      backgroundColor: _myBubbleColor.withOpacity(0.28),
-      child: Text(initial,
-          style: const TextStyle(
-              color: Colors.white, fontWeight: FontWeight.bold)),
+  void _openChatSettings() {
+    final titleText =
+        widget.peerName.isNotEmpty ? widget.peerName : widget.peerId;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _cardDark,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        _peerAvatar(titleText, radius: 22),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                titleText,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              if (widget.peerId.isNotEmpty)
+                                Text(widget.peerId,
+                                    style: const TextStyle(
+                                        color: _accentCyan, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(color: Colors.white12, height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.palette, color: _accentAmber),
+                    title: const Text('لون الفقاعة',
+                        style: TextStyle(color: Colors.white)),
+                    trailing: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        color: _myBubbleColor,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _openBubbleColorPicker();
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.wallpaper, color: _accentCyan),
+                    title: const Text('خلفية المحادثة',
+                        style: TextStyle(color: Colors.white)),
+                    trailing: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        color: Color(_wallpaperColor),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _openWallpaperPicker();
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.text_fields, color: _accentCyan),
+                    title: const Text('حجم الخط',
+                        style: TextStyle(color: Colors.white)),
+                    subtitle: Text('${(_fontScale * 100).round()}%',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 11)),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _openFontSizePicker();
+                    },
+                  ),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.notifications_off,
+                        color: _accentAmber),
+                    title: const Text('كتم الإشعارات',
+                        style: TextStyle(color: Colors.white)),
+                    value: _muted,
+                    activeColor: _accentAmber,
+                    onChanged: (v) {
+                      setSheetState(() => _muted = v);
+                      setState(() {});
+                      unawaited(_saveChatPreferences());
+                      widget.onNotice(v ? 'تم كتم المحادثة' : 'تم إلغاء الكتم');
+                    },
+                  ),
+                  SwitchListTile(
+                    secondary:
+                        const Icon(Icons.push_pin, color: _accentAmber),
+                    title: const Text('تثبيت المحادثة',
+                        style: TextStyle(color: Colors.white)),
+                    value: _pinnedChat,
+                    activeColor: _accentAmber,
+                    onChanged: (v) {
+                      setSheetState(() => _pinnedChat = v);
+                      setState(() {});
+                      unawaited(_saveChatPreferences());
+                      widget.onNotice(
+                          v ? 'تم تثبيت المحادثة' : 'تم إلغاء التثبيت');
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.search, color: _accentCyan),
+                    title: const Text('البحث في المحادثة',
+                        style: TextStyle(color: Colors.white)),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      setState(() => _searching = true);
+                    },
+                  ),
+                  ListTile(
+                    leading:
+                        const Icon(Icons.cleaning_services, color: _accentRed),
+                    title: const Text('مسح المحادثة المحلية',
+                        style: TextStyle(color: _accentRed)),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _confirmClearLocal();
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _quickActionChip({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+    Color activeColor = _accentCyan,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? activeColor.withOpacity(0.18) : _cardDark,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: active ? activeColor.withOpacity(0.6) : Colors.white12,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: active ? activeColor : Colors.white70),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? activeColor : Colors.white70,
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.bold : FontWeight.normal,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1238,10 +1456,19 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     final reaction = (m['reaction'] ?? '').toString();
     final isEdited = m['edited'] == true;
     final isSelected = _selectedIndices.contains(originalIndex);
+    final status = (m['status'] ?? 'sent').toString();
+    final msgId = (m['id'] ?? '').toString();
 
     return Align(
       alignment: fromMe ? Alignment.centerLeft : Alignment.centerRight,
       child: GestureDetector(
+        onDoubleTap: _selectionMode
+            ? null
+            : () {
+                unawaited(
+                  _setReaction(m, msgId, reaction == '❤️' ? '' : '❤️'),
+                );
+              },
         onLongPress: () {
           if (_selectionMode) {
             setState(() {
@@ -1275,25 +1502,57 @@ class _PeerChatScreenState extends State<PeerChatScreen>
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.of(context).size.width * 0.78,
               ),
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
               decoration: BoxDecoration(
-                color: isSelected
-                    ? _accentCyan.withOpacity(0.28)
+                gradient: isSelected
+                    ? LinearGradient(
+                        colors: [
+                          _accentCyan.withOpacity(0.45),
+                          _myBubbleColor.withOpacity(0.45),
+                        ],
+                      )
                     : (fromMe
-                        ? _myBubbleColor.withOpacity(0.32)
-                        : _cardDark),
-                borderRadius: BorderRadius.circular(14),
+                        ? LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              _myBubbleColor.withOpacity(0.92),
+                              _myBubbleColor.withOpacity(0.55),
+                            ],
+                          )
+                        : LinearGradient(
+                            begin: Alignment.topRight,
+                            end: Alignment.bottomLeft,
+                            colors: [
+                              Colors.white.withOpacity(0.11),
+                              _cardDark.withOpacity(0.88),
+                            ],
+                          )),
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(18),
+                  topRight: const Radius.circular(18),
+                  bottomLeft: Radius.circular(fromMe ? 4 : 18),
+                  bottomRight: Radius.circular(fromMe ? 18 : 4),
+                ),
                 border: Border.all(
                   color: isSelected
                       ? _accentCyan
                       : (isPinned
-                          ? _accentAmber.withOpacity(0.6)
+                          ? _accentAmber.withOpacity(0.8)
                           : (fromMe
-                              ? _myBubbleColor.withOpacity(0.55)
-                              : Colors.white12)),
+                              ? Colors.white.withOpacity(0.28)
+                              : Colors.white.withOpacity(0.12))),
                   width: isSelected ? 2 : 1,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: fromMe
+                        ? _myBubbleColor.withOpacity(0.26)
+                        : Colors.black.withOpacity(0.28),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1306,15 +1565,16 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                         color: Colors.black26,
                         borderRadius: BorderRadius.circular(8),
                         border: const Border(
-                          right:
-                              BorderSide(color: _accentCyan, width: 2.5),
+                          right: BorderSide(color: _accentCyan, width: 2.5),
                         ),
                       ),
-                      child: Text(replyQuote,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 11)),
+                      child: Text(
+                        replyQuote,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 11),
+                      ),
                     ),
                   Text(
                     (m['text'] ?? '').toString(),
@@ -1338,7 +1598,23 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                       Text(
                         (m['time'] ?? '').toString(),
                         style: const TextStyle(
-                            color: Colors.white54, fontSize: 10.5),
+                            color: Colors.white60, fontSize: 10.5),
+                      ),
+                      if (fromMe) ...[
+                        const SizedBox(width: 4),
+                        _statusIcon(status),
+                      ],
+                      GestureDetector(
+                        onTap: () =>
+                            unawaited(_showMessageActions(m, originalIndex)),
+                        child: const Padding(
+                          padding: EdgeInsets.only(right: 6),
+                          child: Icon(
+                            Icons.add_reaction_outlined,
+                            size: 13,
+                            color: Colors.white60,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -1356,11 +1632,120 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: Colors.white24),
                   ),
-                  child: Text(reaction,
-                      style: const TextStyle(fontSize: 14)),
+                  child: Text(reaction, style: const TextStyle(fontSize: 14)),
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  PreferredSizeWidget _buildGlassAppBar(String titleText) {
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(68),
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            decoration: BoxDecoration(
+              color: _surfaceDark.withOpacity(0.75),
+              border: const Border(
+                bottom: BorderSide(color: Colors.white12, width: 0.8),
+              ),
+            ),
+            child: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_forward, color: Colors.white),
+                onPressed: () => Navigator.pop(context),
+              ),
+              title: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: [
+                          _accentCyan,
+                          _myBubbleColor,
+                          const Color(0xFFFF2E93),
+                        ],
+                      ),
+                    ),
+                    child: _peerAvatar(titleText, radius: 19),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                titleText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if (_muted) ...[
+                              const SizedBox(width: 6),
+                              const Icon(Icons.notifications_off,
+                                  size: 14, color: _accentAmber),
+                            ],
+                            if (_pinnedChat) ...[
+                              const SizedBox(width: 4),
+                              const Icon(Icons.push_pin,
+                                  size: 14, color: _accentAmber),
+                            ],
+                          ],
+                        ),
+                        if (widget.peerId.isNotEmpty)
+                          Text(
+                            widget.peerId,
+                            style: TextStyle(
+                              color: _accentCyan.withOpacity(0.9),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  icon: Icon(
+                    _searching ? Icons.search_off : Icons.search,
+                    color: _accentCyan,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _searching = !_searching;
+                      if (!_searching) {
+                        _searchQuery = '';
+                        _searchCtrl.clear();
+                      }
+                    });
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.more_vert, color: Colors.white70),
+                  onPressed: _openChatSettings,
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1403,8 +1788,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   },
                 ),
                 title: Text('${_selectedIndices.length} محددة',
-                    style: const TextStyle(
-                        color: Colors.white, fontSize: 15)),
+                    style: const TextStyle(color: Colors.white, fontSize: 15)),
                 actions: [
                   IconButton(
                     icon: const Icon(Icons.delete, color: _accentRed),
@@ -1415,284 +1799,435 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   ),
                 ],
               )
-            : AppBar(
-                backgroundColor: _surfaceDark,
-                elevation: 0,
-                leading: IconButton(
-                  icon: const Icon(Icons.arrow_forward,
-                      color: Colors.white),
-                  onPressed: () => Navigator.pop(context),
-                ),
-                title: Row(
-                  children: [
-                    widget.avatarBuilder != null
-                        ? widget.avatarBuilder!(titleText)
-                        : _defaultAvatar(titleText),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+            : _buildGlassAppBar(titleText),
+        body: Stack(
+          children: [
+            SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  // شريط خيارات سريع ظاهر أمام المستخدم
+                  Container(
+                    color: _surfaceDark.withOpacity(0.92),
+                    padding: const EdgeInsets.fromLTRB(10, 5, 10, 8),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
                         children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  titleText,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                              if (_muted) ...[
-                                const SizedBox(width: 6),
-                                const Icon(Icons.notifications_off,
-                                    size: 14, color: _accentAmber),
-                              ],
-                              if (_pinnedChat) ...[
-                                const SizedBox(width: 4),
-                                const Icon(Icons.push_pin,
-                                    size: 14, color: _accentAmber),
-                              ],
-                            ],
+                          _quickActionChip(
+                            icon: _muted
+                                ? Icons.notifications_off
+                                : Icons.notifications_none,
+                            label: _muted ? 'مكتوم' : 'كتم',
+                            active: _muted,
+                            activeColor: _accentAmber,
+                            onTap: () {
+                              setState(() => _muted = !_muted);
+                              unawaited(_saveChatPreferences());
+                              widget.onNotice(
+                                  _muted ? 'تم كتم المحادثة' : 'تم إلغاء الكتم');
+                            },
                           ),
-                          if (widget.peerId.isNotEmpty)
-                            Text(widget.peerId,
-                                style: const TextStyle(
-                                    color: _accentCyan, fontSize: 11)),
+                          const SizedBox(width: 6),
+                          _quickActionChip(
+                            icon: Icons.push_pin,
+                            label: _pinnedChat ? 'مثبّت' : 'تثبيت',
+                            active: _pinnedChat,
+                            activeColor: _accentAmber,
+                            onTap: () {
+                              setState(() => _pinnedChat = !_pinnedChat);
+                              unawaited(_saveChatPreferences());
+                              widget.onNotice(_pinnedChat
+                                  ? 'تم تثبيت المحادثة'
+                                  : 'تم إلغاء التثبيت');
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          _quickActionChip(
+                            icon: Icons.palette,
+                            label: 'الفقاعة',
+                            onTap: _openBubbleColorPicker,
+                          ),
+                          const SizedBox(width: 6),
+                          _quickActionChip(
+                            icon: Icons.wallpaper,
+                            label: 'الخلفية',
+                            onTap: _openWallpaperPicker,
+                          ),
+                          const SizedBox(width: 6),
+                          _quickActionChip(
+                            icon: Icons.text_fields,
+                            label: '${(_fontScale * 100).round()}%',
+                            onTap: _openFontSizePicker,
+                          ),
+                          const SizedBox(width: 6),
+                          _quickActionChip(
+                            icon: Icons.search,
+                            label: 'بحث',
+                            active: _searching,
+                            onTap: () {
+                              setState(() {
+                                _searching = !_searching;
+                                if (!_searching) {
+                                  _searchQuery = '';
+                                  _searchCtrl.clear();
+                                }
+                              });
+                            },
+                          ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-                actions: [
-                  IconButton(
-                    icon: Icon(
-                        _searching ? Icons.search_off : Icons.search,
-                        color: _accentCyan),
-                    onPressed: () {
-                      setState(() {
-                        _searching = !_searching;
-                        if (!_searching) {
-                          _searchQuery = '';
-                          _searchCtrl.clear();
-                        }
-                      });
-                    },
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.more_vert, color: Colors.white70),
-                    onPressed: _openChatSettings,
-                  ),
-                ],
-              ),
-        body: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              if (_searching)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (v) => setState(() => _searchQuery = v),
-                    style:
-                        const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: 'ابحث داخل هذه المحادثة...',
-                      hintStyle: const TextStyle(color: Colors.white38),
-                      prefixIcon: const Icon(Icons.search,
-                          color: Colors.white54),
-                      suffixIcon: _searchQuery.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear,
-                                  color: Colors.white54, size: 18),
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() => _searchQuery = '');
-                              },
-                            )
-                          : null,
-                      filled: true,
-                      fillColor: _cardDark,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                ),
-              if (pinnedList.isNotEmpty)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: _accentAmber.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    border:
-                        Border.all(color: _accentAmber.withOpacity(0.35)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.push_pin,
-                          size: 14, color: _accentAmber),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'مثبّت: ${(pinnedList.last['text'] ?? '').toString()}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: _accentAmber,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      Text('${pinnedList.length}',
-                          style: const TextStyle(
-                              color: _accentAmber,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold)),
-                    ],
-                  ),
-                ),
-              if (blockedNow)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 8),
-                  color: _accentRed.withOpacity(0.18),
-                  child: const Text(
-                    'المراسلة متوقفة بسبب الحظر المتبادل',
-                    style: TextStyle(
-                        color: _accentRed,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold),
-                  ),
-                ),
-              Expanded(
-                child: visibleEntries.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.chat_bubble_outline,
-                                size: 48, color: Colors.white24),
-                            const SizedBox(height: 12),
-                            Text(
-                              q.isNotEmpty
-                                  ? 'لا توجد رسائل مطابقة للبحث'
-                                  : 'لا توجد رسائل سابقة مع هذا الحساب',
-                              style: const TextStyle(
-                                  color: Colors.white38, fontSize: 13),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.separated(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
-                        itemCount: visibleEntries.length,
-                        separatorBuilder: (_, __) =>
-                            const SizedBox(height: 8),
-                        itemBuilder: (_, idx) {
-                          final pair = visibleEntries[idx];
-                          return _buildMessageBubble(pair.value, pair.key);
-                        },
-                      ),
-              ),
-              if (_replyTarget != null)
-                Container(
-                  color: _cardDark,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.reply, size: 16, color: _accentCyan),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'رد على: ${(_replyTarget?['text'] ?? '').toString()}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 12),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close,
-                            size: 16, color: Colors.white54),
-                        onPressed: () =>
-                            setState(() => _replyTarget = null),
-                      ),
-                    ],
-                  ),
-                ),
-              Container(
-                color: _surfaceDark,
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                child: Row(
-                  children: [
-                    Expanded(
+                  if (_searching)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                       child: TextField(
-                        controller: _inputCtrl,
-                        enabled: !blockedNow && !_sending && !_selectionMode,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => unawaited(_sendNow()),
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 13.5 * _fontScale),
+                        controller: _searchCtrl,
+                        onChanged: (v) => setState(() => _searchQuery = v),
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 13),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: blockedNow
-                              ? 'المراسلة متوقفة'
-                              : 'اكتب رسالتك...',
-                          hintStyle:
-                              const TextStyle(color: Colors.white38),
+                          hintText: 'ابحث داخل هذه المحادثة...',
+                          hintStyle: const TextStyle(color: Colors.white38),
+                          prefixIcon:
+                              const Icon(Icons.search, color: Colors.white54),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear,
+                                      color: Colors.white54, size: 18),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _searchQuery = '');
+                                  },
+                                )
+                              : null,
                           filled: true,
                           fillColor: _cardDark,
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(12),
                             borderSide: BorderSide.none,
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _myBubbleColor,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 12),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                  if (pinnedList.isNotEmpty)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _accentAmber.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border:
+                            Border.all(color: _accentAmber.withOpacity(0.35)),
                       ),
-                      onPressed: (blockedNow || _sending || _selectionMode)
-                          ? null
-                          : () => unawaited(_sendNow()),
-                      child: _sending
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Text('إرسال',
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12.5)),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.push_pin,
+                              size: 14, color: _accentAmber),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'مثبّت: ${(pinnedList.last['text'] ?? '').toString()}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: _accentAmber,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          Text('${pinnedList.length}',
+                              style: const TextStyle(
+                                  color: _accentAmber,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold)),
+                        ],
+                      ),
                     ),
-                  ],
+                  if (blockedNow)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      color: _accentRed.withOpacity(0.18),
+                      child: const Text(
+                        'المراسلة متوقفة بسبب الحظر المتبادل',
+                        style: TextStyle(
+                            color: _accentRed,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  Expanded(
+                    child: visibleEntries.isEmpty
+                        ? Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.chat_bubble_outline,
+                                    size: 48, color: Colors.white24),
+                                const SizedBox(height: 12),
+                                Text(
+                                  q.isNotEmpty
+                                      ? 'لا توجد رسائل مطابقة للبحث'
+                                      : 'لا توجد رسائل سابقة مع هذا الحساب',
+                                  style: const TextStyle(
+                                      color: Colors.white38, fontSize: 13),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ListView.separated(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+                            itemCount: visibleEntries.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (_, idx) {
+                              final pair = visibleEntries[idx];
+                              return _buildMessageBubble(pair.value, pair.key);
+                            },
+                          ),
+                  ),
+                  if (_replyTarget != null)
+                    Container(
+                      color: _cardDark,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.reply,
+                              size: 16, color: _accentCyan),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'رد على: ${(_replyTarget?['text'] ?? '').toString()}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 12),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close,
+                                size: 16, color: Colors.white54),
+                            onPressed: () =>
+                                setState(() => _replyTarget = null),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: _surfaceDark.withOpacity(0.92),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: Colors.white12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.35),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _inputCtrl,
+                            enabled:
+                                !blockedNow && !_sending && !_selectionMode,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) => unawaited(_sendNow()),
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5 * _fontScale),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              hintText: blockedNow
+                                  ? 'المراسلة متوقفة'
+                                  : 'اكتب رسالتك...',
+                              hintStyle:
+                                  const TextStyle(color: Colors.white38),
+                              border: InputBorder.none,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                _myBubbleColor,
+                                _accentCyan.withOpacity(0.85),
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(18),
+                            boxShadow: [
+                              BoxShadow(
+                                color: _myBubbleColor.withOpacity(0.45),
+                                blurRadius: 10,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                          ),
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.transparent,
+                              shadowColor: Colors.transparent,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                            ),
+                            onPressed:
+                                (blockedNow || _sending || _selectionMode)
+                                    ? null
+                                    : () => unawaited(_sendNow()),
+                            child: _sending
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Text(
+                                    'إرسال',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (_inAppBannerBody != null)
+              Positioned(
+                top: 10,
+                left: 12,
+                right: 12,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () {
+                      _bannerTimer?.cancel();
+                      setState(() {
+                        _inAppBannerTitle = null;
+                        _inAppBannerBody = null;
+                        _inAppBannerError = false;
+                      });
+                      _scrollToBottom();
+                    },
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 11),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: _inAppBannerError
+                                  ? [
+                                      _accentRed.withOpacity(0.92),
+                                      const Color(0xFF4A0E1C).withOpacity(0.92),
+                                    ]
+                                  : [
+                                      _surfaceDark.withOpacity(0.92),
+                                      _myBubbleColor.withOpacity(0.55),
+                                    ],
+                            ),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: _inAppBannerError
+                                  ? _accentRed.withOpacity(0.7)
+                                  : _accentCyan.withOpacity(0.55),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withOpacity(0.4),
+                                blurRadius: 14,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(7),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(0.14),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  _inAppBannerError
+                                      ? Icons.error_outline
+                                      : Icons.notifications_active,
+                                  size: 18,
+                                  color: _inAppBannerError
+                                      ? Colors.white
+                                      : _accentCyan,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _inAppBannerTitle ?? 'إشعار',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _inAppBannerBody ?? '',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.close,
+                                  size: 16, color: Colors.white60),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );
