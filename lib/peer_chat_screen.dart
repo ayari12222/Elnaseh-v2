@@ -102,6 +102,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
 
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _peerTypingSub;
+  // 🔧 Mesh listener
   StreamSubscription<MeshMessage>? _meshSub;
   Timer? _typingDebounce;
   Timer? _expiryTicker;
@@ -115,11 +116,12 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   bool _muted = false;
   bool _pinnedChat = false;
   double _fontScale = 1.0;
-  int _destructSeconds = 0;
+  int _destructSeconds = 0; // 0 = off, 10, 60, 3600
   bool _peerTyping = false;
   String? _highlightedMsgId;
   Timer? _highlightTimer;
 
+  // صورة الطرف الآخر (محلولة تلقائياً من الـ props أو الكاش أو Firestore)
   String? _resolvedPhotoUrl;
   String? _resolvedAvatarBase64;
 
@@ -128,6 +130,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   bool _selectionMode = false;
   final Set<int> _selectedIndices = {};
 
+  // إشعار داخلي عائم
   String? _inAppBannerTitle;
   String? _inAppBannerBody;
   bool _inAppBannerError = false;
@@ -135,7 +138,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   bool _initialStreamLoaded = false;
   final Set<String> _seenStreamIds = {};
 
-  // 🔧 FIX: منع تكرار رسائل Mesh
+  // 🔧 منع تكرار رسائل Mesh (بحجم محدود)
   static const int _maxMeshSeenIds = 500;
   final Set<String> _meshSeenIds = {};
 
@@ -174,7 +177,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     unawaited(_resolvePeerAvatarFromCloud());
     _startChatStream();
     _startPeerTypingStream();
-    // 🔧 FIX: الاستماع المباشر لرسائل Mesh
+    // 🔧 بدء الاستماع المباشر لرسائل Mesh
     _startMeshListener();
     _expiryTicker = Timer.periodic(
       const Duration(seconds: 2),
@@ -183,7 +186,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     _scrollToBottom();
   }
 
-  // 🔧 FIX: الاستماع المباشر لرسائل Mesh من FriendSyncService
+  // 🔧 الاستماع المباشر لرسائل Mesh من FriendSyncService
   void _startMeshListener() {
     _meshSub?.cancel();
     _meshSub = FriendSyncService.instance.meshMessages.listen((msg) {
@@ -191,16 +194,14 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       if (msg.type != 'chat') return;
       if (widget.isBlockedCheck()) return;
 
-      // 🔧 FIX: التحقق من أن الرسالة من الطرف الآخر في هذه المحادثة
       final fromId = msg.fromId.trim().toUpperCase();
       final peerIdUpper = widget.peerId.trim().toUpperCase();
       final myIdUpper = widget.accountId.trim().toUpperCase();
 
-      // تجاهل الرسائل التي أرسلناها (echo)
+      // تجاهل echo (احتياطي — MeshService يفعلها)
       if (fromId.isNotEmpty && fromId == myIdUpper) return;
 
-      // 🔧 FIX: قبول الرسالة إذا كانت من الطرف الآخر
-      // ملاحظة: نقبل أيضاً إذا كان fromId فارغاً (fallback)
+      // قبول فقط من الطرف الآخر في هذه المحادثة
       if (fromId.isNotEmpty &&
           peerIdUpper.isNotEmpty &&
           fromId != peerIdUpper) {
@@ -210,10 +211,9 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       final rawText = msg.text.trim();
       if (rawText.isEmpty) return;
 
-      String displayText = rawText;
       final incomingId = (msg.messageId ?? '').trim();
 
-      // 🔧 FIX: منع التكرار
+      // منع التكرار
       if (incomingId.isNotEmpty) {
         if (_meshSeenIds.contains(incomingId)) return;
         if (_messages.any((m) => (m['id'] ?? '').toString() == incomingId)) {
@@ -222,15 +222,10 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         }
       }
 
-      // 🔧 FIX: تجاهل الرسائل المحذوفة محلياً
+      // تجاهل الرسائل المحذوفة محلياً
       if (incomingId.isNotEmpty && _locallyDeletedIds.contains(incomingId)) {
         return;
       }
-
-      // 🔧 FIX: إذا كانت الرسالة JSON مشفرة (v2/v3) — حاول فك التشفير
-      // ملاحظة: التشفير قد يكون موجوداً في SocialAccountsScreen، لكن
-      // يمكننا أيضاً محاولة فك التشفير هنا إذا كان FriendCryptoService متاحاً
-      // إذا لم يكن متاحاً، نعرض النص كما هو
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final timeLabel = msg.timestamp.isNotEmpty
@@ -241,7 +236,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         'id': incomingId.isNotEmpty
             ? incomingId
             : 'mesh_${DateTime.now().microsecondsSinceEpoch}',
-        'text': displayText,
+        'text': rawText,
         'fromId': msg.fromId,
         'fromName': msg.fromName.isNotEmpty ? msg.fromName : widget.peerName,
         'time': timeLabel,
@@ -268,12 +263,11 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         _messages.add(displayEntry);
       });
 
-      // 🔧 FIX: إشعار داخلي
       if (!_muted) {
         _showInAppBanner(
           title:
               'رسالة جديدة من ${widget.peerName.isNotEmpty ? widget.peerName : widget.peerId}',
-          body: displayText,
+          body: rawText,
         );
       }
 
@@ -492,7 +486,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       unawaited(_setMyTyping(false));
       unawaited(_chatSub?.cancel());
       unawaited(_peerTypingSub?.cancel());
-      // 🔧 FIX: إلغاء mesh عند الإيقاف
+      // 🔧 إلغاء mesh عند الإيقاف
       unawaited(_meshSub?.cancel());
       _chatSub = null;
       _peerTypingSub = null;
@@ -502,7 +496,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         _startChatStream();
         _startPeerTypingStream();
       }
-      // 🔧 FIX: إعادة الاستماع لـ mesh
+      // 🔧 إعادة الاستماع لـ mesh
       if (_meshSub == null) {
         _startMeshListener();
       }
@@ -519,7 +513,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     unawaited(_setMyTyping(false));
     unawaited(_chatSub?.cancel());
     unawaited(_peerTypingSub?.cancel());
-    // 🔧 FIX: إلغاء mesh
+    // 🔧 إلغاء mesh
     _meshSub?.cancel();
     _meshSub = null;
     _inputCtrl.removeListener(_onInputChanged);
@@ -548,8 +542,9 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     );
     if (idx < 0 || !_scrollCtrl.hasClients) return;
     final id = (_messages[idx]['id'] ?? '').toString();
-    final approxOffset = (idx / (_messages.length.clamp(1, 999999))) *
-        _scrollCtrl.position.maxScrollExtent;
+    final approxOffset =
+        (idx / (_messages.length.clamp(1, 999999))) *
+            _scrollCtrl.position.maxScrollExtent;
     _scrollCtrl.animateTo(
       approxOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
       duration: const Duration(milliseconds: 300),
@@ -660,7 +655,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       for (final m in _messages) {
         final id = (m['id'] ?? '').toString();
         final isLocal = id.isEmpty || id.startsWith('local_');
-        // 🔧 FIX: احتفظ برسائل mesh المحلية
+        // 🔧 احتفظ برسائل mesh المحلية
         final isMeshLocal = (m['via'] ?? '').toString() == 'mesh';
         if ((isLocal || isMeshLocal) && !_locallyDeletedIds.contains(id)) {
           if (!synced.any((s) => (s['id'] ?? '').toString() == id)) {
@@ -790,6 +785,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
             peerName: widget.peerName,
             text: text,
           );
+          // 🔧 إذا أُرسلت عبر mesh، أضف via: 'mesh'
           if (sentMesh) {
             entry['via'] = 'mesh';
           }
@@ -1950,7 +1946,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
             .ceil()
             .clamp(0, 999999)
         : 0;
-    // 🔧 FIX: تمييز رسائل mesh
+    // 🔧 تمييز رسائل mesh
     final viaMesh = (m['via'] ?? '').toString() == 'mesh';
 
     return Dismissible(
@@ -2104,7 +2100,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                               size: 11, color: _accentAmber),
                           const SizedBox(width: 4),
                         ],
-                        // 🔧 FIX: أيقونة mesh
+                        // 🔧 أيقونة mesh
                         if (viaMesh) ...[
                           const Icon(Icons.wifi_tethering,
                               size: 11, color: _accentGreen),
