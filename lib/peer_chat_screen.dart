@@ -193,10 +193,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   Future<void> _saveChatPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(
-        '${_prefsPrefix}bubbleColor',
-        _myBubbleColor.toARGB32(),
-      );
+      await prefs.setInt('${_prefsPrefix}bubbleColor', _myBubbleColor.value);
       await prefs.setInt('${_prefsPrefix}wallpaper', _wallpaperColor);
       await prefs.setBool('${_prefsPrefix}muted', _muted);
       await prefs.setBool('${_prefsPrefix}pinned', _pinnedChat);
@@ -489,7 +486,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     if (photoUrl.isNotEmpty) {
       return CircleAvatar(
         radius: radius,
-        backgroundColor: _myBubbleColor.withValues(alpha: 0.28),
+        backgroundColor: _myBubbleColor.withOpacity(0.28),
         backgroundImage: NetworkImage(photoUrl),
         onBackgroundImageError: (_, __) {},
       );
@@ -502,7 +499,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         final Uint8List bytes = base64Decode(clean);
         return CircleAvatar(
           radius: radius,
-          backgroundColor: _myBubbleColor.withValues(alpha: 0.28),
+          backgroundColor: _myBubbleColor.withOpacity(0.28),
           backgroundImage: MemoryImage(bytes),
         );
       } catch (_) {}
@@ -516,7 +513,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         label.trim().isNotEmpty ? label.trim().characters.first : '?';
     return CircleAvatar(
       radius: radius,
-      backgroundColor: _myBubbleColor.withValues(alpha: 0.28),
+      backgroundColor: _myBubbleColor.withOpacity(0.28),
       child: Text(
         initial,
         style:
@@ -685,7 +682,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                           padding: const EdgeInsets.all(6),
                           decoration: BoxDecoration(
                             color: isSelected
-                                ? _accentCyan.withValues(alpha: 0.25)
+                                ? _accentCyan.withOpacity(0.25)
                                 : Colors.transparent,
                             shape: BoxShape.circle,
                           ),
@@ -1058,8 +1055,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   spacing: 12,
                   runSpacing: 12,
                   children: _bubblePalette.map((color) {
-                    final selected = _myBubbleColor.toARGB32() ==
-                        color.toARGB32();
+                    final selected = _myBubbleColor.value == color.value;
                     return GestureDetector(
                       onTap: () {
                         setState(() => _myBubbleColor = color);
@@ -1427,14 +1423,10 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: active
-              ? activeColor.withValues(alpha: 0.18)
-              : _cardDark,
+          color: active ? activeColor.withOpacity(0.18) : _cardDark,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: active
-                ? activeColor.withValues(alpha: 0.6)
-                : Colors.white12,
+            color: active ? activeColor.withOpacity(0.6) : Colors.white12,
           ),
         ),
         child: Row(
@@ -1515,8 +1507,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 gradient: isSelected
                     ? LinearGradient(
                         colors: [
-                          _accentCyan.withValues(alpha: 0.45),
-                          _myBubbleColor.withValues(alpha: 0.45),
+                          _accentCyan.withOpacity(0.45),
+                          _myBubbleColor.withOpacity(0.45),
                         ],
                       )
                     : (fromMe
@@ -1524,16 +1516,16 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                             colors: [
-                              _myBubbleColor.withValues(alpha: 0.92),
-                              _myBubbleColor.withValues(alpha: 0.55),
+                              _myBubbleColor.withOpacity(0.92),
+                              _myBubbleColor.withOpacity(0.55),
                             ],
                           )
                         : LinearGradient(
                             begin: Alignment.topRight,
                             end: Alignment.bottomLeft,
                             colors: [
-                              Colors.white.withValues(alpha: 0.11),
-                              _cardDark.withValues(alpha: 0.88),
+                              Colors.white.withOpacity(0.11),
+                              _cardDark.withOpacity(0.88),
                             ],
                           )),
                 borderRadius: BorderRadius.only(
@@ -1546,17 +1538,17 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                   color: isSelected
                       ? _accentCyan
                       : (isPinned
-                          ? _accentAmber.withValues(alpha: 0.8)
+                          ? _accentAmber.withOpacity(0.8)
                           : (fromMe
-                              ? Colors.white.withValues(alpha: 0.28)
-                              : Colors.white.withValues(alpha: 0.12))),
+                              ? Colors.white.withOpacity(0.28)
+                              : Colors.white.withOpacity(0.12))),
                   width: isSelected ? 2 : 1,
                 ),
                 boxShadow: [
                   BoxShadow(
                     color: fromMe
-                        ? _myBubbleColor.withValues(alpha: 0.26)
-                        : Colors.black.withValues(alpha: 0.28),
+                        ? _myBubbleColor.withOpacity(0.26)
+                        : Colors.black.withOpacity(0.28),
                     blurRadius: 12,
                     offset: const Offset(0, 4),
                   ),
@@ -1657,7 +1649,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
           filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
           child: Container(
             decoration: BoxDecoration(
-              color: _surfaceDark.withValues(alpha: 0.75),
+              color: _surfaceDark.withOpacity(0.75),
               border: const Border(
                 bottom: BorderSide(color: Colors.white12, width: 0.8),
               ),
@@ -1721,7 +1713,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                           Text(
                             widget.peerId,
                             style: TextStyle(
-                              color: _accentCyan.withValues(alpha: 0.9),
+                              color: _accentCyan.withOpacity(0.9),
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1816,7 +1808,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                 children: [
                   // شريط خيارات سريع ظاهر أمام المستخدم
                   Container(
-                    color: _surfaceDark.withValues(alpha: 0.92),
+                    color: _surfaceDark.withOpacity(0.92),
                     padding: const EdgeInsets.fromLTRB(10, 5, 10, 8),
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
@@ -1927,10 +1919,10 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
-                        color: _accentAmber.withValues(alpha: 0.12),
+                        color: _accentAmber.withOpacity(0.12),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                            color: _accentAmber.withValues(alpha: 0.35)),
+                        border:
+                            Border.all(color: _accentAmber.withOpacity(0.35)),
                       ),
                       child: Row(
                         children: [
@@ -1961,7 +1953,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 8),
-                      color: _accentRed.withValues(alpha: 0.18),
+                      color: _accentRed.withOpacity(0.18),
                       child: const Text(
                         'المراسلة متوقفة بسبب الحظر المتبادل',
                         style: TextStyle(
@@ -2034,12 +2026,12 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: _surfaceDark.withValues(alpha: 0.92),
+                      color: _surfaceDark.withOpacity(0.92),
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(color: Colors.white12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
+                          color: Colors.black.withOpacity(0.35),
                           blurRadius: 16,
                           offset: const Offset(0, 6),
                         ),
@@ -2076,13 +2068,13 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                             gradient: LinearGradient(
                               colors: [
                                 _myBubbleColor,
-                                _accentCyan.withValues(alpha: 0.85),
+                                _accentCyan.withOpacity(0.85),
                               ],
                             ),
                             borderRadius: BorderRadius.circular(18),
                             boxShadow: [
                               BoxShadow(
-                                color: _myBubbleColor.withValues(alpha: 0.45),
+                                color: _myBubbleColor.withOpacity(0.45),
                                 blurRadius: 10,
                                 offset: const Offset(0, 3),
                               ),
@@ -2156,24 +2148,23 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                             gradient: LinearGradient(
                               colors: _inAppBannerError
                                   ? [
-                                      _accentRed.withValues(alpha: 0.92),
-                                      const Color(0xFF4A0E1C)
-                                          .withValues(alpha: 0.92),
+                                      _accentRed.withOpacity(0.92),
+                                      const Color(0xFF4A0E1C).withOpacity(0.92),
                                     ]
                                   : [
-                                      _surfaceDark.withValues(alpha: 0.92),
-                                      _myBubbleColor.withValues(alpha: 0.55),
+                                      _surfaceDark.withOpacity(0.92),
+                                      _myBubbleColor.withOpacity(0.55),
                                     ],
                             ),
                             borderRadius: BorderRadius.circular(18),
                             border: Border.all(
                               color: _inAppBannerError
-                                  ? _accentRed.withValues(alpha: 0.7)
-                                  : _accentCyan.withValues(alpha: 0.55),
+                                  ? _accentRed.withOpacity(0.7)
+                                  : _accentCyan.withOpacity(0.55),
                             ),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.4),
+                                color: Colors.black.withOpacity(0.4),
                                 blurRadius: 14,
                                 offset: const Offset(0, 6),
                               ),
@@ -2184,7 +2175,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                               Container(
                                 padding: const EdgeInsets.all(7),
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.14),
+                                  color: Colors.white.withOpacity(0.14),
                                   shape: BoxShape.circle,
                                 ),
                                 child: Icon(
