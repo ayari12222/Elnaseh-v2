@@ -16,6 +16,9 @@ import '../services/freind_sync.dart';
 import '../services/friend_crypto_service.dart';
 import '../mesh/mesh_service.dart';
 
+/// اجعلها true فقط أثناء التجريب على هاتفك، ثم أعدها إلى false قبل النشر.
+const bool kAllowTestAccountSwitch = true;
+
 class SocialAccountsScreen extends StatefulWidget {
   final String? initialAccountId;
   final String? initialAccountName;
@@ -46,6 +49,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   static const Duration _requestMaxAge = Duration(days: 30);
   static const String _offlineQueueKey = 'elnaseh_offline_queue_v1';
   static const String _knownAccountsCacheKey = 'elnaseh_known_accounts_v1';
+  static const String _testAccountsKey = 'elnaseh_test_accounts_v1';
+  static const String _accountLockedKey = 'elnaseh_account_locked';
 
   static const String _friendsEncryptedFile = 'elnaseh_friends.enc';
   static const String _fileKeyStorageKey = 'elnaseh_friends_file_key_v1';
@@ -90,6 +95,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   bool _lookupBusy = false;
   bool _radarSettingsExpanded = false;
   bool _flushingQueue = false;
+  bool _accountLocked = true;
   int _pendingQueueCount = 0;
   DateTime? _lastRequestActionAt;
   Timer? _bannerTimer;
@@ -108,6 +114,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final List<Map<String, dynamic>> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
   final List<Map<String, dynamic>> _searchSuggestions = [];
+  final List<Map<String, dynamic>> _testAccounts = [];
   String _visibilityMode = 'all';
 
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
@@ -120,6 +127,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   List<Map<String, dynamic>> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
+
+  bool get _canSwitchAccount => kAllowTestAccountSwitch || !_accountLocked;
 
   @override
   void initState() {
@@ -218,6 +227,225 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (_) {
       return null;
     }
+  }
+
+  /// مفاتيح معزولة لحساب التجريب حتى لا تختلط بيانات الحسابات على نفس الهاتف.
+  String _scopedKey(String baseKey) {
+    final id = _accountId.trim().toUpperCase();
+    return id.isEmpty ? baseKey : '${baseKey}_$id';
+  }
+
+  Future<void> _saveTestAccountToList(String id, String name) async {
+    final cleanId = id.trim().toUpperCase();
+    final cleanName = name.trim().isNotEmpty ? name.trim() : cleanId;
+    if (cleanId.isEmpty) return;
+
+    _testAccounts.removeWhere((e) => (e['id'] ?? '').toUpperCase() == cleanId);
+    _testAccounts.insert(0, {'id': cleanId, 'name': cleanName});
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_testAccountsKey, jsonEncode(_testAccounts));
+    } catch (_) {}
+  }
+
+  Future<void> _switchTestAccount({
+    required String newId,
+    required String newName,
+  }) async {
+    if (!_canSwitchAccount) {
+      _setLookupNotice('وضع تبديل الحسابات مقفل (حساب واحد لكل شخص)',
+          isError: true);
+      return;
+    }
+
+    final cleanId = newId.trim().toUpperCase();
+    final cleanName = newName.trim().isNotEmpty ? newName.trim() : cleanId;
+    if (cleanId.isEmpty) return;
+
+    await _persistAndSync(syncCloud: false);
+
+    await _requestsSub?.cancel();
+    await _incomingReqSub?.cancel();
+    await _acceptsSub?.cancel();
+    _requestsSub = null;
+    _incomingReqSub = null;
+    _acceptsSub = null;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('elnaseh_user_id_v1', cleanId);
+    await prefs.setString('elnaseh_user_name_v1', cleanName);
+    await _saveTestAccountToList(cleanId, cleanName);
+
+    if (!mounted) return;
+    setState(() {
+      _accountId = cleanId;
+      _accountName = cleanName;
+      _loading = true;
+      _friends.clear();
+      _friendRequests.clear();
+      _blocked.clear();
+      _messagesByPeer.clear();
+    });
+
+    await _loadData();
+    _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
+  }
+
+  Future<void> _openTestAccountSwitcherDialog() async {
+    if (!_canSwitchAccount || !mounted) return;
+    final idCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: _accentAmber.withOpacity(0.45)),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.science_outlined, color: _accentAmber, size: 20),
+              SizedBox(width: 8),
+              Text(
+                'مبدّل حسابات التجريب',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_testAccounts.isNotEmpty) ...[
+                  const Text(
+                    'الحسابات المحفوظة:',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 6),
+                  ..._testAccounts.map((acc) {
+                    final aid = (acc['id'] ?? '').toUpperCase();
+                    final aname = acc['name'] ?? aid;
+                    final isCurrent = aid == _accountId.toUpperCase();
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        isCurrent
+                            ? Icons.radio_button_checked
+                            : Icons.account_circle_outlined,
+                        color: isCurrent ? _accentGreen : _accentCyan,
+                        size: 20,
+                      ),
+                      title: Text(
+                        aname,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        aid,
+                        style: const TextStyle(
+                          color: _accentCyan,
+                          fontSize: 11,
+                        ),
+                      ),
+                      onTap: () {
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        unawaited(
+                          _switchTestAccount(newId: aid, newName: aname),
+                        );
+                      },
+                    );
+                  }),
+                  const Divider(color: Colors.white12),
+                ],
+                const Text(
+                  'إضافة / التبديل إلى حساب تجريبي:',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: nameCtrl,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'اسم الحساب (مثال: سمير)',
+                    hintStyle: const TextStyle(color: Colors.white38),
+                    filled: true,
+                    fillColor: _surfaceDark,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: idCtrl,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'المعرّف (مثال: NS-3904)',
+                    hintStyle: const TextStyle(color: Colors.white38),
+                    filled: true,
+                    fillColor: _surfaceDark,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text(
+                'إغلاق',
+                style: TextStyle(color: Colors.white54),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _accentAmber),
+              onPressed: () {
+                final newId = idCtrl.text.trim().toUpperCase();
+                final newName = nameCtrl.text.trim();
+                if (newId.isEmpty) return;
+                if (ctx.mounted) Navigator.pop(ctx);
+                unawaited(
+                  _switchTestAccount(
+                    newId: newId,
+                    newName: newName.isNotEmpty ? newName : newId,
+                  ),
+                );
+              },
+              child: const Text(
+                'تبديل',
+                style: TextStyle(
+                  color: Colors.black,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _saveKnownAccountCache(Map<String, dynamic> account) async {
@@ -658,6 +886,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     unawaited(_acceptsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
     final myId = _accountId.trim().toUpperCase();
+    final myNameKey = _normKey(_accountName);
 
     _acceptsSub = FirebaseFirestore.instance
         .collection('elnaseh_usernames')
@@ -686,7 +915,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           continue;
         }
 
-        final ok = await cryptoSvc.verifyHandshake(
+        final okById = await cryptoSvc.verifyHandshake(
           fromId: peerId,
           targetKey: myId,
           x25519PubB64: peerX,
@@ -694,7 +923,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           sigB64: sig,
           expectedTargetKey: myId,
         );
-        if (!ok) {
+        final okByName = !okById && myNameKey.isNotEmpty
+            ? await cryptoSvc.verifyHandshake(
+                fromId: peerId,
+                targetKey: myNameKey,
+                x25519PubB64: peerX,
+                ed25519PubB64: peerEd,
+                sigB64: sig,
+                expectedTargetKey: myNameKey,
+              )
+            : false;
+        if (!okById && !okByName) {
           debugPrint('[Accepts] invalid handshake from $peerId');
           continue;
         }
@@ -757,13 +996,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    return File('${dir.path}/$_friendsEncryptedFile');
+    return File('${dir.path}/${_scopedKey(_friendsEncryptedFile)}');
   }
 
   Future<String> _getOrCreateFileKey() async {
     const storage = FlutterSecureStorage();
+    final keyName = _scopedKey(_fileKeyStorageKey);
     try {
-      final existing = await storage.read(key: _fileKeyStorageKey);
+      final existing = await storage.read(key: keyName);
       if (existing != null && existing.isNotEmpty) return existing;
     } catch (_) {}
 
@@ -771,7 +1011,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final bytes = List<int>.generate(32, (_) => random.nextInt(256));
     final keyB64 = base64Encode(bytes);
     try {
-      await storage.write(key: _fileKeyStorageKey, value: keyB64);
+      await storage.write(key: keyName, value: keyB64);
     } catch (e) {
       debugPrint('_getOrCreateFileKey storage write failed: $e');
     }
@@ -1044,6 +1284,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     try {
       await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
+      _accountLocked = prefs.getBool(_accountLockedKey) ?? true;
+
       final prefName = (prefs.getString('elnaseh_user_name_v1') ??
               prefs.getString('userName') ??
               '')
@@ -1057,8 +1299,34 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .toUpperCase();
       if (prefId.isNotEmpty) _accountId = prefId;
 
+      if (_accountId.isNotEmpty) {
+        await _saveTestAccountToList(_accountId, _accountName);
+      }
+
+      _testAccounts.clear();
+      final rawTestAccs = prefs.getString(_testAccountsKey);
+      if (rawTestAccs != null && rawTestAccs.trim().isNotEmpty) {
+        try {
+          final decodedT = jsonDecode(rawTestAccs);
+          if (decodedT is Iterable) {
+            for (final item in decodedT) {
+              if (item is Map) {
+                final aid = (item['id'] ?? '').toString().trim().toUpperCase();
+                final aname = (item['name'] ?? aid).toString().trim();
+                if (aid.isNotEmpty) {
+                  _testAccounts.add({'id': aid, 'name': aname});
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       _visibilityMode =
-          (prefs.getString('radarVisibilityMode') ?? 'all').trim();
+          (prefs.getString(_scopedKey('radarVisibilityMode')) ??
+                  prefs.getString('radarVisibilityMode') ??
+                  'all')
+              .trim();
 
       _knownAccountsCache.clear();
       final rawCache = prefs.getString(_knownAccountsCacheKey);
@@ -1091,7 +1359,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       _pendingQueueCount = _offlineQueue.length;
 
       _blocked.clear();
-      final rawBlocked = prefs.getString('elnaseh_blocked_users_v2');
+      final rawBlocked =
+          prefs.getString(_scopedKey('elnaseh_blocked_users_v2')) ??
+              prefs.getString('elnaseh_blocked_users_v2');
       if (rawBlocked != null && rawBlocked.trim().isNotEmpty) {
         try {
           final decoded = jsonDecode(rawBlocked);
@@ -1118,7 +1388,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       final openRadar =
-          (prefs.getStringList('elnaseh_radar_open_friends_v1') ?? [])
+          (prefs.getStringList(_scopedKey('elnaseh_radar_open_friends_v1')) ??
+                  prefs.getStringList('elnaseh_radar_open_friends_v1') ??
+                  [])
               .map((e) => _normKey(e.toString()))
               .toSet();
 
@@ -1185,7 +1457,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      final prefFriends = prefs.getStringList('elnaseh_friends_list_v1') ?? [];
+      final prefFriends =
+          prefs.getStringList(_scopedKey('elnaseh_friends_list_v1')) ??
+              prefs.getStringList('elnaseh_friends_list_v1') ??
+              [];
       for (final rawFriend in prefFriends) {
         final name = rawFriend.toString().trim();
         if (name.isEmpty) continue;
@@ -1222,7 +1497,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      final rawRequests = prefs.getString('elnaseh_friend_requests_v1');
+      final rawRequests =
+          prefs.getString(_scopedKey('elnaseh_friend_requests_v1')) ??
+              prefs.getString('elnaseh_friend_requests_v1');
       _friendRequests.clear();
       if (rawRequests != null && rawRequests.trim().isNotEmpty) {
         try {
@@ -1243,7 +1520,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      final rawMessages = prefs.getString('elnaseh_peer_messages_v1');
+      final rawMessages =
+          prefs.getString(_scopedKey('elnaseh_peer_messages_v1')) ??
+              prefs.getString('elnaseh_peer_messages_v1');
       _messagesByPeer.clear();
       if (rawMessages != null && rawMessages.trim().isNotEmpty) {
         try {
@@ -1467,14 +1746,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           .where((e) => e.isNotEmpty)
           .toList();
 
-      await prefs.setStringList('elnaseh_friends_list_v1', names);
-      await prefs.setStringList('elnaseh_radar_open_friends_v1', openNames);
+      await prefs.setString(_scopedKey('radarVisibilityMode'), _visibilityMode);
+      await prefs.setStringList(
+          _scopedKey('elnaseh_friends_list_v1'), names);
+      await prefs.setStringList(
+          _scopedKey('elnaseh_radar_open_friends_v1'), openNames);
       await prefs.setStringList('allowedRadarFriendIds', allowedIds);
-      await prefs.setString('elnaseh_blocked_users_v2', jsonEncode(_blocked));
       await prefs.setString(
-          'elnaseh_friend_requests_v1', jsonEncode(_friendRequests));
+          _scopedKey('elnaseh_blocked_users_v2'), jsonEncode(_blocked));
       await prefs.setString(
-          'elnaseh_peer_messages_v1', jsonEncode(_messagesByPeer));
+          _scopedKey('elnaseh_friend_requests_v1'), jsonEncode(_friendRequests));
+      await prefs.setString(
+          _scopedKey('elnaseh_peer_messages_v1'), jsonEncode(_messagesByPeer));
 
       final jsonList = _friends
           .map((e) => {
@@ -1728,6 +2011,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Future<void> _openPeerChatSheet({
     required String peerName,
     required String peerId,
+    String peerPhotoUrl = '',
   }) async {
     if (!mounted) return;
     final cleanName = peerName.trim();
@@ -1738,6 +2022,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
 
     final tKey = _peerThreadKey(name: cleanName, id: cleanId);
+    final isBase64Avatar = peerPhotoUrl.isNotEmpty &&
+        !peerPhotoUrl.startsWith('http://') &&
+        !peerPhotoUrl.startsWith('https://');
 
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -1747,6 +2034,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           peerName: cleanName,
           peerId: cleanId,
           threadKey: tKey,
+          peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
+          peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
           initialLocalMessages:
               List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
@@ -1762,7 +2051,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           onNotice: (msg, {bool isError = false}) {
             _setLookupNotice(msg, isError: isError);
           },
-          avatarBuilder: (label) => _buildAccountAvatar(label: label),
+          avatarBuilder: (label) => _buildAccountAvatar(
+            label: label,
+            photoUrl: peerPhotoUrl,
+          ),
         ),
       ),
     );
@@ -1840,7 +2132,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             TextButton(
               onPressed: () async {
                 if (ctx.mounted) Navigator.pop(ctx);
-                await _openPeerChatSheet(peerName: name, peerId: id);
+                await _openPeerChatSheet(
+                  peerName: name,
+                  peerId: id,
+                  peerPhotoUrl: photoUrl,
+                );
               },
               child: const Text(
                 'مراسلة',
@@ -2364,7 +2660,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final bound = idx >= 0 ? _friends[idx] : friend;
     final name = (bound['name'] ?? '').toString();
     final id = (bound['id'] ?? '').toString().trim().toUpperCase();
-    await _openPeerChatSheet(peerName: name, peerId: id);
+    final photoUrl = (bound['photoUrl'] ?? '').toString().trim();
+    await _openPeerChatSheet(
+      peerName: name,
+      peerId: id,
+      peerPhotoUrl: photoUrl,
+    );
   }
 
   Future<void> _blockFriend(Map<String, dynamic> friend) async {
@@ -3232,6 +3533,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           backgroundColor: _surfaceDark,
           elevation: 0,
           actions: [
+            if (_canSwitchAccount)
+              IconButton(
+                tooltip: 'تبديل حساب (تجريب)',
+                icon: const Icon(Icons.science_outlined, color: _accentAmber),
+                onPressed: () => unawaited(_openTestAccountSwitcherDialog()),
+              ),
             IconButton(
               tooltip: 'مزامنة وتحديث',
               icon: const Icon(Icons.refresh, color: _accentCyan),
@@ -3379,41 +3686,38 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   if (_lookupBanner != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () {
-                            _bannerTimer?.cancel();
-                            if (mounted) setState(() => _lookupBanner = null);
-                          },
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
+                      child: GestureDetector(
+                        onTap: () {
+                          _bannerTimer?.cancel();
+                          if (mounted) setState(() => _lookupBanner = null);
+                        },
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (_lookupBannerError
+                                    ? _accentRed
+                                    : _accentGreen)
+                                .withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
                               color: (_lookupBannerError
                                       ? _accentRed
                                       : _accentGreen)
-                                  .withOpacity(0.14),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: (_lookupBannerError
-                                        ? _accentRed
-                                        : _accentGreen)
-                                    .withOpacity(0.42),
-                              ),
+                                  .withOpacity(0.42),
                             ),
-                            child: Text(
-                              _lookupBanner!,
-                              style: TextStyle(
-                                color: _lookupBannerError
-                                    ? _accentRed
-                                    : _accentGreen,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
+                          ),
+                          child: Text(
+                            _lookupBanner!,
+                            style: TextStyle(
+                              color: _lookupBannerError
+                                  ? _accentRed
+                                  : _accentGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                         ),
