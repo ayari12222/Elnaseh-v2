@@ -8,7 +8,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -17,17 +16,18 @@ import 'family_pulse_all.dart';
 import 'models/user_account.dart' as model_acc;
 import 'screens/create_account_screen.dart';
 import 'screens/home_screen_v9.dart';
+import 'screens/social_accounts_screen.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
-import 'services/friends_chat_service.dart';
+import 'services/freind_sync.dart';
+import 'services/friend_crypto_service.dart';
 import 'services/trusted_chat_service.dart';
+import 'mesh/mesh_service.dart';
 
 // ═══════════════════════════════════════════════════════════════
-// الحالة العامة
+// الحالة العامة (محدثة)
 // ═══════════════════════════════════════════════════════════════
 
-MeshNetwork? meshNetwork;
-bool _meshActiveForShield = false;
 bool _firebaseReady = false;
 bool _dmsReady = false;
 bool _accountReady = true;
@@ -80,7 +80,7 @@ void _refreshServiceWarning() {
   if (!_dmsReady) issues.add('خدمة الخلفية');
   if (!_accountReady) issues.add('بيانات الحساب');
   if (!_syncReady) issues.add('مزامنة الأصدقاء');
-  if (!_meshActiveForShield) issues.add('الشبكة المحلية');
+  if (!MeshService.instance.isRunning) issues.add('الشبكة المحلية');
   if (_permissionWarning != null && _permissionWarning!.isNotEmpty) {
     issues.add(_permissionWarning!);
   }
@@ -170,7 +170,7 @@ Future<bool> _recordDiagnosticError(
 }
 
 // ═══════════════════════════════════════════════════════════════
-// نشر الملف الشخصي (مع منع التداخل)
+// نشر الملف الشخصي (مع منع التداخل) — يستخدم elnaseh_usernames
 // ═══════════════════════════════════════════════════════════════
 
 Future<void> _publishProfile(_PendingProfile profile) async {
@@ -184,9 +184,10 @@ Future<void> _publishProfile(_PendingProfile profile) async {
   try {
     for (var attempt = 1; attempt <= 3; attempt++) {
       try {
+        final docKey = profile.userId.trim().toLowerCase();
         await FirebaseFirestore.instance
-            .collection('accounts')
-            .doc(profile.userId)
+            .collection('elnaseh_usernames')
+            .doc(docKey)
             .set(
           {
             'userId': profile.userId,
@@ -215,91 +216,6 @@ Future<void> _publishPublicProfileToFirebase(dynamic account) async {
   final profile = _PendingProfile.fromAccount(account);
   if (profile == null) return;
   await _publishProfile(profile);
-}
-
-// ═══════════════════════════════════════════════════════════════
-// ربط دليل الدردشة بـ Firebase
-// ═══════════════════════════════════════════════════════════════
-
-void _bindFriendsChatToFirebase({
-  String collectionName = 'accounts',
-}) {
-  if (!_firebaseReady) {
-    debugPrint('Skipping Firestore chat binding: Firebase not ready');
-    return;
-  }
-
-  final firestore = FirebaseFirestore.instance;
-
-  FriendsChatService.instance.configureRemoteDirectory(
-    lookup: (String query, {bool strict = false}) async {
-      try {
-        final clean = query.trim();
-        if (clean.isEmpty) return null;
-
-        final upperId = clean.toUpperCase();
-        final docSnap =
-            await firestore.collection(collectionName).doc(upperId).get();
-        if (docSnap.exists && docSnap.data() != null) {
-          final data = Map<String, dynamic>.from(docSnap.data()!);
-          data['userId'] =
-              (data['userId'] ?? docSnap.id).toString().trim().toUpperCase();
-          final entry = RegisteredAccountEntry.fromJson(data);
-          if (entry != null) return entry;
-        }
-
-        final byIdQuery = await firestore
-            .collection(collectionName)
-            .where('userId', isEqualTo: upperId)
-            .limit(1)
-            .get();
-        if (byIdQuery.docs.isNotEmpty) {
-          final doc = byIdQuery.docs.first;
-          final data = Map<String, dynamic>.from(doc.data());
-          data['userId'] =
-              (data['userId'] ?? doc.id).toString().trim().toUpperCase();
-          final entry = RegisteredAccountEntry.fromJson(data);
-          if (entry != null) return entry;
-        }
-
-        final byNameQuery = await firestore
-            .collection(collectionName)
-            .where('displayName', isEqualTo: clean)
-            .limit(1)
-            .get();
-        if (byNameQuery.docs.isNotEmpty) {
-          final doc = byNameQuery.docs.first;
-          final data = Map<String, dynamic>.from(doc.data());
-          data['userId'] =
-              (data['userId'] ?? doc.id).toString().trim().toUpperCase();
-          final entry = RegisteredAccountEntry.fromJson(data);
-          if (entry != null) return entry;
-        }
-      } catch (e, st) {
-        unawaited(_recordDiagnosticError('DirectoryLookup', e, st));
-      }
-      return null;
-    },
-    sync: () async {
-      try {
-        final snap = await firestore.collection(collectionName).get();
-        final result = <RegisteredAccountEntry>[];
-        for (final doc in snap.docs) {
-          final data = Map<String, dynamic>.from(doc.data());
-          data['userId'] =
-              (data['userId'] ?? doc.id).toString().trim().toUpperCase();
-          final entry = RegisteredAccountEntry.fromJson(data);
-          if (entry != null) {
-            result.add(entry);
-          }
-        }
-        return result;
-      } catch (e, st) {
-        unawaited(_recordDiagnosticError('DirectorySync', e, st));
-        return const <RegisteredAccountEntry>[];
-      }
-    },
-  );
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -421,7 +337,6 @@ Future<void> main() async {
           await FirebaseCrashlytics.instance
               .setCrashlyticsCollectionEnabled(true);
         } catch (_) {}
-        _bindFriendsChatToFirebase();
         debugPrint('Firebase and Crashlytics initialized successfully');
       } catch (e, st) {
         _firebaseReady = false;
@@ -437,16 +352,11 @@ Future<void> main() async {
         await _recordDiagnosticError('DMSInit', e, st);
       }
 
+      // 🔧 تهيئة MeshService الجديد بدلاً من MeshNetwork القديم
       try {
-        final instance = MeshNetwork(
-          config: const MeshConfig(serviceName: 'elnaseh-sos'),
-        );
-        meshNetwork = instance;
-        FamilyPulseService.instance.bindMeshNetwork(instance);
-        FamilyPulseService.instance.startHealthMonitor();
+        await MeshService.instance.start();
+        debugPrint('[Mesh] MeshService started');
       } catch (e, st) {
-        meshNetwork = null;
-        _meshActiveForShield = false;
         await _recordDiagnosticError('MeshInit', e, st);
       }
 
@@ -525,7 +435,6 @@ class ElnasehEntryGate extends StatefulWidget {
 
 class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     with WidgetsBindingObserver {
-  bool _meshStarted = false;
   bool _activationStarted = false;
   bool _navigatedToHome = false;
   bool _checkingExistingAccount = true;
@@ -626,31 +535,22 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
   }
 
   Future<bool> _startMeshWithRetry(dynamic account) async {
-    final net = meshNetwork;
-    if (net == null) {
-      _meshActiveForShield = false;
-      _refreshServiceWarning();
-      return false;
-    }
-    if (_meshStarted) {
-      _meshActiveForShield = true;
+    if (MeshService.instance.isRunning) {
       _refreshServiceWarning();
       return true;
     }
 
     for (var attempt = 1; attempt <= 3; attempt++) {
       try {
-        await net.start(
-          userId: account.userId,
-          userName: account.displayName,
+        await MeshService.instance.updateIdentity(
+          accountId: account.userId,
+          accountName: account.displayName,
         );
-        _meshStarted = true;
-        _meshActiveForShield = true;
+        await MeshService.instance.start();
         _refreshServiceWarning();
         debugPrint('[Mesh] started successfully on attempt $attempt');
         return true;
       } catch (e, st) {
-        _meshActiveForShield = false;
         unawaited(_recordDiagnosticError('MeshStart#$attempt', e, st));
         if (attempt < 3) {
           await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
@@ -698,6 +598,13 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
       Future<bool>.delayed(const Duration(seconds: 4), () => false),
     ]);
     debugPrint('[Mesh] ready within 4s: $meshReady');
+
+    // 🔧 ربط نطاق التشفير بالحساب
+    try {
+      await FriendCryptoService.instance.bindAccountScope(account.userId);
+    } catch (e, st) {
+      unawaited(_recordDiagnosticError('BindCryptoScope', e, st));
+    }
 
     _attachMeshServices(account);
 
@@ -768,7 +675,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
     WidgetsBinding.instance.addObserver(this);
     _serviceWarningNotifier.addListener(_onWarningChanged);
 
-    // [تحسين] فصل إنشاء Timer عن AnimationController
     _startHealthTimer();
 
     try {
@@ -787,8 +693,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
     });
   }
 
-  /// [تحسين] تصفير _dismissedWarningText عند اختفاء التحذير
-  /// أو تغييره لنص جديد
   void _onWarningChanged() {
     if (!mounted) return;
     final warning = _serviceWarningNotifier.value;
@@ -844,16 +748,6 @@ class _HomeWithFamilyPulseState extends State<_HomeWithFamilyPulse>
   @override
   Widget build(BuildContext context) {
     final topInset = MediaQuery.of(context).padding.top;
-    final ctrl = _waveCtrl;
-    if (ctrl == null) {
-      unawaited(
-        _recordDiagnosticError(
-          'WaveCtrlNull',
-          StateError('AnimationController is null in build'),
-          null,
-        ),
-      );
-    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
