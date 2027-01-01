@@ -365,8 +365,6 @@ Future<void> main() async {
         await _recordDiagnosticError('AccountBootstrap', e, st);
       }
 
-      // تم تعطيل مزامنة FriendsChatService القديمة لأن النظام يعمل عبر
-      // PeerChatScreen + TrustedChatService + MeshService
       _syncReady = true;
 
       _refreshServiceWarning();
@@ -553,11 +551,11 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     _lastAccount = account;
     _navigatedToHome = true;
 
-    // تم استبدال FriendsChatService بمزامنة FriendSyncService
     _syncReady = false;
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
-        await FriendSyncService.instance.updateAccountIdentity(
+        // 🔧 تم إزالة await لأن updateAccountIdentity ترجع void
+        FriendSyncService.instance.updateAccountIdentity(
           accountId: account.userId,
           accountName: account.displayName,
         );
@@ -591,7 +589,6 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     ]);
     debugPrint('[Mesh] ready within 4s: $meshReady');
 
-    // ربط نطاق التشفير بالحساب
     try {
       await FriendCryptoService.instance.bindAccountScope(account.userId);
     } catch (e, st) {
