@@ -88,7 +88,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   String _accountId = '';
   String _accountName = '';
-  // 🔧 معرّف مثبّت يُستخدم في _scopedKey لمنع التضارب أثناء التبديل
   String _persistedAccountId = '';
 
   String _searchQuery = '';
@@ -108,7 +107,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   Timer? _persistDebounce;
   bool _persistCloudPending = false;
 
-  // 🔧 cache لنتيجة فحص الإنترنت
   DateTime? _lastInternetCheckAt;
   bool _lastInternetCheckResult = false;
 
@@ -116,25 +114,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
-  final List<Map<String, dynamic>> _friends = [];
-  final List<Map<String, dynamic>> _friendRequests = [];
-  final List<Map<String, dynamic>> _blocked = [];
-  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
-  final List<Map<String, dynamic>> _offlineQueue = [];
+  final List> _friends = [];
+  final List> _friendRequests = [];
+  final List> _blocked = [];
+  final Map<String, List>> _messagesByPeer = {};
+  final List> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List<Map<String, dynamic>> _searchSuggestions = [];
-  final List<Map<String, dynamic>> _testAccounts = [];
+  final List> _searchSuggestions = [];
+  final List> _testAccounts = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
+  StreamSubscription<QuerySnapshot>>? _requestsSub;
+  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  List<Map<String, dynamic>> get _incomingRequests =>
+  List> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List<Map<String, dynamic>> get _outgoingRequests =>
+  List> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   bool get _canSwitchAccount => kAllowTestAccountSwitch || !_accountLocked;
@@ -161,9 +159,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (initName != null && initName.trim().isNotEmpty) {
       _accountName = initName.trim();
     }
-    unawaited(FriendCryptoService.instance.ensureInitialized());
+    unawaited(_bindCryptoScope());
     _startMeshChatListener();
     unawaited(_loadData());
+  }
+
+  Future<void> _bindCryptoScope() async {
+    try {
+      final targetId = _accountId.trim().toUpperCase();
+      if (targetId.isNotEmpty) {
+        await FriendCryptoService.instance.bindAccountScope(targetId);
+      } else {
+        await FriendCryptoService.instance.ensureInitialized();
+      }
+    } catch (e) {
+      debugPrint('[SocialAccounts] _bindCryptoScope error: $e');
+      try {
+        await FriendCryptoService.instance.ensureInitialized();
+      } catch (_) {}
+    }
   }
 
   @override
@@ -191,7 +205,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     super.dispose();
   }
 
-  // 🔧 التقاط المعرّف لحظة الجدولة لمنع الكتابة تحت حساب خاطئ
   void _schedulePersist({bool syncCloud = false}) {
     _persistCloudPending = _persistCloudPending || syncCloud;
     _persistDebounce?.cancel();
@@ -208,7 +221,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 cache لفحص الإنترنت
   Future<bool> _hasInternetReachability({bool forceRefresh = false}) async {
     final now = DateTime.now();
     if (!forceRefresh &&
@@ -266,13 +278,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     }
   }
 
-  /// 🔧 _scopedKey يستخدم _persistedAccountId المثبّت
   String _scopedKey(String baseKey) {
     final id = _persistedAccountId.trim().toUpperCase();
     return id.isEmpty ? baseKey : '${baseKey}_$id';
   }
 
-  /// 🔧 مسح كامل يشمل مفتاح الملف في FlutterSecureStorage
   Future<void> _wipeScopedAccountData(String accountId) async {
     final upper = accountId.trim().toUpperCase();
     if (upper.isEmpty) return;
@@ -321,7 +331,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 تبديل آمن — إلغاء persist المعلّق، انتظار الجاري، ثم تبديل
   Future<void> _switchTestAccount({
     required String newId,
     required String newName,
@@ -336,12 +345,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     final cleanName = newName.trim().isNotEmpty ? newName.trim() : cleanId;
     if (cleanId.isEmpty) return;
 
-    // 🔧 1. إلغاء أي persist معلّق
     _persistDebounce?.cancel();
     _persistDebounce = null;
     _persistCloudPending = false;
 
-    // 🔧 2. محاولة مزامنة/حفظ offline queue قبل التبديل
     if (_offlineQueue.isNotEmpty) {
       final online = await _hasInternetReachability();
       if (online) {
@@ -357,12 +364,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
     }
 
-    // 🔧 3. انتظار أي persist جارٍ + كتابة بيانات الحساب القديم
     await _runLocked('persist', () async {
       await _persistAndSync(syncCloud: false);
     });
 
-    // 🔧 4. إلغاء الـ listeners القديمة
     await _requestsSub?.cancel();
     await _incomingReqSub?.cancel();
     await _acceptsSub?.cancel();
@@ -376,7 +381,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     await _saveTestAccountToList(cleanId, cleanName);
 
     if (!mounted) return;
-    // 🔧 5. تبديل _accountId + _persistedAccountId معاً
     setState(() {
       _accountId = cleanId;
       _persistedAccountId = cleanId;
@@ -394,7 +398,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _searchCtrl.clear();
     _quickAddCtrl.clear();
 
-    // 🔧 6. تحميل بيانات الحساب الجديد
+    try {
+      await FriendCryptoService.instance.bindAccountScope(cleanId);
+    } catch (e) {
+      debugPrint('[SocialAccounts] bindAccountScope on switch failed: $e');
+    }
+
     await _loadData(fromAccountSwitch: true);
     _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
   }
@@ -525,9 +534,16 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     const SizedBox(height: 8),
                     TextButton.icon(
                       onPressed: () async {
-                        final targetId = _accountId;
+                        final targetId = _accountId.trim().toUpperCase();
                         Navigator.of(dialogCtx).pop();
                         await _wipeScopedAccountData(targetId);
+                        try {
+                          await FriendCryptoService.instance
+                              .bindAccountScope(targetId);
+                          await FriendCryptoService.instance.resetAll();
+                        } catch (e) {
+                          debugPrint('[SocialAccounts] resetAll failed: $e');
+                        }
                         if (!mounted) return;
                         setState(() {
                           _friends.clear();
@@ -662,7 +678,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       int synced = 0;
       String? lastErr;
 
@@ -671,7 +687,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final cryptoSvc = FriendCryptoService.instance;
         await cryptoSvc.ensureInitialized();
 
-        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
+        for (final op in List>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -745,9 +761,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                   'timestampMs': op['timestampMs'] ?? 0,
                   'createdAt': FieldValue.serverTimestamp(),
                 };
-                if ((op['v'] ?? 1) == 2 || (op['v'] ?? 1) == 3) {
+                final v = op['v'] ?? 1;
+                if (v == 2 || v == 3) {
                   payload.addAll({
-                    'v': op['v'],
+                    'v': v,
                     'threadId': threadId,
                     'messageId': messageId,
                     'ciphertext': op['ciphertext'] ?? '',
@@ -756,6 +773,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     'sig': op['sig'] ?? '',
                     'senderEdPub': op['senderEdPub'] ?? '',
                     'senderX25519': op['senderX25519'] ?? '',
+                    if (op['ratchetCount'] != null)
+                      'ratchetCount': op['ratchetCount'],
                   });
                 } else {
                   payload['v'] = 1;
@@ -880,10 +899,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  // 🔧 معالجة timestampMs بأمان
-  List<Map<String, dynamic>> _mergeMessages(
-    List<Map<String, dynamic>> primary,
-    List<Map<String, dynamic>> secondary,
+  List> _mergeMessages(
+    List> primary,
+    List> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -1260,8 +1278,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  /// 🔧 FIX: مفتاح آمن للبحث — يستخدم userId أولاً، ثم hash للاسم
-  /// يمنع دمج الأسماء المتشابهة (فاطمة = فاطمه)
   String _accountKey(String name, String id) {
     final cleanId = id.trim().toUpperCase();
     if (cleanId.isNotEmpty) return 'ID:$cleanId';
@@ -1400,7 +1416,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return false;
   }
 
-  // 🔧 التحقق من الحساب أثناء المعالجة
   Future<void> _refreshPeerRadarStatuses() async {
     final capturedAccountId = _accountId;
     final online = await _hasInternetReachability();
@@ -1484,7 +1499,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // 🔧 كتابة الكاش دفعة واحدة
       if (_accountId == capturedAccountId && cacheBatch.isNotEmpty) {
         if (_persistedAccountId != capturedAccountId) {
           debugPrint('[Refresh] persisted id changed, skipping cache write');
@@ -1507,10 +1521,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
   Future<void> _loadData({bool fromAccountSwitch = false}) async {
     try {
-      await FriendCryptoService.instance.ensureInitialized();
       final prefs = await SharedPreferences.getInstance();
 
-      // 🔧 تحديث _accountLocked بشكل صحيح
       if (!prefs.containsKey(_accountLockedKey)) {
         await prefs.setBool(_accountLockedKey, false);
       }
@@ -1530,7 +1542,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             .toUpperCase();
         if (prefId.isNotEmpty) _accountId = prefId;
 
-        // 🔧 احترام initialAccountId إذا كان محدداً
         if (widget.initialAccountId != null &&
             widget.initialAccountId!.trim().isNotEmpty &&
             _accountId.isEmpty) {
@@ -1543,7 +1554,18 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         }
       }
 
-      // 🔧 تثبيت المعرّف قبل أي قراءة/كتابة
+      final targetId = _accountId.trim().toUpperCase();
+      if (targetId.isNotEmpty) {
+        try {
+          await FriendCryptoService.instance.bindAccountScope(targetId);
+        } catch (e) {
+          debugPrint('[SocialAccounts] bindAccountScope in _loadData: $e');
+          await FriendCryptoService.instance.ensureInitialized();
+        }
+      } else {
+        await FriendCryptoService.instance.ensureInitialized();
+      }
+
       _persistedAccountId = _accountId.trim().toUpperCase();
 
       if (_accountId.isNotEmpty) {
@@ -1656,7 +1678,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
       String? rawFriendsJson = await _readFriendsFileEncrypted();
 
-      // 🔧 الترحيل من الملف القديم فقط إذا لم يكن هناك حساب معزول
       if (rawFriendsJson == null && !hasScopedId && _accountId.isEmpty) {
         try {
           final legacy = await _friendsJsonFile();
@@ -1808,7 +1829,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               if (_isSelfAccount(threadKey, threadKey)) return;
               if (v is Iterable) {
                 _messagesByPeer[threadKey] = v
-                    .whereType<Map>()
+                    .whereType()
                     .map((item) => Map<String, dynamic>.from(item))
                     .toList();
               }
@@ -1887,19 +1908,21 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
         if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
           final sig = (data['handshakeSig'] ?? '').toString().trim();
-          if (sig.isNotEmpty) {
-            final ok = await cryptoSvc.verifyHandshake(
-              fromId: fromId,
-              targetKey: docKey,
-              x25519PubB64: peerX,
-              ed25519PubB64: peerEd,
-              sigB64: sig,
-              expectedTargetKey: docKey,
-            );
-            if (!ok) {
-              debugPrint('[Incoming] bad handshake from $fromId, skipping');
-              continue;
-            }
+          if (sig.isEmpty) {
+            debugPrint('[Incoming] missing handshakeSig from $fromId, skipping');
+            continue;
+          }
+          final ok = await cryptoSvc.verifyHandshake(
+            fromId: fromId,
+            targetKey: docKey,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            sigB64: sig,
+            expectedTargetKey: docKey,
+          );
+          if (!ok) {
+            debugPrint('[Incoming] bad handshake from $fromId, skipping');
+            continue;
           }
           final saved = await _trySavePeerKeysSafely(
             peerId: fromId,
@@ -1946,7 +1969,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 إزالة القبول التلقائي الخطير
   void _startOutgoingRequestsListener() {
     unawaited(_requestsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
@@ -1969,7 +1991,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = <Map<String, dynamic>>[];
+      final remaining = >[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -1988,7 +2010,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             _normKey((op['targetDocKey'] ?? '').toString()) ==
                 (storedDocKey.isNotEmpty ? storedDocKey : _normKey(reqName)));
 
-        // 🔧 إذا اختفى الطلب، احذفه من القائمة فقط — لا تُضِف كصديق تلقائياً
         if (!stillPending && !hasPendingSendOp) {
           changed = true;
         } else {
@@ -2008,7 +2029,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  // 🔧 استخدام _runLocked('persist') لمنع التزامن
   Future<void> _persistAndSync({bool syncCloud = true}) async {
     return _runLocked('persist', () async {
       try {
@@ -2105,7 +2125,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
+  Future<List>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -2127,7 +2147,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       final score = _rankMatch(query: q, name: name, id: id);
       if (score < 0) return;
 
-      // 🔧 FIX: مفتاح آمن — يمنع دمج الأسماء المتشابهة
       final key = _accountKey(name, id);
       if (key.isEmpty) return;
       final photo = (acc['photoUrl'] ?? '').toString().trim();
@@ -2169,7 +2188,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       try {
         final db = FirebaseFirestore.instance;
 
-        // 🔧 تشغيل 3 استعلامات بالتوازي
         final results = await Future.wait([
           db.collection('elnaseh_usernames').doc(norm).get()
               .timeout(const Duration(seconds: 4)),
@@ -2189,9 +2207,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .timeout(const Duration(seconds: 4)),
         ]);
 
-        final byDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
-        final byId = results[1] as QuerySnapshot<Map<String, dynamic>>;
-        final byPrefix = results[2] as QuerySnapshot<Map<String, dynamic>>;
+        final byDoc = results[0] as DocumentSnapshot>;
+        final byId = results[1] as QuerySnapshot>;
+        final byPrefix = results[2] as QuerySnapshot>;
 
         if (byDoc.exists && byDoc.data() != null) {
           final d = byDoc.data()!;
@@ -2330,13 +2348,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
           peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
           initialLocalMessages:
-              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
+              List>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
-              _messagesByPeer[threadKey] ?? <Map<String, dynamic>>[],
-              List<Map<String, dynamic>>.from(updatedMessages),
+              _messagesByPeer[threadKey] ?? >[],
+              List>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             _schedulePersist(syncCloud: false);
@@ -2348,7 +2366,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             label: label,
             photoUrl: peerPhotoUrl,
           ),
-          // 🔧 تمرير onSendMeshMessage لتشغيل الإرسال عبر Mesh
           onSendMeshMessage: ({
             required String peerId,
             required String peerName,
@@ -2525,7 +2542,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       return;
     }
 
-    // 🔧 FIX: اشتراط وجود معرّف — يمنع التضارب
     if (resolvedId.isEmpty) {
       _setLookupNotice(
         'لا يمكن إرسال طلب: الحساب بدون معرّف فريد',
@@ -2626,7 +2642,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     );
   }
 
-  // 🔧 نقل _lastRequestActionAt بعد التحقق
   Future<void> _sendFriendRequest() async {
     if (_lookupBusy) return;
 
