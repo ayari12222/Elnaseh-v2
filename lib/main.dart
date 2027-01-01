@@ -16,7 +16,6 @@ import 'family_pulse_all.dart';
 import 'models/user_account.dart' as model_acc;
 import 'screens/create_account_screen.dart';
 import 'screens/home_screen_v9.dart';
-import 'screens/social_accounts_screen.dart';
 import 'services/account_service.dart' hide UserAccount;
 import 'services/friend_requests_service.dart';
 import 'services/freind_sync.dart';
@@ -25,7 +24,7 @@ import 'services/trusted_chat_service.dart';
 import 'mesh/mesh_service.dart';
 
 // ═══════════════════════════════════════════════════════════════
-// الحالة العامة (محدثة)
+// الحالة العامة
 // ═══════════════════════════════════════════════════════════════
 
 bool _firebaseReady = false;
@@ -42,7 +41,6 @@ final ValueNotifier<String?> _serviceWarningNotifier =
     ValueNotifier<String?>(null);
 final Map<String, DateTime> _lastLogByKey = <String, DateTime>{};
 
-/// [تحسين] نوع مخصص للملف الشخصي المعلق بدل dynamic
 class _PendingProfile {
   final String userId;
   final String displayName;
@@ -170,7 +168,7 @@ Future<bool> _recordDiagnosticError(
 }
 
 // ═══════════════════════════════════════════════════════════════
-// نشر الملف الشخصي (مع منع التداخل) — يستخدم elnaseh_usernames
+// نشر الملف الشخصي
 // ═══════════════════════════════════════════════════════════════
 
 Future<void> _publishProfile(_PendingProfile profile) async {
@@ -352,7 +350,6 @@ Future<void> main() async {
         await _recordDiagnosticError('DMSInit', e, st);
       }
 
-      // 🔧 تهيئة MeshService الجديد بدلاً من MeshNetwork القديم
       try {
         await MeshService.instance.start();
         debugPrint('[Mesh] MeshService started');
@@ -368,19 +365,9 @@ Future<void> main() async {
         await _recordDiagnosticError('AccountBootstrap', e, st);
       }
 
-      _syncReady = false;
-      for (var attempt = 1; attempt <= 2; attempt++) {
-        try {
-          await FriendsChatService.instance.syncFromAccountService();
-          _syncReady = true;
-          break;
-        } catch (e, st) {
-          await _recordDiagnosticError('BootstrapSync#$attempt', e, st);
-          if (attempt < 2) {
-            await Future<void>.delayed(const Duration(milliseconds: 400));
-          }
-        }
-      }
+      // تم تعطيل مزامنة FriendsChatService القديمة لأن النظام يعمل عبر
+      // PeerChatScreen + TrustedChatService + MeshService
+      _syncReady = true;
 
       _refreshServiceWarning();
       runApp(const ElnasehApp());
@@ -423,7 +410,7 @@ class ElnasehApp extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// بوابة الدخول (شاشة إنشاء حساب موحدة -> شاشة المنشورات)
+// بوابة الدخول
 // ═══════════════════════════════════════════════════════════════
 
 class ElnasehEntryGate extends StatefulWidget {
@@ -566,10 +553,15 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     _lastAccount = account;
     _navigatedToHome = true;
 
+    // تم استبدال FriendsChatService بمزامنة FriendSyncService
     _syncReady = false;
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
-        await FriendsChatService.instance.syncFromAccountService();
+        await FriendSyncService.instance.updateAccountIdentity(
+          accountId: account.userId,
+          accountName: account.displayName,
+        );
+        await FriendSyncService.instance.load();
         _syncReady = true;
         break;
       } catch (e, st) {
@@ -599,7 +591,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
     ]);
     debugPrint('[Mesh] ready within 4s: $meshReady');
 
-    // 🔧 ربط نطاق التشفير بالحساب
+    // ربط نطاق التشفير بالحساب
     try {
       await FriendCryptoService.instance.bindAccountScope(account.userId);
     } catch (e, st) {
@@ -653,7 +645,7 @@ class _ElnasehEntryGateState extends State<ElnasehEntryGate>
 }
 
 // ═══════════════════════════════════════════════════════════════
-// الشاشة الرئيسية (المنشورات) مع نبض العائلة
+// الشاشة الرئيسية مع نبض العائلة
 // ═══════════════════════════════════════════════════════════════
 
 class _HomeWithFamilyPulse extends StatefulWidget {
