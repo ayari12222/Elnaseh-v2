@@ -7,27 +7,52 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// خدمة التشفير المتقدمة لتطبيق الناصح
+///
+/// تستخدم:
+/// - X25519 لتبادل المفاتيح
+/// - Ed25519 للتوقيع الرقمي
+/// - AES-GCM 256 للتشفير المتماثل
+/// - HKDF لتوليد مفاتيح الجلسة
+/// - Forward Secrecy مبسط (مفتاح فريد لكل رسالة)
 class FriendCryptoService {
   FriendCryptoService._();
   static final FriendCryptoService instance = FriendCryptoService._();
 
   static const _storage = FlutterSecureStorage();
-  static const _kX25519Seed = 'elnaseh_x25519_seed_v1';
-  static const _kEd25519Seed = 'elnaseh_ed25519_seed_v1';
-  static const _kPeerKeysPrefs = 'elnaseh_peer_pubkeys_v1';
+  static const _baseX25519Seed = 'elnaseh_x25519_seed_v1';
+  static const _baseEd25519Seed = 'elnaseh_ed25519_seed_v1';
+  static const _basePeerKeysPrefs = 'elnaseh_peer_pubkeys_v1';
+  static const _baseRatchetStatePrefs = 'elnaseh_ratchet_state_v1';
 
-  /// النافذة الزمنية المقبولة للرسائل (5 دقائق).
   static const int _kMaxClockSkewMs = 5 * 60 * 1000;
-
-  /// حجم رقم الأمان بالبايت (16 بايت = 128 بت).
   static const int _kSafetyNumberBytes = 16;
-
-  /// طول بذرة المفتاح (بايت) لكل من X25519 و Ed25519.
   static const int _kSeedLength = 32;
+
+  /// الحد الأقصى لعدد العدادات المحفوظة لكل طرف (لمنع إعادة التشغيل).
+  static const int _kMaxSeenCounts = 40;
+
+  /// نافذة السماح للرسائل المتأخرة (خارج الترتيب).
+  static const int _kMaxOutOfOrderWindow = 30;
 
   final X25519 _x25519 = X25519();
   final Ed25519 _ed25519 = Ed25519();
   final AesGcm _aesGcm = AesGcm.with256bits();
+
+  String _accountScope = '';
+
+  String get _kX25519Seed => _accountScope.isEmpty
+      ? _baseX25519Seed
+      : '${_baseX25519Seed}_$_accountScope';
+  String get _kEd25519Seed => _accountScope.isEmpty
+      ? _baseEd25519Seed
+      : '${_baseEd25519Seed}_$_accountScope';
+  String get _kPeerKeysPrefs => _accountScope.isEmpty
+      ? _basePeerKeysPrefs
+      : '${_basePeerKeysPrefs}_$_accountScope';
+  String get _kRatchetStatePrefs => _accountScope.isEmpty
+      ? _baseRatchetStatePrefs
+      : '${_baseRatchetStatePrefs}_$_accountScope';
 
   SimpleKeyPair? _x25519Pair;
   SimpleKeyPair? _ed25519Pair;
@@ -35,12 +60,35 @@ class FriendCryptoService {
   String? _myEd25519PubB64;
 
   final Map<String, Map<String, String>> _peerKeysCache = {};
+  final Map<String, Map<String, dynamic>> _ratchetState = {};
+  final Map<String, Set<int>> _seenRecvCounts = {};
 
-  /// يمنع تشغيل `ensureInitialized` مرتين بالتوازي.
   Future<void>? _initFuture;
-
-  /// قفل بسيط لعمليات الكتابة على `_peerKeysCache`.
   Future<void> _writeLock = Future<void>.value();
+
+  // ---------------------------------------------------------------------------
+  // Account scope binding
+  // ---------------------------------------------------------------------------
+
+  /// ربط الخدمة بنطاق حساب محدد (عزل مفاتيح الحسابات التجريبية).
+  Future<void> bindAccountScope(String accountId) async {
+    final normalized = accountId.trim().toUpperCase();
+    if (normalized == _accountScope && _initFuture != null) return;
+
+    // 🔧 FIX: ensureInitialized داخل القفل لتفادي race condition
+    await _withWriteLock<void>(() async {
+      _accountScope = normalized;
+      _x25519Pair = null;
+      _ed25519Pair = null;
+      _myX25519PubB64 = null;
+      _myEd25519PubB64 = null;
+      _peerKeysCache.clear();
+      _ratchetState.clear();
+      _seenRecvCounts.clear();
+      _initFuture = null;
+      await _doInitialize();
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Secure storage helpers
@@ -89,7 +137,8 @@ class FriendCryptoService {
         }
       } catch (e) {
         if (kDebugMode) {
-          debugPrint('[FriendCryptoService] invalid X25519 seed, regenerating: $e');
+          debugPrint(
+              '[FriendCryptoService] invalid X25519 seed, regenerating: $e');
         }
       }
     }
@@ -113,7 +162,8 @@ class FriendCryptoService {
         }
       } catch (e) {
         if (kDebugMode) {
-          debugPrint('[FriendCryptoService] invalid Ed25519 seed, regenerating: $e');
+          debugPrint(
+              '[FriendCryptoService] invalid Ed25519 seed, regenerating: $e');
         }
       }
     }
@@ -146,6 +196,35 @@ class FriendCryptoService {
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[FriendCryptoService] load peers failed: $e');
+      }
+    }
+
+    // --- Load ratchet state ---
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kRatchetStatePrefs);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((peerKey, val) {
+            if (val is Map) {
+              final id = peerKey.toString().toUpperCase();
+              final state = Map<String, dynamic>.from(val);
+              _ratchetState[id] = state;
+              final seenList = state['seenCounts'];
+              if (seenList is List) {
+                _seenRecvCounts[id] = seenList
+                    .map((e) => _asInt(e, fallback: -1))
+                    .where((n) => n >= 0)
+                    .toSet();
+              }
+            }
+          });
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] load ratchet failed: $e');
       }
     }
   }
@@ -216,11 +295,7 @@ class FriendCryptoService {
       if (!ok) return false;
 
       if (expectedTargetKey != null && expectedTargetKey.isNotEmpty) {
-        await ensureInitialized();
-        if (targetKey != expectedTargetKey &&
-            targetKey != myX25519PublicKeyB64) {
-          return false;
-        }
+        if (targetKey != expectedTargetKey) return false;
       }
       return true;
     } catch (_) {
@@ -246,32 +321,37 @@ class FriendCryptoService {
     await _withWriteLock<void>(() async {
       final existing = _peerKeysCache[id];
       final oldEd = existing?['ed25519'] ?? '';
+      final oldX = existing?['x25519'] ?? '';
 
-      final changed = oldEd.isNotEmpty &&
+      final changedEd = oldEd.isNotEmpty &&
           ed25519PubB64.isNotEmpty &&
           oldEd != ed25519PubB64;
+      final changedX = oldX.isNotEmpty &&
+          x25519PubB64.isNotEmpty &&
+          oldX != x25519PubB64;
 
-      if (changed && !allowSilentRotate) {
+      if ((changedEd || changedX) && !allowSilentRotate) {
         throw StateError('KEY_CHANGED_MITM_WARNING');
-      }
-
-      if (changed && kDebugMode) {
-        debugPrint('[FriendCryptoService] Silent key rotation for $id');
       }
 
       _peerKeysCache[id] = {
         'x25519': x25519PubB64,
         'ed25519': ed25519PubB64,
       };
+
+      if (changedEd || changedX) {
+        _ratchetState.remove(id);
+        _seenRecvCounts.remove(id);
+      }
     });
 
     if (persist) {
       await _persistPeerKeys();
+      await _persistRatchetState();
     }
     return true;
   }
 
-  /// قفل كتابة آمن: يضمن تسلسل العمليات ولا يترك القفل معلقاً عند الفشل.
   Future<T> _withWriteLock<T>(Future<T> Function() action) async {
     final previous = _writeLock;
     final completer = Completer<void>();
@@ -291,6 +371,26 @@ class FriendCryptoService {
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[FriendCryptoService] persist peers failed: $e');
+      }
+    }
+  }
+
+  Future<void> _persistRatchetState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final serializable = <String, dynamic>{};
+      _ratchetState.forEach((id, state) {
+        final copy = Map<String, dynamic>.from(state);
+        final seen = _seenRecvCounts[id];
+        if (seen != null) {
+          copy['seenCounts'] = seen.toList()..sort();
+        }
+        serializable[id] = copy;
+      });
+      await prefs.setString(_kRatchetStatePrefs, jsonEncode(serializable));
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FriendCryptoService] persist ratchet failed: $e');
       }
     }
   }
@@ -324,7 +424,7 @@ class FriendCryptoService {
   // Key derivation
   // ---------------------------------------------------------------------------
 
-  Future<SecretKey> _deriveSessionKey(String peerId) async {
+  Future<SecretKey> _deriveBaseKey(String peerId) async {
     await ensureInitialized();
     final xPair = _x25519Pair;
     if (xPair == null) {
@@ -355,10 +455,87 @@ class FriendCryptoService {
     );
   }
 
+  Map<String, dynamic> _getOrCreateRatchet(String peerId) {
+    final id = peerId.trim().toUpperCase();
+    return _ratchetState.putIfAbsent(id, () {
+      return {
+        'sendCount': 0,
+        'recvCount': 0,
+        'maxRecvCount': -1,
+        'lastSentAt': 0,
+        'lastRecvAt': 0,
+      };
+    });
+  }
+
+  Future<SecretKey> _deriveMessageKey({
+    required SecretKey baseKey,
+    required int count,
+    required String direction,
+  }) async {
+    final info = utf8.encode('elnaseh_msg_v3|$direction|$count');
+    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+    return hkdf.deriveKey(
+      secretKey: baseKey,
+      nonce: utf8.encode('$count'),
+      info: info,
+    );
+  }
+
+  Future<void> _rotateSendKey(String peerId) async {
+    await _withWriteLock<void>(() async {
+      final ratchet = _getOrCreateRatchet(peerId);
+      ratchet['sendCount'] = _asInt(ratchet['sendCount']) + 1;
+      ratchet['lastSentAt'] = DateTime.now().millisecondsSinceEpoch;
+    });
+    await _persistRatchetState();
+  }
+
+  Future<void> _recordRecvCount(String peerId, int count) async {
+    final id = peerId.trim().toUpperCase();
+    await _withWriteLock<void>(() async {
+      final ratchet = _getOrCreateRatchet(id);
+      final prevMax = _asInt(ratchet['maxRecvCount'], fallback: -1);
+      final seen = _seenRecvCounts.putIfAbsent(id, () => <int>{});
+      seen.add(count);
+
+      final nextMax = count > prevMax ? count : prevMax;
+      final minKeep = nextMax - _kMaxOutOfOrderWindow;
+      seen.removeWhere((n) => n < minKeep);
+
+      if (seen.length > _kMaxSeenCounts) {
+        final sorted = seen.toList()..sort();
+        _seenRecvCounts[id] =
+            sorted.skip(sorted.length - _kMaxSeenCounts).toSet();
+      }
+
+      ratchet['maxRecvCount'] = nextMax;
+      ratchet['recvCount'] = _asInt(ratchet['recvCount']) + 1;
+      ratchet['lastRecvAt'] = DateTime.now().millisecondsSinceEpoch;
+    });
+    await _persistRatchetState();
+  }
+
+  /// 🔧 FIX: لا تُنشئ حالة ratchet جديدة إذا لم تكن موجودة.
+  bool _isReplayOrStaleCount(String peerId, int count) {
+    if (count < 0) return true;
+    final id = peerId.trim().toUpperCase();
+    final ratchet = _ratchetState[id];
+    if (ratchet == null) return false;
+    final maxRecv = _asInt(ratchet['maxRecvCount'], fallback: -1);
+    final seen = _seenRecvCounts[id];
+    if (seen != null && seen.contains(count)) return true;
+    if (maxRecv >= 0 && count < (maxRecv - _kMaxOutOfOrderWindow)) {
+      return true;
+    }
+    return false;
+  }
+
   // ---------------------------------------------------------------------------
   // Encryption
   // ---------------------------------------------------------------------------
 
+  /// 🔧 FIX: نوع الإرجاع الصحيح `Future<Map<String, dynamic>>`
   Future<Map<String, dynamic>> encryptForPeer({
     required String peerId,
     required String plaintext,
@@ -372,9 +549,18 @@ class FriendCryptoService {
       throw StateError('NOT_INITIALIZED: Ed25519 key pair is missing');
     }
 
-    final sessionKey = await _deriveSessionKey(peerId);
+    final baseKey = await _deriveBaseKey(peerId);
+    final ratchet = _getOrCreateRatchet(peerId);
+    final sendCount = _asInt(ratchet['sendCount']);
+
+    final sessionKey = await _deriveMessageKey(
+      baseKey: baseKey,
+      count: sendCount,
+      direction: 'send',
+    );
+
     final nonce = _aesGcm.newNonce();
-    final aad = utf8.encode('$threadId|$messageId|$timestampMs');
+    final aad = utf8.encode('$threadId|$messageId|$timestampMs|$sendCount');
 
     final box = await _aesGcm.encrypt(
       utf8.encode(plaintext),
@@ -390,10 +576,12 @@ class FriendCryptoService {
     final senderEd = myEd25519PublicKeyB64;
 
     final sigPayload = utf8.encode(
-      'MSG_V3|$threadId|$messageId|$timestampMs|'
+      'MSG_V3|$threadId|$messageId|$timestampMs|$sendCount|'
       '$nonceB64|$cipherB64|$macB64|$senderX|$senderEd',
     );
     final sig = await _ed25519.sign(sigPayload, keyPair: edPair);
+
+    await _rotateSendKey(peerId);
 
     return <String, dynamic>{
       'v': 3,
@@ -406,6 +594,7 @@ class FriendCryptoService {
       'threadId': threadId,
       'messageId': messageId,
       'timestampMs': timestampMs,
+      'ratchetCount': sendCount,
     };
   }
 
@@ -418,6 +607,16 @@ class FriendCryptoService {
     if (v is int) return v;
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v) ?? fallback;
+    if (v is Map) {
+      final ms = v['_seconds'] ?? v['seconds'];
+      if (ms is int) return ms * 1000;
+    }
+    try {
+      final dynamic ts = v;
+      if (ts.millisecondsSinceEpoch is int) {
+        return ts.millisecondsSinceEpoch as int;
+      }
+    } catch (_) {}
     return fallback;
   }
 
@@ -437,17 +636,18 @@ class FriendCryptoService {
     final macB64 = (doc['mac'] ?? '').toString();
     final sigB64 = (doc['sig'] ?? '').toString();
 
-    // timestampMs يجب أن يكون موجوداً ومطابقاً لما استُخدم في AAD.
+    if (v == 3 && sigB64.isEmpty) return null;
+
     final tsRaw = doc['timestampMs'];
     if (tsRaw == null) return null;
-    final tsStr = tsRaw.toString();
-    final tsInt = int.tryParse(tsStr);
-    if (tsInt == null) return null;
+    final tsInt = _asInt(tsRaw, fallback: 0);
+    if (tsInt <= 0) return null;
+    final tsStr = tsInt.toString();
 
     if (cipherB64.isEmpty || nonceB64.isEmpty || macB64.isEmpty) return null;
 
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (tsInt <= 0 || (now - tsInt).abs() > _kMaxClockSkewMs) {
+    if ((now - tsInt).abs() > _kMaxClockSkewMs) {
       return null;
     }
 
@@ -469,6 +669,11 @@ class FriendCryptoService {
       return null;
     }
 
+    final ratchetCount = _asInt(doc['ratchetCount'], fallback: 0);
+    if (v == 3 && _isReplayOrStaleCount(id, ratchetCount)) {
+      return null;
+    }
+
     if (sigB64.isNotEmpty) {
       try {
         final pub = SimplePublicKey(
@@ -476,14 +681,11 @@ class FriendCryptoService {
           type: KeyPairType.ed25519,
         );
 
-        final String sigString;
-        if (v == 3) {
-          sigString = 'MSG_V3|$threadId|$messageId|$tsStr|'
-              '$nonceB64|$cipherB64|$macB64|$claimedX|$claimedEd';
-        } else {
-          sigString = 'MSG_V2|$threadId|$messageId|$tsStr|'
-              '$nonceB64|$cipherB64|$macB64';
-        }
+        final String sigString = v == 3
+            ? 'MSG_V3|$threadId|$messageId|$tsStr|$ratchetCount|'
+                '$nonceB64|$cipherB64|$macB64|$claimedX|$claimedEd'
+            : 'MSG_V2|$threadId|$messageId|$tsStr|'
+                '$nonceB64|$cipherB64|$macB64';
 
         final valid = await _ed25519.verify(
           utf8.encode(sigString),
@@ -496,8 +698,27 @@ class FriendCryptoService {
     }
 
     try {
-      final sessionKey = await _deriveSessionKey(peerId);
-      final aad = utf8.encode('$threadId|$messageId|$tsStr');
+      final baseKey = await _deriveBaseKey(peerId);
+      // 🔧 FIX: v==2 يستخدم المفتاح الأساسي مباشرة، v==3 يستخدم ratchetCount
+      final SecretKey sessionKey;
+      if (v == 3) {
+        sessionKey = await _deriveMessageKey(
+          baseKey: baseKey,
+          count: ratchetCount,
+          direction: 'send',
+        );
+      } else {
+        sessionKey = baseKey;
+      }
+
+      final String aadStr;
+      if (v == 3) {
+        aadStr = '$threadId|$messageId|$tsStr|$ratchetCount';
+      } else {
+        aadStr = '$threadId|$messageId|$tsStr';
+      }
+      final aad = utf8.encode(aadStr);
+
       final box = SecretBox(
         base64Decode(cipherB64),
         nonce: base64Decode(nonceB64),
@@ -505,6 +726,11 @@ class FriendCryptoService {
       );
       final clear =
           await _aesGcm.decrypt(box, secretKey: sessionKey, aad: aad);
+
+      if (v == 3) {
+        await _recordRecvCount(id, ratchetCount);
+      }
+
       return utf8.decode(clear);
     } catch (_) {
       return null;
@@ -528,5 +754,33 @@ class FriendCryptoService {
       threadId: threadId,
       messageId: messageId,
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Reset / Cleanup
+  // ---------------------------------------------------------------------------
+
+  Future<void> resetRatchet(String peerId) async {
+    final id = peerId.trim().toUpperCase();
+    _ratchetState.remove(id);
+    _seenRecvCounts.remove(id);
+    await _persistRatchetState();
+  }
+
+  Future<void> resetAll() async {
+    _peerKeysCache.clear();
+    _ratchetState.clear();
+    _seenRecvCounts.clear();
+    try {
+      await _storage.delete(key: _kX25519Seed);
+      await _storage.delete(key: _kEd25519Seed);
+    } catch (_) {}
+    _x25519Pair = null;
+    _ed25519Pair = null;
+    _myX25519PubB64 = null;
+    _myEd25519PubB64 = null;
+    _initFuture = null;
+    await _persistPeerKeys();
+    await _persistRatchetState();
   }
 }
