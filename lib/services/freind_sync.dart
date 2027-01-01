@@ -4,14 +4,14 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../mesh/mesh_service.dart';
-import '../models/friend.dart';
+import 'friend_crypto_service.dart';
 
 class FriendSyncService {
   FriendSyncService._();
   static final FriendSyncService _instance = FriendSyncService._();
   static FriendSyncService get instance => _instance;
 
-  static const String _prefsKeyRadarFriends = 'elnaseh_radar_friends_v1';
+  static const String _basePrefsKeyRadarFriends = 'elnaseh_radar_friends_v1';
 
   String _accountId = '';
   String _accountName = '';
@@ -21,6 +21,14 @@ class FriendSyncService {
 
   StreamSubscription<MeshMessage>? _meshSub;
   bool _started = false;
+
+  // 🔧 مفتاح معزول لكل حساب
+  String get _prefsKeyRadarFriends {
+    final id = _accountId.trim().toUpperCase();
+    return id.isEmpty
+        ? _basePrefsKeyRadarFriends
+        : '${_basePrefsKeyRadarFriends}_$id';
+  }
 
   List<String> get radarFriendIds => List<String>.unmodifiable(_radarFriendIds);
   List<Map<String, dynamic>> get radarFriends =>
@@ -38,10 +46,16 @@ class FriendSyncService {
   }) {
     _accountId = accountId.trim().toUpperCase();
     _accountName = accountName.trim();
-    unawaited(MeshService.instance.updateIdentity(
-      accountId: _accountId,
-      accountName: _accountName,
-    ));
+    unawaited(
+      MeshService.instance.updateIdentity(
+        accountId: _accountId,
+        accountName: _accountName,
+      ),
+    );
+    // 🔧 ربط نطاق التشفير
+    if (_accountId.isNotEmpty) {
+      unawaited(FriendCryptoService.instance.bindAccountScope(_accountId));
+    }
   }
 
   String get accountId => _accountId;
@@ -49,13 +63,22 @@ class FriendSyncService {
 
   Future<void> load() async {
     try {
+      if (_accountId.isNotEmpty) {
+        try {
+          await FriendCryptoService.instance.bindAccountScope(_accountId);
+        } catch (e) {
+          debugPrint('FriendSyncService bindAccountScope error: $e');
+        }
+      }
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getStringList(_prefsKeyRadarFriends) ?? [];
       _radarFriendIds
         ..clear()
-        ..addAll(saved
-            .map((e) => e.trim().toUpperCase())
-            .where((e) => e.isNotEmpty));
+        ..addAll(
+          saved
+              .map((e) => e.trim().toUpperCase())
+              .where((e) => e.isNotEmpty),
+        );
     } catch (e) {
       debugPrint('FriendSyncService.load error: $e');
     }
@@ -75,6 +98,14 @@ class FriendSyncService {
     String radarMode = 'all',
   }) async {
     try {
+      if (_accountId.isNotEmpty) {
+        try {
+          await FriendCryptoService.instance.bindAccountScope(_accountId);
+        } catch (e) {
+          debugPrint('FriendSyncService bindAccountScope error: $e');
+        }
+      }
+
       await MeshService.instance.updateIdentity(
         accountId: _accountId,
         accountName: _accountName,
@@ -84,9 +115,11 @@ class FriendSyncService {
       if (externalFriends != null) {
         _radarFriendIds
           ..clear()
-          ..addAll(externalFriends
-              .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
-              .where((e) => e.isNotEmpty));
+          ..addAll(
+            externalFriends
+                .map((e) => (e['id'] ?? '').toString().trim().toUpperCase())
+                .where((e) => e.isNotEmpty),
+          );
         _radarFriends
           ..clear()
           ..addAll(externalFriends.map((e) => Map<String, dynamic>.from(e)));
@@ -106,9 +139,18 @@ class FriendSyncService {
 
   void _startMeshListener() {
     unawaited(_meshSub?.cancel());
-    _meshSub = MeshService.instance.messages.listen((msg) {
-      debugPrint('Mesh msg: ${msg.type} from ${msg.fromName}: ${msg.text}');
-    });
+    _meshSub = MeshService.instance.messages.listen(
+      (msg) {
+        final myId = _accountId.trim().toUpperCase();
+        final fromId = msg.fromId.trim().toUpperCase();
+        // 🔧 تجاهل echo
+        if (fromId.isNotEmpty && fromId == myId) return;
+        debugPrint('Mesh msg: ${msg.type} from ${msg.fromName}: ${msg.text}');
+      },
+      onError: (Object e) {
+        debugPrint('FriendSyncService mesh listener error: $e');
+      },
+    );
   }
 
   Future<bool> sendMeshMessage({
@@ -119,6 +161,7 @@ class FriendSyncService {
     try {
       if (!_started) {
         await MeshService.instance.start();
+        _started = true;
       }
       return await MeshService.instance.sendChat(
         peerId: peerId,
@@ -138,6 +181,7 @@ class FriendSyncService {
     try {
       if (!_started) {
         await MeshService.instance.start();
+        _started = true;
       }
       return await MeshService.instance.sendFriendRequest(
         peerId: peerId,
