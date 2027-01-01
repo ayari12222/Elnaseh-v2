@@ -1,10 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+
 import '../main.dart';
 import '../models/user_account.dart';
+import '../mesh/mesh_service.dart';
 import 'contacts_service.dart';
+import 'freind_sync.dart';
+import 'friend_crypto_service.dart';
 
 enum FriendRequestStatus { pending, accepted, rejected }
 
@@ -14,6 +19,9 @@ class FriendRequestItem {
   final String toUserId;
   final FriendRequestStatus status;
   final DateTime timestamp;
+  final String? handshakeSig;
+  final String? pubKeyX25519;
+  final String? pubKeyEd25519;
 
   const FriendRequestItem({
     required this.fromUserId,
@@ -21,6 +29,9 @@ class FriendRequestItem {
     required this.toUserId,
     required this.status,
     required this.timestamp,
+    this.handshakeSig,
+    this.pubKeyX25519,
+    this.pubKeyEd25519,
   });
 
   FriendRequestItem copyWith({
@@ -32,6 +43,9 @@ class FriendRequestItem {
       toUserId: toUserId,
       status: status ?? this.status,
       timestamp: timestamp,
+      handshakeSig: handshakeSig,
+      pubKeyX25519: pubKeyX25519,
+      pubKeyEd25519: pubKeyEd25519,
     );
   }
 }
@@ -44,24 +58,42 @@ class FriendRequestsService {
   static const String _accPrefix = 'NS_FRIEND_ACC:';
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final List _incoming = [];
-  final List _outgoing = [];
-  final _changesController = StreamController.broadcast();
+  final List<FriendRequestItem> _incoming = [];
+  final List<FriendRequestItem> _outgoing = [];
+  final StreamController<void> _changesController =
+      StreamController<void>.broadcast();
 
-  StreamSubscription? _meshSubscription;
-  StreamSubscription? _cloudInSub;
-  StreamSubscription? _cloudOutSub;
+  // 🔧 تصحيح الأنواع العامة (Generic Types)
+  StreamSubscription<MeshMessage>? _meshSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _cloudInSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _cloudOutSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
   UserAccount? _currentAccount;
 
-  Stream get onChanges => _changesController.stream;
-  List get incomingRequests => List.unmodifiable(_incoming);
-  List get outgoingRequests => List.unmodifiable(_outgoing);
+  Stream<void> get onChanges => _changesController.stream;
+  List<FriendRequestItem> get incomingRequests =>
+      List<FriendRequestItem>.unmodifiable(_incoming);
+  List<FriendRequestItem> get outgoingRequests =>
+      List<FriendRequestItem>.unmodifiable(_outgoing);
 
   String _normId(String id) => id.trim().toUpperCase();
 
-  String _pairDocId(String a, String b) => '${_normId(a)}__${_normId(b)}';
+  String _normKey(String raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u06D6-\u06ED]'), '')
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ؤ', 'و')
+        .replaceAll('ئ', 'ي')
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
 
-  FriendRequestStatus _parseStatus(String raw) {
+  FriendRequestStatus parseStatus(String raw) {
     switch (raw.trim().toLowerCase()) {
       case 'accepted':
         return FriendRequestStatus.accepted;
@@ -72,31 +104,33 @@ class FriendRequestsService {
     }
   }
 
-  String _extractAvatarUrl(Map data) {
-    final candidates = [
-      data['photoUrl'],
-      data['avatarUrl'],
-      data['imageUrl'],
-      data['profileImageUrl'],
-      data['photo'],
-      data['avatar'],
+  String _extractAvatarUrl(Map<String, dynamic> data) {
+    const candidates = [
+      'photoUrl',
+      'avatarUrl',
+      'imageUrl',
+      'profileImageUrl',
+      'photo',
+      'avatar',
     ];
-    for (final c in candidates) {
-      final val = (c ?? '').toString().trim();
+    for (final key in candidates) {
+      final val = (data[key] ?? '').toString().trim();
       if (val.isNotEmpty) return val;
     }
     return '';
   }
 
-  Future findAccountByNameOrId(String query) async {
+  // 🔧 تصحيح النوع: Future<Map<String, dynamic>?>
+  Future<Map<String, dynamic>?> findAccountByNameOrId(String query) async {
     final clean = query.trim();
     if (clean.isEmpty) return null;
 
     final upperId = _normId(clean);
+    final norm = _normKey(clean);
 
     try {
       final byDoc = await _firestore
-          .collection('users')
+          .collection('elnaseh_usernames')
           .doc(upperId)
           .get()
           .timeout(const Duration(seconds: 8));
@@ -111,8 +145,27 @@ class FriendRequestsService {
         };
       }
 
+      if (norm.isNotEmpty) {
+        final byNorm = await _firestore
+            .collection('elnaseh_usernames')
+            .doc(norm)
+            .get()
+            .timeout(const Duration(seconds: 8));
+        if (byNorm.exists && byNorm.data() != null) {
+          final d = byNorm.data()!;
+          final uid = _normId((d['userId'] ?? byNorm.id).toString());
+          final name =
+              (d['displayName'] ?? d['name'] ?? uid).toString().trim();
+          return {
+            'userId': uid,
+            'displayName': name.isNotEmpty ? name : uid,
+            'avatarUrl': _extractAvatarUrl(d),
+          };
+        }
+      }
+
       final byIdField = await _firestore
-          .collection('users')
+          .collection('elnaseh_usernames')
           .where('userId', isEqualTo: upperId)
           .limit(1)
           .get()
@@ -130,7 +183,7 @@ class FriendRequestsService {
       }
 
       final byNameField = await _firestore
-          .collection('users')
+          .collection('elnaseh_usernames')
           .where('displayName', isEqualTo: clean)
           .limit(1)
           .get()
@@ -153,90 +206,197 @@ class FriendRequestsService {
     return null;
   }
 
-  void attachToMesh(UserAccount account) {
+  Future<void> attachToMesh(UserAccount account) async {
     _currentAccount = account;
     final me = _normId(account.userId);
 
+    await FriendCryptoService.instance.bindAccountScope(me);
+    await FriendCryptoService.instance.ensureInitialized();
+
     _meshSubscription ??= _listenMesh();
-    _cloudInSub?.cancel();
-    _cloudOutSub?.cancel();
+    unawaited(_cloudInSub?.cancel());
+    unawaited(_cloudOutSub?.cancel());
+    unawaited(_acceptsSub?.cancel());
 
     if (me.isEmpty) return;
 
+    final myDocKey = _normKey(account.displayName).isNotEmpty
+        ? _normKey(account.displayName)
+        : me;
+
+    // الاستماع لطلبات الصداقة الواردة من Firestore
     _cloudInSub = _firestore
+        .collection('elnaseh_usernames')
+        .doc(myDocKey)
         .collection('friend_requests')
-        .where('toUserId', isEqualTo: me)
         .snapshots()
-        .listen((snap) {
+        .listen((snap) async {
       for (final doc in snap.docs) {
         final d = doc.data();
-        final fromId = _normId((d['fromUserId'] ?? '').toString());
-        final fromName = (d['fromUserName'] ?? fromId).toString().trim();
-        final toId = _normId((d['toUserId'] ?? '').toString());
+        final fromId = _normId((d['fromId'] ?? '').toString());
+        final fromName = (d['fromName'] ?? fromId).toString().trim();
         if (fromId.isEmpty || fromId == me) continue;
 
-        final ms = d['sentAtMs'] is int
-            ? d['sentAtMs'] as int
-            : int.tryParse('${d['sentAtMs'] ?? 0}') ?? 0;
+        final peerX = (d['fromPubKeyX25519'] ?? '').toString().trim();
+        final peerEd = (d['fromPubKeyEd25519'] ?? '').toString().trim();
+        final sig = (d['handshakeSig'] ?? '').toString().trim();
 
+        if (peerX.isNotEmpty && peerEd.isNotEmpty) {
+          if (sig.isEmpty) {
+            debugPrint(
+                '[FriendRequests] missing handshakeSig from $fromId, skipping');
+            continue;
+          }
+          final ok = await FriendCryptoService.instance.verifyHandshake(
+            fromId: fromId,
+            targetKey: myDocKey,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            sigB64: sig,
+            expectedTargetKey: myDocKey,
+          );
+          if (!ok) {
+            debugPrint('[FriendRequests] bad handshake from $fromId');
+            continue;
+          }
+          await FriendCryptoService.instance.savePeerKeys(
+            peerId: fromId,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+          );
+        }
+
+        final status = parseStatus((d['status'] ?? 'pending').toString());
         final item = FriendRequestItem(
           fromUserId: fromId,
           fromUserName: fromName.isNotEmpty ? fromName : fromId,
-          toUserId: toId,
-          status: _parseStatus((d['status'] ?? 'pending').toString()),
-          timestamp: ms > 0
-              ? DateTime.fromMillisecondsSinceEpoch(ms)
-              : DateTime.now(),
+          toUserId: me,
+          status: status,
+          timestamp: DateTime.now(),
+          handshakeSig: sig,
+          pubKeyX25519: peerX,
+          pubKeyEd25519: peerEd,
         );
 
-        _incoming.removeWhere((r) => r.fromUserId == fromId);
+        _incoming.removeWhere((r) => _normId(r.fromUserId) == fromId);
         _incoming.insert(0, item);
       }
       _changesController.add(null);
-    }, onError: (e) {
+    }, onError: (Object e) {
       debugPrint('FriendRequestsService incoming cloud error: $e');
     });
 
+    // الاستماع للطلبات الصادرة مع الحفاظ على حالة القبول المحلية
     _cloudOutSub = _firestore
-        .collection('friend_requests')
-        .where('fromUserId', isEqualTo: me)
+        .collectionGroup('friend_requests')
+        .where('fromId', isEqualTo: me)
         .snapshots()
         .listen((snap) {
       for (final doc in snap.docs) {
         final d = doc.data();
-        final fromId = _normId((d['fromUserId'] ?? '').toString());
-        final fromName = (d['fromUserName'] ?? fromId).toString().trim();
-        final toId = _normId((d['toUserId'] ?? '').toString());
-        if (toId.isEmpty || toId == me) continue;
+        final fromId = _normId((d['fromId'] ?? '').toString());
+        final fromName = (d['fromName'] ?? fromId).toString().trim();
+        if (fromId.isEmpty) continue;
 
-        final ms = d['sentAtMs'] is int
-            ? d['sentAtMs'] as int
-            : int.tryParse('${d['sentAtMs'] ?? 0}') ?? 0;
+        final parentDoc = doc.reference.parent.parent;
+        final targetDocKey = parentDoc?.id ?? '';
+        final targetUserId = _normId((d['toUserId'] ?? targetDocKey).toString());
+
+        if (targetUserId.isEmpty || targetUserId == me) continue;
+
+        FriendRequestStatus existingStatus = FriendRequestStatus.pending;
+        for (final existing in _outgoing) {
+          if (_normId(existing.toUserId) == targetUserId) {
+            existingStatus = existing.status;
+            break;
+          }
+        }
+
+        final remoteStatus = parseStatus((d['status'] ?? 'pending').toString());
+        final finalStatus = existingStatus == FriendRequestStatus.accepted
+            ? FriendRequestStatus.accepted
+            : remoteStatus;
 
         final item = FriendRequestItem(
           fromUserId: fromId,
           fromUserName: fromName.isNotEmpty ? fromName : fromId,
-          toUserId: toId,
-          status: _parseStatus((d['status'] ?? 'pending').toString()),
-          timestamp: ms > 0
-              ? DateTime.fromMillisecondsSinceEpoch(ms)
-              : DateTime.now(),
+          toUserId: targetUserId,
+          status: finalStatus,
+          timestamp: DateTime.now(),
         );
 
-        _outgoing.removeWhere((r) => r.toUserId == toId);
+        _outgoing.removeWhere((r) => _normId(r.toUserId) == targetUserId);
         _outgoing.insert(0, item);
       }
       _changesController.add(null);
-    }, onError: (e) {
+    }, onError: (Object e) {
       debugPrint('FriendRequestsService outgoing cloud error: $e');
+    });
+
+    // الاستماع لقبولات الصداقة
+    _acceptsSub = _firestore
+        .collection('elnaseh_usernames')
+        .doc(me)
+        .collection('friend_accepts')
+        .snapshots()
+        .listen((snap) async {
+      for (final change in snap.docChanges) {
+        if (change.type == DocumentChangeType.removed) continue;
+        final d = change.doc.data();
+        if (d == null) continue;
+
+        final peerId = _normId((d['acceptedById'] ?? change.doc.id).toString());
+        final peerName = (d['acceptedByName'] ?? peerId).toString().trim();
+        if (peerId.isEmpty) continue;
+
+        final peerX = (d['pubKeyX25519'] ?? '').toString().trim();
+        final peerEd = (d['pubKeyEd25519'] ?? '').toString().trim();
+        final sig = (d['handshakeSig'] ?? '').toString().trim();
+
+        if (peerX.isNotEmpty && peerEd.isNotEmpty && sig.isNotEmpty) {
+          final ok = await FriendCryptoService.instance.verifyHandshake(
+            fromId: peerId,
+            targetKey: me,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            sigB64: sig,
+            expectedTargetKey: me,
+          );
+          if (!ok) continue;
+          await FriendCryptoService.instance.savePeerKeys(
+            peerId: peerId,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+          );
+        }
+
+        await ContactsService.instance.addOrUpdateContact(
+          ownerUserId: me,
+          friendId: peerId,
+          displayName: peerName,
+          isTrusted: true,
+        );
+
+        final outIndex = _outgoing.indexWhere(
+          (r) => _normId(r.toUserId) == peerId,
+        );
+        if (outIndex != -1) {
+          _outgoing[outIndex] = _outgoing[outIndex].copyWith(
+            status: FriendRequestStatus.accepted,
+          );
+        }
+        _changesController.add(null);
+      }
+    }, onError: (Object e) {
+      debugPrint('FriendRequestsService accepts cloud error: $e');
     });
   }
 
-  StreamSubscription? _listenMesh() {
+  StreamSubscription<MeshMessage>? _listenMesh() {
     try {
-      final dynamic net = meshNetwork;
-      return (net.onMessage as Stream).listen((msg) {
-        unawaited(_handleRawMessage(msg));
+      return FriendSyncService.instance.meshMessages.listen((msg) {
+        if (msg.type == 'chat') return;
+        unawaited(_handleRawMeshMessage(msg));
       });
     } catch (e) {
       debugPrint('FriendRequestsService listen error: $e');
@@ -244,7 +404,8 @@ class FriendRequestsService {
     }
   }
 
-  Future sendFriendRequest({
+  // 🔧 تصحيح النوع: Future<Map<String, dynamic>>
+  Future<Map<String, dynamic>> sendFriendRequest({
     required String targetUserId,
     required String suggestedName,
   }) async {
@@ -262,7 +423,7 @@ class FriendRequestsService {
     }
 
     final foundAccount = await findAccountByNameOrId(queryText);
-    if (foundAccount == null || foundAccount is! Map) {
+    if (foundAccount == null) {
       return {'ok': false, 'reason': 'لا يوجد حساب'};
     }
 
@@ -276,30 +437,45 @@ class FriendRequestsService {
     }
 
     final now = DateTime.now();
+    final targetDocKey = _normKey(resolvedName).isNotEmpty
+        ? _normKey(resolvedName)
+        : cleanTarget;
+
+    await FriendCryptoService.instance.ensureInitialized();
+    final sig = await FriendCryptoService.instance.signHandshake(
+      fromId: myId,
+      targetKey: targetDocKey,
+    );
+
     final item = FriendRequestItem(
       fromUserId: myId,
       fromUserName: me.displayName,
       toUserId: cleanTarget,
       status: FriendRequestStatus.pending,
       timestamp: now,
+      handshakeSig: sig,
+      pubKeyX25519: FriendCryptoService.instance.myX25519PublicKeyB64,
+      pubKeyEd25519: FriendCryptoService.instance.myEd25519PublicKeyB64,
     );
 
-    _outgoing.removeWhere((r) => r.toUserId == cleanTarget);
+    _outgoing.removeWhere((r) => _normId(r.toUserId) == cleanTarget);
     _outgoing.insert(0, item);
     _changesController.add(null);
 
     try {
       await _firestore
+          .collection('elnaseh_usernames')
+          .doc(targetDocKey)
           .collection('friend_requests')
-          .doc(_pairDocId(myId, cleanTarget))
+          .doc(myId)
           .set({
-        'id': _pairDocId(myId, cleanTarget),
-        'fromUserId': myId,
-        'fromUserName': me.displayName,
+        'fromId': myId,
+        'fromName': me.displayName,
         'toUserId': cleanTarget,
-        'suggestedName': resolvedName,
         'status': 'pending',
-        'sentAtMs': now.millisecondsSinceEpoch,
+        'fromPubKeyX25519': FriendCryptoService.instance.myX25519PublicKeyB64,
+        'fromPubKeyEd25519': FriendCryptoService.instance.myEd25519PublicKeyB64,
+        'handshakeSig': sig,
         'createdAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true)).timeout(const Duration(seconds: 8));
     } catch (e) {
@@ -312,10 +488,13 @@ class FriendRequestsService {
       'fromUserName': me.displayName,
       'toUserId': cleanTarget,
       'suggestedName': resolvedName,
+      'handshakeSig': sig,
+      'pubKeyX25519': FriendCryptoService.instance.myX25519PublicKeyB64,
+      'pubKeyEd25519': FriendCryptoService.instance.myEd25519PublicKeyB64,
       'sentAt': now.toIso8601String(),
     });
 
-    await _rawSend('$_reqPrefix$envelope');
+    await _rawSendMesh('$_reqPrefix$envelope', cleanTarget);
 
     return {
       'ok': true,
@@ -325,13 +504,25 @@ class FriendRequestsService {
     };
   }
 
-  Future acceptRequest(FriendRequestItem request) async {
+  Future<void> acceptRequest(FriendRequestItem request) async {
     final me = _currentAccount;
     if (me == null) return;
 
     final myId = _normId(me.userId);
     final peerId = _normId(request.fromUserId);
     if (myId.isEmpty || peerId.isEmpty) return;
+
+    final myDocKey = _normKey(me.displayName).isNotEmpty
+        ? _normKey(me.displayName)
+        : myId;
+
+    if (request.pubKeyX25519 != null && request.pubKeyEd25519 != null) {
+      await FriendCryptoService.instance.savePeerKeys(
+        peerId: peerId,
+        x25519PubB64: request.pubKeyX25519!,
+        ed25519PubB64: request.pubKeyEd25519!,
+      );
+    }
 
     await ContactsService.instance.addOrUpdateContact(
       ownerUserId: myId,
@@ -351,20 +542,43 @@ class FriendRequestsService {
     _changesController.add(null);
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final acceptSig = await FriendCryptoService.instance.signHandshake(
+      fromId: myId,
+      targetKey: peerId,
+    );
+
     try {
       final batch = _firestore.batch();
+
+      batch.delete(
+        _firestore
+            .collection('elnaseh_usernames')
+            .doc(myDocKey)
+            .collection('friend_requests')
+            .doc(peerId),
+      );
+
       batch.set(
-        _firestore.collection('friend_requests').doc(_pairDocId(peerId, myId)),
+        _firestore
+            .collection('elnaseh_usernames')
+            .doc(peerId)
+            .collection('friend_accepts')
+            .doc(myId),
         {
-          'status': 'accepted',
-          'respondedAtMs': nowMs,
+          'acceptedById': myId,
+          'acceptedByName': me.displayName,
+          'pubKeyX25519': FriendCryptoService.instance.myX25519PublicKeyB64,
+          'pubKeyEd25519': FriendCryptoService.instance.myEd25519PublicKeyB64,
+          'handshakeSig': acceptSig,
+          'acceptedAt': FieldValue.serverTimestamp(),
         },
         SetOptions(merge: true),
       );
+
       batch.set(
         _firestore
-            .collection('users')
-            .doc(myId)
+            .collection('elnaseh_usernames')
+            .doc(myDocKey)
             .collection('friends')
             .doc(peerId),
         {
@@ -375,9 +589,10 @@ class FriendRequestsService {
         },
         SetOptions(merge: true),
       );
+
       batch.set(
         _firestore
-            .collection('users')
+            .collection('elnaseh_usernames')
             .doc(peerId)
             .collection('friends')
             .doc(myId),
@@ -389,6 +604,7 @@ class FriendRequestsService {
         },
         SetOptions(merge: true),
       );
+
       await batch.commit().timeout(const Duration(seconds: 8));
     } catch (e) {
       debugPrint('Friend accept cloud batch error: $e');
@@ -399,16 +615,22 @@ class FriendRequestsService {
       'fromUserId': myId,
       'fromUserName': me.displayName,
       'toUserId': peerId,
+      'handshakeSig': acceptSig,
+      'pubKeyX25519': FriendCryptoService.instance.myX25519PublicKeyB64,
+      'pubKeyEd25519': FriendCryptoService.instance.myEd25519PublicKeyB64,
       'acceptedAt': DateTime.now().toIso8601String(),
     });
 
-    await _rawSend('$_accPrefix$envelope');
+    await _rawSendMesh('$_accPrefix$envelope', peerId);
   }
 
-  Future rejectRequest(FriendRequestItem request) async {
+  Future<void> rejectRequest(FriendRequestItem request) async {
     final me = _currentAccount;
     final myId = _normId(me?.userId ?? request.toUserId);
     final peerId = _normId(request.fromUserId);
+    final myDocKey = _normKey(me?.displayName ?? '').isNotEmpty
+        ? _normKey(me?.displayName ?? '')
+        : myId;
 
     final index = _incoming.indexWhere(
       (r) => _normId(r.fromUserId) == peerId && _normId(r.toUserId) == myId,
@@ -420,40 +642,43 @@ class FriendRequestsService {
       _changesController.add(null);
     }
 
-    if (myId.isNotEmpty && peerId.isNotEmpty) {
+    if (myDocKey.isNotEmpty && peerId.isNotEmpty) {
       try {
         await _firestore
+            .collection('elnaseh_usernames')
+            .doc(myDocKey)
             .collection('friend_requests')
-            .doc(_pairDocId(peerId, myId))
-            .set({
-          'status': 'rejected',
-          'respondedAtMs': DateTime.now().millisecondsSinceEpoch,
-        }, SetOptions(merge: true)).timeout(const Duration(seconds: 6));
+            .doc(peerId)
+            .delete()
+            .timeout(const Duration(seconds: 6));
       } catch (e) {
-        debugPrint('Friend reject cloud update error: $e');
+        debugPrint('Friend reject cloud delete error: $e');
       }
     }
   }
 
-  Future _rawSend(String payload) async {
+  Future<void> _rawSendMesh(String payload, String targetPeerId) async {
     try {
-      final dynamic net = meshNetwork;
-      if (net.sendMessage != null) {
-        await net.sendMessage(payload);
-      } else if (net.send != null) {
-        await net.send(payload);
-      }
+      await MeshService.instance.start();
+      await MeshService.instance.sendChat(
+        peerId: targetPeerId,
+        peerName: targetPeerId,
+        text: payload,
+      );
     } catch (e) {
-      debugPrint('Friend request send error: $e');
+      debugPrint('Friend request mesh send error: $e');
     }
   }
 
-  Future _handleRawMessage(dynamic msg) async {
+  Future<void> _handleRawMeshMessage(MeshMessage msg) async {
     final me = _currentAccount;
-    if (me == null || msg == null) return;
+    if (me == null) return;
 
     final myId = _normId(me.userId);
-    final String payload = (msg.payload ?? '').toString();
+    final payload = msg.text.trim();
+    final senderId = _normId(msg.fromId);
+    final senderName = msg.fromName.trim();
+
     if (payload.startsWith(_reqPrefix)) {
       try {
         final data = jsonDecode(payload.substring(_reqPrefix.length));
@@ -462,18 +687,49 @@ class FriendRequestsService {
         if (toUserId != myId) return;
 
         final fromUserId =
-            _normId((data['fromUserId'] ?? msg.senderId ?? '').toString());
+            _normId((data['fromUserId'] ?? senderId).toString());
         final fromUserName =
-            (data['fromUserName'] ?? msg.senderName ?? 'صديق').toString();
+            (data['fromUserName'] ?? senderName).toString();
 
         if (fromUserId.isEmpty || fromUserId == myId) return;
+
+        final sig = (data['handshakeSig'] ?? '').toString().trim();
+        final peerX = (data['pubKeyX25519'] ?? '').toString().trim();
+        final peerEd = (data['pubKeyEd25519'] ?? '').toString().trim();
+
+        if (peerX.isNotEmpty && peerEd.isNotEmpty) {
+          if (sig.isEmpty) {
+            debugPrint('[Mesh] missing handshakeSig from $fromUserId');
+            return;
+          }
+          final myDocKey = _normKey(me.displayName).isNotEmpty
+              ? _normKey(me.displayName)
+              : myId;
+          final ok = await FriendCryptoService.instance.verifyHandshake(
+            fromId: fromUserId,
+            targetKey: myDocKey,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+            sigB64: sig,
+            expectedTargetKey: myDocKey,
+          );
+          if (!ok) return;
+          await FriendCryptoService.instance.savePeerKeys(
+            peerId: fromUserId,
+            x25519PubB64: peerX,
+            ed25519PubB64: peerEd,
+          );
+        }
 
         final item = FriendRequestItem(
           fromUserId: fromUserId,
           fromUserName: fromUserName,
-          toUserId: toUserId,
+          toUserId: myId,
           status: FriendRequestStatus.pending,
           timestamp: DateTime.now(),
+          handshakeSig: sig,
+          pubKeyX25519: peerX,
+          pubKeyEd25519: peerEd,
         );
 
         _incoming.removeWhere((r) => _normId(r.fromUserId) == fromUserId);
@@ -490,9 +746,9 @@ class FriendRequestsService {
         if (toUserId != myId) return;
 
         final fromUserId =
-            _normId((data['fromUserId'] ?? msg.senderId ?? '').toString());
+            _normId((data['fromUserId'] ?? senderId).toString());
         final fromUserName =
-            (data['fromUserName'] ?? msg.senderName ?? 'صديق').toString();
+            (data['fromUserName'] ?? senderName).toString();
 
         if (fromUserId.isEmpty) return;
 
