@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui';
@@ -10,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../mesh/mesh_service.dart';
 import '../services/freind_sync.dart';
+import '../services/friend_crypto_service.dart';
 
 class PeerChatScreen extends StatefulWidget {
   final String accountId;
@@ -135,8 +137,9 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   bool _initialStreamLoaded = false;
   final Set<String> _seenStreamIds = {};
 
-  // 🔧 منع تكرار رسائل Mesh
+  // منع تكرار رسائل Mesh بترتيب FIFO آمن
   static const int _maxMeshSeenIds = 500;
+  final Queue<String> _meshSeenQueue = Queue<String>();
   final Set<String> _meshSeenIds = {};
 
   bool get _canUseCloud =>
@@ -151,6 +154,16 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   }
 
   String get _prefsPrefix => 'elnaseh_chat_${widget.threadKey}_';
+
+  void _rememberMeshId(String id) {
+    if (id.isEmpty || _meshSeenIds.contains(id)) return;
+    _meshSeenIds.add(id);
+    _meshSeenQueue.addLast(id);
+    while (_meshSeenQueue.length > _maxMeshSeenIds) {
+      final oldest = _meshSeenQueue.removeFirst();
+      _meshSeenIds.remove(oldest);
+    }
+  }
 
   @override
   void initState() {
@@ -182,10 +195,10 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     _scrollToBottom();
   }
 
-  // 🔧 الاستماع المباشر لرسائل Mesh
+  // الاستماع المباشر لرسائل Mesh (مع فك التشفير)
   void _startMeshListener() {
-    _meshSub?.cancel();
-    _meshSub = FriendSyncService.instance.meshMessages.listen((msg) {
+    unawaited(_meshSub?.cancel());
+    _meshSub = FriendSyncService.instance.meshMessages.listen((msg) async {
       if (!mounted) return;
       if (msg.type != 'chat') return;
       if (widget.isBlockedCheck()) return;
@@ -201,15 +214,45 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         return;
       }
 
-      final rawText = msg.text.trim();
+      String rawText = msg.text.trim();
       if (rawText.isEmpty) return;
 
-      final incomingId = (msg.messageId ?? '').trim();
+      String incomingId = (msg.messageId ?? '').trim();
+      final fallbackTime = TimeOfDay.now().format(context);
+
+      // فك تشفير الرسائل المشفرة (v2/v3) إذا كانت JSON
+      if (rawText.startsWith('{') &&
+          (rawText.contains('"v":2') || rawText.contains('"v":3'))) {
+        try {
+          final decoded = jsonDecode(rawText);
+          if (decoded is Map) {
+            final env = Map<String, dynamic>.from(decoded);
+            final cryptoSvc = FriendCryptoService.instance;
+            await cryptoSvc.ensureInitialized();
+            final decrypted = await cryptoSvc.tryDecryptEnvelope(
+              peerId: fromId,
+              envelope: env,
+            );
+            if (decrypted != null) {
+              rawText = decrypted;
+              incomingId = (env['messageId'] ?? incomingId).toString().trim();
+            } else {
+              debugPrint('[PeerChat] mesh: failed to decrypt envelope');
+              return;
+            }
+          }
+        } catch (e) {
+          debugPrint('[PeerChat] mesh: decrypt error: $e');
+          return;
+        }
+      }
+
+      if (!mounted) return;
 
       if (incomingId.isNotEmpty) {
         if (_meshSeenIds.contains(incomingId)) return;
         if (_messages.any((m) => (m['id'] ?? '').toString() == incomingId)) {
-          _meshSeenIds.add(incomingId);
+          _rememberMeshId(incomingId);
           return;
         }
       }
@@ -219,9 +262,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       }
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final timeLabel = msg.timestamp.isNotEmpty
-          ? msg.timestamp
-          : TimeOfDay.now().format(context);
+      final timeLabel = msg.timestamp.isNotEmpty ? msg.timestamp : fallbackTime;
 
       final displayEntry = <String, dynamic>{
         'id': incomingId.isNotEmpty
@@ -244,10 +285,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
       };
 
       if (incomingId.isNotEmpty) {
-        _meshSeenIds.add(incomingId);
-        if (_meshSeenIds.length > _maxMeshSeenIds) {
-          _meshSeenIds.remove(_meshSeenIds.first);
-        }
+        _rememberMeshId(incomingId);
       }
 
       setState(() {
@@ -298,7 +336,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
 
   void _startPeerTypingStream() {
     if (!_canUseCloud) return;
-    _peerTypingSub?.cancel();
+    unawaited(_peerTypingSub?.cancel());
     final peerDocId = widget.peerId.trim().toUpperCase();
     _peerTypingSub = FirebaseFirestore.instance
         .collection('elnaseh_chats')
@@ -335,7 +373,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
         setState(() => _resolvedAvatarBase64 = cachedB64);
       }
 
-      final collections = ['elnaseh_users', 'users'];
+      const collections = ['elnaseh_users', 'users'];
       for (final col in collections) {
         final doc = await FirebaseFirestore.instance
             .collection(col)
@@ -502,7 +540,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     unawaited(_setMyTyping(false));
     unawaited(_chatSub?.cancel());
     unawaited(_peerTypingSub?.cancel());
-    _meshSub?.cancel();
+    unawaited(_meshSub?.cancel());
     _meshSub = null;
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
@@ -571,7 +609,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
 
   void _startChatStream() {
     if (!_canUseCloud) return;
-    _chatSub?.cancel();
+    unawaited(_chatSub?.cancel());
     _chatSub = FirebaseFirestore.instance
         .collection('elnaseh_chats')
         .doc(_threadId)
@@ -690,6 +728,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
     widget.onMessagesUpdated(widget.threadKey, _messages);
   }
 
+  // إرسال هجين: Firestore أولاً → Mesh إذا فشل
   Future<void> _sendNow() async {
     if (_sending) return;
     final text = _inputCtrl.text.trim();
@@ -745,7 +784,6 @@ class _PeerChatScreenState extends State<PeerChatScreen>
               .doc(_threadId)
               .collection('messages')
               .add({
-            // 🔧 FIX: الحقول المطلوبة لقواعد Firestore
             'v': 1,
             'text': text,
             'fromId': widget.accountId,
@@ -769,10 +807,28 @@ class _PeerChatScreenState extends State<PeerChatScreen>
 
       if (!sentCloud && widget.onSendMeshMessage != null) {
         try {
+          String meshText = text;
+          final cryptoSvc = FriendCryptoService.instance;
+          try {
+            await cryptoSvc.ensureInitialized();
+            if (cryptoSvc.hasPeerSessionKey(widget.peerId)) {
+              final envelope = await cryptoSvc.encryptForPeer(
+                peerId: widget.peerId,
+                plaintext: text,
+                threadId: _threadId,
+                messageId: localId,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+              );
+              meshText = jsonEncode(envelope);
+            }
+          } catch (encErr) {
+            debugPrint('PeerChatScreen mesh encrypt error: $encErr');
+          }
+
           sentMesh = await widget.onSendMeshMessage!(
             peerId: widget.peerId,
             peerName: widget.peerName,
-            text: text,
+            text: meshText,
           );
           if (sentMesh) {
             entry['via'] = 'mesh';
@@ -1058,7 +1114,8 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                       return GestureDetector(
                         onTap: () {
                           Navigator.pop(sheetCtx);
-                          _setReaction(msg, msgId, isSelected ? '' : emoji);
+                          unawaited(
+                              _setReaction(msg, msgId, isSelected ? '' : emoji));
                         },
                         child: Container(
                           padding: const EdgeInsets.all(6),
@@ -1423,7 +1480,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
   }
 
   void _openDestructPicker() {
-    final options = <int, String>{
+    const options = <int, String>{
       0: 'إيقاف',
       10: '10 ثوانٍ',
       60: 'دقيقة واحدة',
@@ -1764,7 +1821,7 @@ class _PeerChatScreenState extends State<PeerChatScreen>
                     subtitle: Text(
                       _destructSeconds == 0
                           ? 'متوقف'
-                          : '${_destructSeconds} ثانية',
+                          : '$_destructSeconds ثانية',
                       style:
                           const TextStyle(color: Colors.white54, fontSize: 11),
                     ),
