@@ -283,6 +283,20 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return id.isEmpty ? baseKey : '${baseKey}_$id';
   }
 
+  /// 🔧 FIX: مفتاح مستند الحساب — يستخدم ID (فريد) بدلاً من الاسم
+  String _profileDocKey(String? accountId) {
+    final cleanId = (accountId ?? _accountId).trim().toUpperCase();
+    if (cleanId.isEmpty) return '';
+    return _normKey(cleanId); // "ns-1111"
+  }
+
+  /// 🔧 FIX: مفتاح بحث آمن — ID أولاً، ثم الاسم (fallback)
+  String _accountDocKey(String name, String id) {
+    final cleanId = id.trim().toUpperCase();
+    if (cleanId.isNotEmpty) return _normKey(cleanId);
+    return _normKey(name);
+  }
+
   Future<void> _wipeScopedAccountData(String accountId) async {
     final upper = accountId.trim().toUpperCase();
     if (upper.isEmpty) return;
@@ -542,7 +556,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                         final targetId = _accountId.trim().toUpperCase();
                         Navigator.of(dialogCtx).pop();
 
-                        // 🔧 FIX: ضمان ربط bindAccountScope(targetId) قبل resetAll()
                         try {
                           await FriendCryptoService.instance
                               .bindAccountScope(targetId);
@@ -789,7 +802,6 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     'senderEdPub': op['senderEdPub'] ?? '',
                     'senderX25519': op['senderX25519'] ?? '',
                   });
-                  // 🔧 FIX: نسخ ratchetCount عند مزامنة رسائل v3
                   if (vVal == 3 && op['ratchetCount'] != null) {
                     payload['ratchetCount'] = op['ratchetCount'];
                   }
@@ -814,7 +826,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 ok = true;
               }
             } else if (type == 'profile_sync') {
-              final docKey = _normKey(_accountName);
+              final docKey = _profileDocKey(_accountId);
               if (docKey.isNotEmpty) {
                 await _writeProfileDoc(docKey);
                 ok = true;
@@ -888,7 +900,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         .set({
       'userId': _accountId,
       'displayName': _accountName,
-      'normalizedName': docKey,
+      'normalizedName': _normKey(_accountName),
+      'profileDocKey': docKey,
       'radarVisibilityMode': _visibilityMode,
       'allowedRadarFriendIds': allowedIds,
       'allowedRadarFriendNames': openNames.map((e) => _normKey(e)).toList(),
@@ -904,6 +917,56 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       'ddmFriendIds': ddmIds,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true)).timeout(const Duration(seconds: 5));
+  }
+
+  /// 🔧 FIX: ترحيل المستند من الاسم (قديم) إلى ID (جديد)
+  Future<void> _migrateProfileDocIfNeeded() async {
+    try {
+      final idKey = _profileDocKey(_accountId);
+      final nameKey = _normKey(_accountName);
+      if (idKey.isEmpty || nameKey.isEmpty || idKey == nameKey) return;
+
+      final db = FirebaseFirestore.instance;
+      final oldDoc = await db
+          .collection('elnaseh_usernames')
+          .doc(nameKey)
+          .get()
+          .timeout(const Duration(seconds: 5));
+      if (!oldDoc.exists) return;
+
+      final newDoc = await db
+          .collection('elnaseh_usernames')
+          .doc(idKey)
+          .get()
+          .timeout(const Duration(seconds: 5));
+
+      if (newDoc.exists) {
+        debugPrint('[Migration] new doc exists, deleting old: $nameKey');
+        await db
+            .collection('elnaseh_usernames')
+            .doc(nameKey)
+            .delete()
+            .timeout(const Duration(seconds: 5));
+        return;
+      }
+
+      final data = oldDoc.data()!;
+      await db
+          .collection('elnaseh_usernames')
+          .doc(idKey)
+          .set(data, SetOptions(merge: true))
+          .timeout(const Duration(seconds: 5));
+
+      await db
+          .collection('elnaseh_usernames')
+          .doc(nameKey)
+          .delete()
+          .timeout(const Duration(seconds: 5));
+
+      debugPrint('[Migration] profile migrated: $nameKey → $idKey');
+    } catch (e) {
+      debugPrint('[Migration] error: $e');
+    }
   }
 
   String _messageFingerprint(Map<String, dynamic> m) {
@@ -1095,12 +1158,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     unawaited(_acceptsSub?.cancel());
     if (_accountId.trim().isEmpty) return;
     final myId = _accountId.trim().toUpperCase();
+    final myProfileKey = _profileDocKey(_accountId);
     final myNameKey = _normKey(_accountName);
     final capturedAccountId = _accountId;
 
     _acceptsSub = FirebaseFirestore.instance
         .collection('elnaseh_usernames')
-        .doc(myId)
+        .doc(myProfileKey)
         .collection('friend_accepts')
         .snapshots()
         .listen((snap) async {
@@ -1137,7 +1201,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           sigB64: sig,
           expectedTargetKey: myId,
         );
-        final okByName = !okById && myNameKey.isNotEmpty
+        final okByProfile = !okById && myProfileKey.isNotEmpty
+            ? await cryptoSvc.verifyHandshake(
+                fromId: peerId,
+                targetKey: myProfileKey,
+                x25519PubB64: peerX,
+                ed25519PubB64: peerEd,
+                sigB64: sig,
+                expectedTargetKey: myProfileKey,
+              )
+            : false;
+        final okByName = !okById && !okByProfile && myNameKey.isNotEmpty
             ? await cryptoSvc.verifyHandshake(
                 fromId: peerId,
                 targetKey: myNameKey,
@@ -1147,7 +1221,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                 expectedTargetKey: myNameKey,
               )
             : false;
-        if (!okById && !okByName) {
+        if (!okById && !okByProfile && !okByName) {
           debugPrint('[Accepts] invalid handshake from $peerId');
           continue;
         }
@@ -1445,7 +1519,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final name = (friend['name'] ?? '').toString().trim();
         final id = (friend['id'] ?? '').toString().trim().toUpperCase();
         if (_isSelfAccount(name, id)) continue;
-        final docKey = _normKey(name.isNotEmpty ? name : id);
+        final docKey = _accountDocKey(name, id);
         if (docKey.isEmpty) continue;
 
         final snap = await db
@@ -1583,6 +1657,11 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       _persistedAccountId = _accountId.trim().toUpperCase();
+
+      // 🔧 FIX: ترحيل المستند إذا لزم الأمر
+      if (!fromAccountSwitch) {
+        await _migrateProfileDocIfNeeded();
+      }
 
       if (_accountId.isNotEmpty) {
         await _saveTestAccountToList(_accountId, _accountName);
@@ -1895,7 +1974,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   }
 
   void _startIncomingRequestsListener() {
-    final docKey = _normKey(_accountName);
+    final docKey = _profileDocKey(_accountId);
     if (docKey.isEmpty) return;
     final capturedAccountId = _accountId;
     unawaited(_incomingReqSub?.cancel());
@@ -1924,13 +2003,14 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
         if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
           final sig = (data['handshakeSig'] ?? '').toString().trim();
-          // 🔧 FIX: إلزام handshakeSig عند توفر المفاتيح العامة
           if (sig.isEmpty) {
             debugPrint(
                 '[Incoming] missing handshakeSig from $fromId, skipping');
             continue;
           }
-          final ok = await cryptoSvc.verifyHandshake(
+
+          // جرّب docKey (ID) أولاً، ثم الاسم القديم (fallback)
+          bool ok = await cryptoSvc.verifyHandshake(
             fromId: fromId,
             targetKey: docKey,
             x25519PubB64: peerX,
@@ -1938,6 +2018,19 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
             sigB64: sig,
             expectedTargetKey: docKey,
           );
+          if (!ok) {
+            final legacyNameKey = _normKey(_accountName);
+            if (legacyNameKey.isNotEmpty && legacyNameKey != docKey) {
+              ok = await cryptoSvc.verifyHandshake(
+                fromId: fromId,
+                targetKey: legacyNameKey,
+                x25519PubB64: peerX,
+                ed25519PubB64: peerEd,
+                sigB64: sig,
+                expectedTargetKey: legacyNameKey,
+              );
+            }
+          }
           if (!ok) {
             debugPrint('[Incoming] bad handshake from $fromId, skipping');
             continue;
@@ -2125,7 +2218,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         );
 
         if (syncCloud) {
-          final docKey = _normKey(_accountName);
+          final docKey = _profileDocKey(_accountId);
           if (docKey.isNotEmpty) {
             try {
               await _writeProfileDoc(docKey);
@@ -2229,8 +2322,22 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final byId = results[1] as QuerySnapshot<Map<String, dynamic>>;
         final byPrefix = results[2] as QuerySnapshot<Map<String, dynamic>>;
 
-        if (byDoc.exists && byDoc.data() != null) {
-          final d = byDoc.data()!;
+        // 🔧 FIX: جرّب ID أولاً إذا كانت byDoc فارغة
+        DocumentSnapshot<Map<String, dynamic>>? resolvedByDoc = byDoc;
+        if (!resolvedByDoc.exists) {
+          final idKey = _normKey(upper);
+          if (idKey.isNotEmpty && idKey != norm) {
+            final byIdDoc = await db
+                .collection('elnaseh_usernames')
+                .doc(idKey)
+                .get()
+                .timeout(const Duration(seconds: 4));
+            if (byIdDoc.exists) resolvedByDoc = byIdDoc;
+          }
+        }
+
+        if (resolvedByDoc.exists && resolvedByDoc.data() != null) {
+          final d = resolvedByDoc.data()!;
           final id = (d['userId'] ?? '').toString().trim().toUpperCase();
           final name = (d['displayName'] ?? q).toString().trim();
           final blockedNames = (d['blockedUsers'] is Iterable)
@@ -2590,7 +2697,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       return;
     }
 
-    final targetDocKey = _normKey(resolvedName);
+    // 🔧 FIX: targetDocKey = ID (فريد) بدلاً من الاسم
+    final targetDocKey = _accountDocKey(resolvedName, resolvedId);
     final cryptoSvc = FriendCryptoService.instance;
     await cryptoSvc.ensureInitialized();
     final handshakeSig = targetDocKey.isNotEmpty && _accountId.isNotEmpty
@@ -2712,7 +2820,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     if (_isSelfAccount(name, id)) return;
 
     await _runLocked('friend_req_$id', () async {
-      final myDocKey = _normKey(_accountName);
+      // 🔧 FIX: myDocKey = ID
+      final myDocKey = _profileDocKey(_accountId);
       final cryptoSvc = FriendCryptoService.instance;
       await cryptoSvc.ensureInitialized();
 
@@ -2864,8 +2973,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
     await _runLocked('friend_req_$id', () async {
       bool deletedCloud = false;
-      final targetKey = _normKey(name);
-      final myDocKey = _normKey(_accountName);
+      final targetKey = _accountDocKey(name, id);
+      // 🔧 FIX: myDocKey = ID
+      final myDocKey = _profileDocKey(_accountId);
       final fromDocId = id.isNotEmpty ? id : _normKey(name);
 
       try {
@@ -2981,7 +3091,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       });
       _schedulePersist(syncCloud: false);
 
-      final docKey = _normKey(_accountName);
+      // 🔧 FIX: docKey = ID
+      final docKey = _profileDocKey(_accountId);
       if (docKey.isNotEmpty) {
         try {
           await FirebaseFirestore.instance.runTransaction((tx) async {
