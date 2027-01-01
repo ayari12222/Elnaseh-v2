@@ -21,8 +21,8 @@ class TrustedChatMessage {
   final String text;
   final DateTime timestamp;
   final bool isOutgoing;
-  final String? via; // 'mesh' أو 'cloud' أو null
-  final String? originalEnvelope; // للرسائل المشفرة
+  final String? via;
+  final String? originalEnvelope;
 
   TrustedChatMessage({
     required this.id,
@@ -108,20 +108,17 @@ class TrustedChatService {
     return List.unmodifiable(_threads[cleanId] ?? []);
   }
 
-  // 🔧 تخزين محلي معزول بمعرف الحساب
   Future<File> _storageFile() async {
     final dir = await getApplicationDocumentsDirectory();
     final idPart = _accountId.toLowerCase();
     return File('${dir.path}/elnaseh_trusted_chats_$idPart.json');
   }
 
-  // 🔧 مفتاح prefs معزول بمعرف الحساب
   String _prefsKey(String base) => '${base}_$_accountId';
 
   Future<void> attachToMesh(UserAccount account) async {
     _currentAccount = account;
 
-    // 1. ربط نطاق التشفير بالحساب الحالي
     try {
       await FriendCryptoService.instance.bindAccountScope(_accountId);
       await FriendCryptoService.instance.ensureInitialized();
@@ -129,14 +126,11 @@ class TrustedChatService {
       debugPrint('TrustedChatService bindAccountScope error: $e');
     }
 
-    // 2. تحميل المحادثات المحلية للحساب الحالي
     await _loadLocalStorage();
 
-    // 3. إلغاء الاستماع القديم وبدء الاستماع للرسائل الجديدة
     _meshSubscription?.cancel();
     _meshSubscription = _listenMesh();
 
-    // 4. محاولة بدء Mesh في الخلفية (لا نعطل التطبيق لو فشل)
     try {
       await FriendSyncService.instance.syncFriendsToRadar();
     } catch (e) {
@@ -153,7 +147,6 @@ class TrustedChatService {
           final fromId = msg.fromId.trim().toUpperCase();
           final myId = _accountId;
 
-          // تجاهل الرسائل المرسلة من الحساب نفسه (echo)
           if (fromId.isNotEmpty && fromId == myId) return;
 
           String rawText = msg.text.trim();
@@ -162,7 +155,6 @@ class TrustedChatService {
           String incomingId = (msg.messageId ?? '').trim();
           String? originalEnvelope;
 
-          // 🔧 فك تشفير الرسائل v2/v3 إذا كانت JSON
           if (rawText.startsWith('{') &&
               (rawText.contains('"v":2') || rawText.contains('"v":3'))) {
             originalEnvelope = rawText;
@@ -173,7 +165,6 @@ class TrustedChatService {
                 final cryptoSvc = FriendCryptoService.instance;
                 await cryptoSvc.ensureInitialized();
 
-                // حفظ مفاتيح الطرف الآخر إذا لم تكن محفوظة
                 final peerX = (env['senderX25519'] ?? '').toString().trim();
                 final peerEd = (env['senderEdPub'] ?? '').toString().trim();
                 if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
@@ -205,7 +196,6 @@ class TrustedChatService {
             }
           }
 
-          // منع التكرار
           if (incomingId.isNotEmpty) {
             if (_seenMessageIds.contains(incomingId)) return;
             _seenMessageIds.add(incomingId);
@@ -306,7 +296,6 @@ class TrustedChatService {
       };
       await file.writeAsString(jsonEncode(payload), flush: true);
 
-      // نسخة احتياطية في SharedPreferences (معزولة)
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(
@@ -348,7 +337,6 @@ class TrustedChatService {
     final now = DateTime.now();
     final localId = 'local_${now.microsecondsSinceEpoch}';
 
-    // 1. إنشاء الرسالة المحلية
     final outgoing = TrustedChatMessage(
       id: localId,
       senderId: myId,
@@ -361,7 +349,6 @@ class TrustedChatService {
 
     _appendMessage(threadKey: cleanTargetId, message: outgoing);
 
-    // 2. إرسال عبر Mesh (مع تشفير إذا توفرت المفاتيح)
     bool sentMesh = false;
     try {
       String meshText = cleanText;
@@ -393,10 +380,13 @@ class TrustedChatService {
       debugPrint('TrustedChatService mesh send error: $e');
     }
 
-    // 3. إرسال عبر Firestore (Hybrid — يعمل أيضاً إذا كان هناك إنترنت)
     bool sentCloud = false;
     try {
       final threadId = _threadPairId(myId, cleanTargetId);
+      // 🔧 تصحيح: استبدال TimeOfDay/context بتنسيق ساعة نصي بسيط
+      final timeLabel =
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+
       await FirebaseFirestore.instance
           .collection('elnaseh_chats')
           .doc(threadId)
@@ -407,7 +397,7 @@ class TrustedChatService {
         'text': cleanText,
         'fromId': myId,
         'fromName': myName,
-        'timeLabel': TimeOfDay.now().format(context != null ? context : _dummyContext()),
+        'timeLabel': timeLabel,
         'timestampMs': now.millisecondsSinceEpoch,
         'createdAt': FieldValue.serverTimestamp(),
         'status': 'sent',
@@ -420,7 +410,6 @@ class TrustedChatService {
     return sentMesh || sentCloud;
   }
 
-  // 🔧 اسم thread موحد (مرتب أبجدياً)
   String _threadPairId(String a, String b) {
     final pair = [a.trim().toUpperCase(), b.trim().toUpperCase()]..sort();
     return pair.join('_');
