@@ -114,25 +114,25 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
   final Map<String, void Function(String, Map<String, dynamic>)>
       _meshCallbacksByThread = {};
 
-  final List> _friends = [];
-  final List> _friendRequests = [];
-  final List> _blocked = [];
-  final Map<String, List>> _messagesByPeer = {};
-  final List> _offlineQueue = [];
+  final List<Map<String, dynamic>> _friends = [];
+  final List<Map<String, dynamic>> _friendRequests = [];
+  final List<Map<String, dynamic>> _blocked = [];
+  final Map<String, List<Map<String, dynamic>>> _messagesByPeer = {};
+  final List<Map<String, dynamic>> _offlineQueue = [];
   final Map<String, Map<String, dynamic>> _knownAccountsCache = {};
-  final List> _searchSuggestions = [];
-  final List> _testAccounts = [];
+  final List<Map<String, dynamic>> _searchSuggestions = [];
+  final List<Map<String, dynamic>> _testAccounts = [];
   String _visibilityMode = 'all';
 
-  StreamSubscription<QuerySnapshot>>? _requestsSub;
-  StreamSubscription<QuerySnapshot>>? _incomingReqSub;
-  StreamSubscription<QuerySnapshot>>? _acceptsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _requestsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingReqSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _acceptsSub;
   StreamSubscription<MeshMessage>? _meshChatSub;
 
-  List> get _incomingRequests =>
+  List<Map<String, dynamic>> get _incomingRequests =>
       _friendRequests.where((r) => r['outgoing'] != true).toList();
 
-  List> get _outgoingRequests =>
+  List<Map<String, dynamic>> get _outgoingRequests =>
       _friendRequests.where((r) => r['outgoing'] == true).toList();
 
   bool get _canSwitchAccount => kAllowTestAccountSwitch || !_accountLocked;
@@ -375,6 +375,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     _incomingReqSub = null;
     _acceptsSub = null;
 
+    await _meshChatSub?.cancel();
+    _meshChatSub = null;
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('elnaseh_user_id_v1', cleanId);
     await prefs.setString('elnaseh_user_name_v1', cleanName);
@@ -403,6 +406,8 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     } catch (e) {
       debugPrint('[SocialAccounts] bindAccountScope on switch failed: $e');
     }
+
+    _startMeshChatListener();
 
     await _loadData(fromAccountSwitch: true);
     _setLookupNotice('تم التبديل (وضع التجريب) إلى $cleanName ($cleanId)');
@@ -536,14 +541,24 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                       onPressed: () async {
                         final targetId = _accountId.trim().toUpperCase();
                         Navigator.of(dialogCtx).pop();
-                        await _wipeScopedAccountData(targetId);
+
+                        // 🔧 FIX: ضمان ربط bindAccountScope(targetId) قبل resetAll()
                         try {
                           await FriendCryptoService.instance
                               .bindAccountScope(targetId);
+                        } catch (e) {
+                          debugPrint(
+                              '[SocialAccounts] bindAccountScope before reset failed: $e');
+                        }
+
+                        await _wipeScopedAccountData(targetId);
+
+                        try {
                           await FriendCryptoService.instance.resetAll();
                         } catch (e) {
                           debugPrint('[SocialAccounts] resetAll failed: $e');
                         }
+
                         if (!mounted) return;
                         setState(() {
                           _friends.clear();
@@ -678,7 +693,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       if (!online) return;
 
       _flushingQueue = true;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       int synced = 0;
       String? lastErr;
 
@@ -687,7 +702,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
         final cryptoSvc = FriendCryptoService.instance;
         await cryptoSvc.ensureInitialized();
 
-        for (final op in List>.from(_offlineQueue)) {
+        for (final op in List<Map<String, dynamic>>.from(_offlineQueue)) {
           final type = (op['type'] ?? '').toString();
           bool ok = false;
 
@@ -754,17 +769,17 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               final threadId = (op['threadId'] ?? '').toString();
               final messageId = (op['messageId'] ?? '').toString();
               if (threadId.isNotEmpty && messageId.isNotEmpty) {
+                final vVal = (op['v'] ?? 1);
                 final payload = <String, dynamic>{
+                  'v': vVal,
                   'fromId': op['fromId'] ?? '',
                   'fromName': op['fromName'] ?? '',
                   'timeLabel': op['timeLabel'] ?? '',
                   'timestampMs': op['timestampMs'] ?? 0,
                   'createdAt': FieldValue.serverTimestamp(),
                 };
-                final v = op['v'] ?? 1;
-                if (v == 2 || v == 3) {
+                if (vVal == 2 || vVal == 3) {
                   payload.addAll({
-                    'v': v,
                     'threadId': threadId,
                     'messageId': messageId,
                     'ciphertext': op['ciphertext'] ?? '',
@@ -773,11 +788,12 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
                     'sig': op['sig'] ?? '',
                     'senderEdPub': op['senderEdPub'] ?? '',
                     'senderX25519': op['senderX25519'] ?? '',
-                    if (op['ratchetCount'] != null)
-                      'ratchetCount': op['ratchetCount'],
                   });
+                  // 🔧 FIX: نسخ ratchetCount عند مزامنة رسائل v3
+                  if (vVal == 3 && op['ratchetCount'] != null) {
+                    payload['ratchetCount'] = op['ratchetCount'];
+                  }
                 } else {
-                  payload['v'] = 1;
                   payload['text'] = op['text'] ?? '';
                   if (op['senderX25519'] != null) {
                     payload['senderX25519'] = op['senderX25519'];
@@ -899,9 +915,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     return 'fb:$fromId|$text|$ts';
   }
 
-  List> _mergeMessages(
-    List> primary,
-    List> secondary,
+  List<Map<String, dynamic>> _mergeMessages(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> secondary,
   ) {
     final Map<String, Map<String, dynamic>> unique = {};
     for (final m in primary) {
@@ -1829,7 +1845,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               if (_isSelfAccount(threadKey, threadKey)) return;
               if (v is Iterable) {
                 _messagesByPeer[threadKey] = v
-                    .whereType()
+                    .whereType<Map>()
                     .map((item) => Map<String, dynamic>.from(item))
                     .toList();
               }
@@ -1908,8 +1924,10 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
 
         if (fromId.isNotEmpty && peerX.isNotEmpty && peerEd.isNotEmpty) {
           final sig = (data['handshakeSig'] ?? '').toString().trim();
+          // 🔧 FIX: إلزام handshakeSig عند توفر المفاتيح العامة
           if (sig.isEmpty) {
-            debugPrint('[Incoming] missing handshakeSig from $fromId, skipping');
+            debugPrint(
+                '[Incoming] missing handshakeSig from $fromId, skipping');
             continue;
           }
           final ok = await cryptoSvc.verifyHandshake(
@@ -1991,7 +2009,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
       }
 
       bool changed = false;
-      final remaining = >[];
+      final remaining = <Map<String, dynamic>>[];
       for (final req in _friendRequests) {
         final isOutgoing = req['outgoing'] == true;
         if (!isOutgoing) {
@@ -2125,7 +2143,7 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
     });
   }
 
-  Future<List>> _searchVerifiedAccounts(
+  Future<List<Map<String, dynamic>>> _searchVerifiedAccounts(
       String rawQuery) async {
     final q = rawQuery.trim();
     if (q.isEmpty) return const [];
@@ -2207,9 +2225,9 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
               .timeout(const Duration(seconds: 4)),
         ]);
 
-        final byDoc = results[0] as DocumentSnapshot>;
-        final byId = results[1] as QuerySnapshot>;
-        final byPrefix = results[2] as QuerySnapshot>;
+        final byDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
+        final byId = results[1] as QuerySnapshot<Map<String, dynamic>>;
+        final byPrefix = results[2] as QuerySnapshot<Map<String, dynamic>>;
 
         if (byDoc.exists && byDoc.data() != null) {
           final d = byDoc.data()!;
@@ -2348,13 +2366,13 @@ class _SocialAccountsScreenState extends State<SocialAccountsScreen>
           peerPhotoUrl: isBase64Avatar ? null : peerPhotoUrl,
           peerAvatarBase64: isBase64Avatar ? peerPhotoUrl : null,
           initialLocalMessages:
-              List>.from(_messagesByPeer[tKey] ?? const []),
+              List<Map<String, dynamic>>.from(_messagesByPeer[tKey] ?? const []),
           isBlockedCheck: () => _isBlockedLocally(cleanName, cleanId),
           onMessagesUpdated: (threadKey, updatedMessages) {
             if (!mounted) return;
             final merged = _mergeMessages(
-              _messagesByPeer[threadKey] ?? >[],
-              List>.from(updatedMessages),
+              _messagesByPeer[threadKey] ?? <Map<String, dynamic>>[],
+              List<Map<String, dynamic>>.from(updatedMessages),
             );
             _messagesByPeer[threadKey] = merged;
             _schedulePersist(syncCloud: false);
